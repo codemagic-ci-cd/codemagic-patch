@@ -193,8 +193,9 @@ const deploymentRemove: CommandDefinition = {
 const deploymentClear: CommandDefinition = {
   flags: [...DEPLOYMENT_SELECTOR_FLAGS, YES_FLAG, ...CONNECTION_FLAGS, FORMAT_FLAG],
   notes: [
-    "Removes every release from the deployment; the deployment and its key remain.",
-    "Devices fall back to the bundle built into the app.",
+    "Removes the deployment's release history, registered binary versions and their",
+    "embedded bundles; the deployment and its key remain. Devices fall back to the",
+    "bundle built into the app.",
   ],
   path: ["deployment", "clear"],
   run: async (values, deps) => {
@@ -206,6 +207,7 @@ const deploymentClear: CommandDefinition = {
       fields: [
         ["serverUrl", target.serverUrl],
         ["deploymentId", deploymentId],
+        ["removes", "release history, registered binary versions and their embedded bundles"],
       ],
       format: readFormat(values),
       yes: readBoolean(values, "yes"),
@@ -220,10 +222,10 @@ const deploymentClear: CommandDefinition = {
     return {
       json: result,
       kind: "action",
-      summary: `Cleared the release history of deployment ${deploymentId}.`,
+      summary: `Cleared the release history, registered binary versions and their embedded bundles of deployment ${deploymentId}.`,
     };
   },
-  summary: "Remove every release from a deployment",
+  summary: "Remove a deployment's releases, registered binary versions and embedded bundles",
   usage: `${DEPLOYMENT_USAGE} [--yes] [flags]`,
 };
 

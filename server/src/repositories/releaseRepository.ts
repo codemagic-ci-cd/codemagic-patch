@@ -1,7 +1,9 @@
 import type { Pool } from "pg";
 
 import type {
+  AppPlatform,
   BinaryVersionFilter,
+  BinaryVersionFingerprintSource,
   DeploymentId,
   Release,
   ReleaseId,
@@ -9,18 +11,32 @@ import type {
   ReleaseJobId,
   ReleaseJobTriggerType,
   ReleaseStatus,
+  ReleaseTargetResolutionSource,
   UserId,
 } from "../domain";
+import {
+  parseStoredAutoDisablePolicy,
+  recheckAutoDisableDecision,
+  type AutoDisableJudgment,
+  type StoredAutoDisablePolicy,
+} from "../app/autoDisablePolicy";
+import { isNewestPublishedRelease } from "./autoDisable";
 import type { DatabasePool } from "../db";
 import { withTransaction } from "../db";
 import {
   fingerprintDisagreementDetail,
   type FingerprintDisagreement,
 } from "../fingerprintDisagreement";
+import { findPlatformMismatch, type PlatformMismatch } from "../platformMismatch";
+import {
+  sortBinaryVersions,
+  targetCountsForVersion,
+} from "../worker/index";
 import {
   binaryVersionFilterValues,
   binaryVersionMatchSql,
 } from "./binaryVersionFilterSql";
+import { loadBinaryVersionRegistry, loadLatestActiveTargets } from "./deliveryState";
 import {
   mapReleaseJobRow,
   mapReleaseRow,
@@ -56,10 +72,13 @@ export interface CreateReleaseInput {
   createdBy: UserId | null;
   deploymentId: DeploymentId;
   fingerprint: string | null;
+  fingerprintEngine?: string | null;
   releaseId: ReleaseId;
   isMandatory: boolean;
   jobId: ReleaseJobId;
   noDuplicateReleaseError: boolean;
+  /** Refused when the app records the other platform. */
+  platform?: AppPlatform | null;
   releaseNotes: string | null;
   rolloutPercentage: number;
   // Required so a caller cannot silently fall into the unsafe warning-only
@@ -85,8 +104,19 @@ export type ReleaseCreationWarning =
       detail: string;
       binaryVersion: string;
       storedFingerprint: string;
+      storedSource: BinaryVersionFingerprintSource;
+      storedEngine: string | null;
       releaseFingerprint: string;
+      releaseEngine: string | null;
     };
+
+export interface ReleaseTargetView {
+  binaryVersion: string;
+  resolutionSource: ReleaseTargetResolutionSource;
+  delivered: boolean;
+  storedFingerprintMatches: boolean | null;
+  storedSource: BinaryVersionFingerprintSource | null;
+}
 
 export interface LatestReleasePackageHash {
   releaseId: ReleaseId;
@@ -97,6 +127,8 @@ export interface LatestReleasePackageHash {
 export interface PreflightCreateReleaseInput {
   deploymentId: DeploymentId;
   fingerprint: string | null;
+  fingerprintEngine?: string | null;
+  platform?: AppPlatform | null;
   // Required (like CreateReleaseInput.safetyPolicy) so a blocking caller
   // cannot silently skip the fingerprint check by omitting a field.
   safetyPolicy: {
@@ -135,6 +167,10 @@ export type CreateReleaseResult =
       outcome: "conflict";
       reason: "fingerprint_disagreement";
     })
+  | (PlatformMismatch & {
+      outcome: "conflict";
+      reason: "platform_mismatch";
+    })
   | {
       outcome: "invalid";
       reason: "signature_required";
@@ -155,6 +191,7 @@ export type GetReleaseResult =
       job: ReleaseJob | null;
       outcome: "found";
       release: Release;
+      targets: ReleaseTargetView[];
     }
   | {
       outcome: "not_found";
@@ -188,10 +225,21 @@ export type ListReleasesForDeploymentResult =
     };
 
 export interface PatchReleaseInput {
+  /** Set when auto-disable trips. A successful enable job clears it. */
+  autoDisabled?: {
+    at: Date;
+    reports: number;
+    rate: number;
+  };
   createdAt: Date;
   createdBy: UserId | null;
   isMandatory?: boolean;
   jobId: ReleaseJobId;
+  /**
+   * What the timer judged. Under the locks the patch refuses unless
+   * `recheckAutoDisableDecision` still says `disable`.
+   */
+  requireAutoDisable?: AutoDisableJudgment;
   releaseId: ReleaseId;
   releaseNotes?: string | null;
   rolloutPercentage?: number;
@@ -215,6 +263,7 @@ export interface PromoteReleaseInput {
 }
 
 export interface RollbackDeploymentInput {
+  expectedTargetReleaseId?: string;
   createdAt: Date;
   createdBy: UserId | null;
   deploymentId: DeploymentId;
@@ -242,6 +291,7 @@ export type PatchReleaseResult =
   | {
       outcome: "invalid";
       reason:
+        | "auto_disable_not_applicable"
         | "release_not_patchable"
         | "rollout_percentage_decrease"
         | "signature_required"
@@ -283,7 +333,16 @@ export type ReleaseLifecycleCreateResult =
   | {
       outcome: "conflict";
       reason: "rollback_no_op";
+      noPreviousTarget?: true;
     }
+  | {
+      outcome: "conflict";
+      reason: "rollback_target_changed";
+    }
+  | (PlatformMismatch & {
+      outcome: "conflict";
+      reason: "platform_mismatch";
+    })
   | {
       outcome: "invalid";
       reason: "release_not_promotable" | "signature_required";
@@ -313,7 +372,16 @@ export type ListReleaseIdentitiesResult =
       reason: "deployment_not_found";
     };
 
+type RollbackSelection = Pick<RollbackDeploymentInput, "deploymentId" | "targetReleaseLabel">;
+type LifecycleFailure = Exclude<ReleaseLifecycleCreateResult, { outcome: "created" }>;
+export interface RollbackPreview {
+  failure?: LifecycleFailure;
+  target?: Release;
+  candidates?: { labels: string[]; offset: number; has_more: boolean };
+}
+
 export interface ReleaseRepository {
+  previewRollback(input: RollbackSelection, page?: { limit: number; offset: number }): Promise<RollbackPreview>;
   createRelease(input: CreateReleaseInput): Promise<CreateReleaseResult>;
   /** Lighter variant of getReleaseById — skips the release_job lookup. */
   findReleaseById(releaseId: ReleaseId): Promise<Release | null>;
@@ -369,6 +437,7 @@ const DUPLICATE_RELEASE_DETAIL =
 
 type ReleaseCreatePreconditionResult =
   | {
+      requiresCodeSigning: boolean;
       deploymentRow: DeploymentRow;
       outcome: "accepted";
     }
@@ -376,6 +445,7 @@ type ReleaseCreatePreconditionResult =
       CreateReleaseResult,
       | { reason: "active_release_job_exists" }
       | { reason: "active_rollout_exists" }
+      | { reason: "platform_mismatch" }
       | { reason: "signature_required" }
       | { reason: "deployment_not_found" }
     >;
@@ -396,6 +466,7 @@ interface InsertSourcedReleaseInput {
   createdBy: UserId | null;
   deploymentId: DeploymentId;
   fingerprint: string | null;
+  fingerprintEngine: string | null;
   isMandatory: boolean;
   jobId: ReleaseJobId;
   releaseId: ReleaseId;
@@ -421,6 +492,7 @@ export function createPostgresReleaseRepository(
       return withTransaction(pool, async (client) => {
         const preconditions = await checkReleaseCreatePreconditions(client, {
           deploymentId: input.deploymentId,
+          platform: input.platform ?? null,
           signature: input.signature,
         });
 
@@ -437,6 +509,7 @@ export function createPostgresReleaseRepository(
           input.deploymentId,
           input.targetBinaryVersion,
           input.fingerprint,
+          input.fingerprintEngine ?? null,
         );
         if (
           fingerprintDisagreement &&
@@ -494,6 +567,7 @@ export function createPostgresReleaseRepository(
                 release_label,
                 target_binary_version,
                 fingerprint,
+                fingerprint_engine,
                 target_package_hash,
                 rollout_percentage,
                 is_mandatory,
@@ -511,9 +585,9 @@ export function createPostgresReleaseRepository(
                 created_at,
                 updated_at
               ) VALUES (
-                $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
-                $11, $12, NULL, $13, $14, NULL, NULL, 0,
-                NULL, NULL, $15, $16, $16
+                $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
+                $12, $13, NULL, $14, $15, NULL, NULL, 0,
+                NULL, NULL, $16, $17, $17
               )
               RETURNING *
             `,
@@ -525,6 +599,7 @@ export function createPostgresReleaseRepository(
               nextReleaseLabel,
               input.targetBinaryVersion,
               input.fingerprint,
+              input.fingerprintEngine ?? null,
               input.targetPackageHash,
               input.rolloutPercentage,
               input.isMandatory,
@@ -608,6 +683,7 @@ export function createPostgresReleaseRepository(
             input.deploymentId,
             input.targetBinaryVersion,
             input.fingerprint,
+            input.fingerprintEngine ?? null,
           );
           if (disagreement) {
             return {
@@ -659,10 +735,39 @@ export function createPostgresReleaseRepository(
         [releaseId],
       );
 
+      const release = mapReleaseRow(releaseRow);
+      const latestTargets = await loadLatestActiveTargets(pool, releaseId);
+      const registry = await loadBinaryVersionRegistry(pool, releaseRow.deployment_id);
+
+      const targetsByVersion = new Map<string, ReleaseTargetView>();
+      for (const target of latestTargets) {
+        const entry = registry.get(target.binaryVersion);
+        const storedFingerprint = entry?.fingerprint ?? null;
+        const storedFingerprintMatches =
+          storedFingerprint === null || release.fingerprint === null
+            ? null
+            : storedFingerprint === release.fingerprint;
+
+        targetsByVersion.set(target.binaryVersion, {
+          binaryVersion: target.binaryVersion,
+          delivered:
+            release.status === "published" &&
+            targetCountsForVersion(target, release, registry),
+          resolutionSource: target.resolutionSource,
+          storedFingerprintMatches,
+          storedSource: entry?.source ?? null,
+        });
+      }
+
+      const targets = sortBinaryVersions(targetsByVersion.keys()).map(
+        (version) => targetsByVersion.get(version)!,
+      );
+
       return {
         job: jobResult.rows[0] ? mapReleaseJobRow(jobResult.rows[0]) : null,
         outcome: "found",
-        release: mapReleaseRow(releaseRow),
+        release,
+        targets,
       };
     },
 
@@ -785,6 +890,35 @@ export function createPostgresReleaseRepository(
 
     async patchRelease(input) {
       return withTransaction(pool, async (client) => {
+        const deploymentLookup = await client.query<{ deployment_id: string }>(
+          "SELECT deployment_id FROM release WHERE id = $1",
+          [input.releaseId],
+        );
+        const deploymentId = deploymentLookup.rows[0]?.deployment_id;
+        if (!deploymentId) {
+          return {
+            outcome: "not_found",
+            reason: "release_not_found",
+          };
+        }
+
+        // Take the deployment lock before the release row so patchRelease
+        // serializes against binary version registrations in the same lock
+        // order as createRelease, promoteRelease, and rollbackDeployment.
+        const deploymentLock = await client.query<{
+          auto_disable: StoredAutoDisablePolicy;
+          id: string;
+        }>("SELECT id, auto_disable FROM deployment WHERE id = $1 FOR UPDATE", [
+          deploymentId,
+        ]);
+        const lockedDeployment = deploymentLock.rows[0];
+        if (!lockedDeployment) {
+          return {
+            outcome: "not_found",
+            reason: "release_not_found",
+          };
+        }
+
         const releaseResult = await client.query<ReleaseRow>(
           "SELECT * FROM release WHERE id = $1 FOR UPDATE",
           [input.releaseId],
@@ -799,6 +933,41 @@ export function createPostgresReleaseRepository(
         }
 
         const currentRelease = mapReleaseRow(releaseRow);
+
+        if (input.requireAutoDisable !== undefined) {
+          // Before the newest-release read: under the deployment lock no job
+          // can start, so a publish in flight either refuses the patch here or
+          // has committed before that read sees it.
+          const activeJob = await findActiveDeploymentJob(client, deploymentId as DeploymentId);
+          if (activeJob) {
+            return {
+              activeJob,
+              outcome: "conflict",
+              reason: "active_release_job_exists",
+            };
+          }
+        }
+
+        if (
+          input.requireAutoDisable !== undefined &&
+          !recheckAutoDisableDecision({
+            isNewestPublished: await isNewestPublishedRelease(
+              client,
+              deploymentId,
+              currentRelease.id,
+            ),
+            judged: input.requireAutoDisable,
+            now: input.createdAt,
+            policy: parseStoredAutoDisablePolicy(lockedDeployment.auto_disable),
+            release: currentRelease,
+          }).disable
+        ) {
+          return {
+            outcome: "invalid",
+            reason: "auto_disable_not_applicable",
+          };
+        }
+
         const triggerType = derivePatchTriggerType(currentRelease.status, input.status);
 
         if (triggerType === "invalid") {
@@ -862,7 +1031,8 @@ export function createPostgresReleaseRepository(
           nextReleaseValues.releaseNotes !== currentRelease.releaseNotes ||
           nextReleaseValues.rolloutPercentage !== currentRelease.rolloutPercentage ||
           nextReleaseValues.status !== currentRelease.status ||
-          nextReleaseValues.targetBinaryVersion !== currentRelease.targetBinaryVersion;
+          nextReleaseValues.targetBinaryVersion !== currentRelease.targetBinaryVersion ||
+          input.autoDisabled !== undefined;
 
         if (!changed) {
           return {
@@ -961,6 +1131,9 @@ export function createPostgresReleaseRepository(
                 status = $6,
                 failure_stage = NULL,
                 failure_reason = NULL,
+                auto_disabled_at = COALESCE($8, auto_disabled_at),
+                auto_disabled_rate = COALESCE($9, auto_disabled_rate),
+                auto_disabled_reports = COALESCE($10, auto_disabled_reports),
                 updated_at = $7
             WHERE id = $1
             RETURNING *
@@ -973,6 +1146,9 @@ export function createPostgresReleaseRepository(
             nextReleaseValues.releaseNotes,
             nextReleaseValues.status,
             input.createdAt,
+            input.autoDisabled?.at ?? null,
+            input.autoDisabled?.rate ?? null,
+            input.autoDisabled?.reports ?? null,
           ],
         );
 
@@ -987,6 +1163,7 @@ export function createPostgresReleaseRepository(
                 currentRelease.deploymentId,
                 nextReleaseValues.targetBinaryVersion,
                 currentRelease.fingerprint,
+                currentRelease.fingerprintEngine,
               ).then((disagreement) =>
                 disagreement
                   ? fingerprintWarningFromDisagreement(disagreement)
@@ -1025,8 +1202,14 @@ export function createPostgresReleaseRepository(
           };
         }
 
+        const sourceApp = await client.query<{ platform: AppPlatform | null }>(
+          "SELECT platform FROM app WHERE id = $1",
+          [source.app_id],
+        );
         const preconditions = await checkLifecycleCreatePreconditions(client, {
           deploymentId: input.destinationDeploymentId,
+          platform: requireRow(sourceApp.rows[0], "app").platform,
+          sourceAppId: source.app_id,
           signature: source.signature,
         });
         if (preconditions.outcome !== "accepted") {
@@ -1063,6 +1246,7 @@ export function createPostgresReleaseRepository(
           input.destinationDeploymentId,
           targetBinaryVersion,
           source.fingerprint,
+          source.fingerprint_engine ?? null,
         );
         if (fingerprintDisagreement) {
           warnings.push(
@@ -1076,6 +1260,7 @@ export function createPostgresReleaseRepository(
           createdBy: input.createdBy,
           deploymentId: input.destinationDeploymentId,
           fingerprint: source.fingerprint,
+          fingerprintEngine: source.fingerprint_engine ?? null,
           isMandatory: input.isMandatory ?? source.is_mandatory,
           jobId: input.jobId,
           releaseId: input.releaseId,
@@ -1098,52 +1283,47 @@ export function createPostgresReleaseRepository(
       });
     },
 
+    async previewRollback(input, page) {
+      return withTransaction(pool, async (client) => {
+        const check = await checkRollback(client, input, false);
+        const result: RollbackPreview = {};
+        if (check.outcome === "blocked") result.failure = check.failure;
+        if (check.targetRelease) result.target = mapReleaseRow(check.targetRelease);
+        if (page && result.failure?.reason !== "deployment_not_found") {
+          // The first published, hash-bearing row is current. Explicit labels
+          // may target any older binary version.
+          const rows = await client.query<{ release_label: string }>(
+            `SELECT release_label FROM release WHERE deployment_id = $1
+               AND status = 'published' AND target_package_hash IS NOT NULL
+             ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3`,
+            [input.deploymentId, page.limit + 1, page.offset + 1],
+          );
+          result.candidates = {
+            labels: rows.rows.slice(0, page.limit).map((row) => row.release_label),
+            offset: page.offset,
+            has_more: rows.rows.length > page.limit,
+          };
+        }
+        return result;
+      }, "read-only-snapshot");
+    },
+
     async rollbackDeployment(input) {
       return withTransaction(pool, async (client) => {
-        const preconditions = await checkLifecycleCreatePreconditions(client, {
-          deploymentId: input.deploymentId,
-          signature: "rollback-target-resolved-later",
-        });
-        if (preconditions.outcome !== "accepted") {
-          return preconditions;
-        }
-
-        const rollbackTarget = await resolveRollbackTarget(client, input);
-        if (rollbackTarget.outcome !== "found") {
-          return rollbackTarget;
-        }
-
-        const { currentRelease, targetRelease } = rollbackTarget;
-        if (
-          (await appRequiresCodeSigning(client, preconditions.deploymentRow.app_id)) &&
-          !targetRelease.signature
-        ) {
-          return {
-            outcome: "invalid",
-            reason: "signature_required",
-          };
-        }
-
-        if (currentRelease.target_package_hash === targetRelease.target_package_hash) {
-          return {
-            outcome: "conflict",
-            reason: "rollback_no_op",
-          };
-        }
-
-        if (!(await isReusableBundleSource(client, targetRelease))) {
-          return {
-            outcome: "invalid",
-            reason: "release_not_promotable",
-          };
+        const check = await checkRollback(client, input, true);
+        if (check.outcome === "blocked") return check.failure;
+        const { targetRelease, deploymentRow } = check;
+        if (input.expectedTargetReleaseId !== undefined && input.expectedTargetReleaseId !== targetRelease.id) {
+          return { outcome: "conflict", reason: "rollback_target_changed" };
         }
 
         return insertSourcedRelease(client, {
-          appId: preconditions.deploymentRow.app_id,
+          appId: deploymentRow.app_id,
           createdAt: input.createdAt,
           createdBy: input.createdBy,
           deploymentId: input.deploymentId,
           fingerprint: targetRelease.fingerprint,
+          fingerprintEngine: targetRelease.fingerprint_engine ?? null,
           isMandatory: targetRelease.is_mandatory,
           jobId: input.jobId,
           releaseId: input.releaseId,
@@ -1156,7 +1336,7 @@ export function createPostgresReleaseRepository(
           status: "uploaded",
           targetBinaryVersion: targetRelease.target_binary_version,
           targetPackageHash: targetRelease.target_package_hash!,
-          teamId: preconditions.deploymentRow.team_id,
+          teamId: deploymentRow.team_id,
           triggerType: "release_rolled_back",
           // No fingerprint-disagreement warning here: rollback re-publishes a
           // release that already shipped through this deployment, and the
@@ -1282,7 +1462,7 @@ function mapLatestReleaseJob(row: ReleaseListRow): ReleaseJob | null {
   });
 }
 
-async function findActiveDeploymentJob(
+export async function findActiveDeploymentJob(
   client: Queryable,
   deploymentId: DeploymentId,
 ): Promise<{
@@ -1363,17 +1543,34 @@ async function findStoredBinaryVersionFingerprint(
   client: Queryable,
   deploymentId: DeploymentId,
   binaryVersion: string,
-): Promise<string | null> {
-  const result = await client.query<{ fingerprint: string }>(
+): Promise<{
+  engine: string | null;
+  fingerprint: string;
+  source: BinaryVersionFingerprintSource;
+} | null> {
+  const result = await client.query<{
+    engine: string | null;
+    fingerprint: string | null;
+    source: BinaryVersionFingerprintSource;
+  }>(
     `
-      SELECT fingerprint
+      SELECT fingerprint, source, engine
       FROM binary_version_fingerprint
       WHERE deployment_id = $1 AND binary_version = $2
     `,
     [deploymentId, binaryVersion],
   );
 
-  return result.rows[0]?.fingerprint ?? null;
+  const row = result.rows[0];
+  if (!row || row.fingerprint === null) {
+    return null;
+  }
+
+  return {
+    engine: row.engine,
+    fingerprint: row.fingerprint,
+    source: row.source,
+  };
 }
 
 function fingerprintWarningFromDisagreement(
@@ -1383,8 +1580,11 @@ function fingerprintWarningFromDisagreement(
     binaryVersion: disagreement.binaryVersion,
     code: "fingerprint-disagreement",
     detail: fingerprintDisagreementDetail(disagreement),
+    releaseEngine: disagreement.releaseEngine,
     releaseFingerprint: disagreement.releaseFingerprint,
+    storedEngine: disagreement.storedEngine,
     storedFingerprint: disagreement.storedFingerprint,
+    storedSource: disagreement.storedSource,
   };
 }
 
@@ -1393,29 +1593,56 @@ async function findFingerprintDisagreement(
   deploymentId: DeploymentId,
   binaryVersion: string,
   releaseFingerprint: string | null,
+  releaseEngine: string | null,
 ): Promise<FingerprintDisagreement | null> {
   if (releaseFingerprint === null) {
     return null;
   }
 
-  const storedFingerprint = await findStoredBinaryVersionFingerprint(
+  const stored = await findStoredBinaryVersionFingerprint(
     client,
     deploymentId,
     binaryVersion,
   );
-  if (storedFingerprint === null || storedFingerprint === releaseFingerprint) {
+  if (stored === null || stored.fingerprint === releaseFingerprint) {
     return null;
   }
 
-  return { binaryVersion, storedFingerprint, releaseFingerprint };
+  return {
+    binaryVersion,
+    releaseEngine,
+    releaseFingerprint,
+    storedEngine: stored.engine,
+    storedFingerprint: stored.fingerprint,
+    storedSource: stored.source,
+  };
 }
 
 async function checkReleaseCreatePreconditions(
   client: Queryable,
-  input: Pick<PreflightCreateReleaseInput, "deploymentId" | "signature">,
+  input: Pick<
+    PreflightCreateReleaseInput,
+    "deploymentId" | "platform" | "signature"
+  > & {
+    /** A promote's source app: within one app there is nothing to compare. */
+    sourceAppId?: string;
+  },
+): Promise<ReleaseCreatePreconditionResult> {
+  const check = await checkDeploymentAvailable(client, input, true);
+  if (check.outcome !== "accepted") return check;
+  if (check.requiresCodeSigning && !input.signature) {
+    return { outcome: "invalid", reason: "signature_required" };
+  }
+  return check;
+}
+
+async function checkDeploymentAvailable(
+  client: Queryable,
+  input: Pick<PreflightCreateReleaseInput, "deploymentId" | "platform"> & { sourceAppId?: string },
+  lock: boolean,
 ): Promise<ReleaseCreatePreconditionResult> {
   const deploymentResult = await client.query<DeploymentRow>(
-    "SELECT * FROM deployment WHERE id = $1 FOR UPDATE",
+    `SELECT * FROM deployment WHERE id = $1 ${lock ? "FOR UPDATE" : ""}`,
     [input.deploymentId],
   );
   const deploymentRow = deploymentResult.rows[0];
@@ -1424,6 +1651,27 @@ async function checkReleaseCreatePreconditions(
     return {
       outcome: "not_created",
       reason: "deployment_not_found",
+    };
+  }
+
+  const appSettingsResult = await client.query<{
+    platform: AppPlatform | null;
+    require_code_signing: boolean;
+  }>("SELECT platform, require_code_signing FROM app WHERE id = $1", [
+    deploymentRow.app_id,
+  ]);
+  const appSettings = requireRow(appSettingsResult.rows[0], "app");
+
+  // First: a request for the wrong app has no use for the other answers.
+  const platformMismatch =
+    input.sourceAppId === deploymentRow.app_id
+      ? null
+      : findPlatformMismatch(appSettings.platform, input.platform);
+  if (platformMismatch) {
+    return {
+      ...platformMismatch,
+      outcome: "conflict",
+      reason: "platform_mismatch",
     };
   }
 
@@ -1455,28 +1703,19 @@ async function checkReleaseCreatePreconditions(
     };
   }
 
-  const appSettingsResult = await client.query<{ require_code_signing: boolean }>(
-    "SELECT require_code_signing FROM app WHERE id = $1",
-    [deploymentRow.app_id],
-  );
-  const appSettings = requireRow(appSettingsResult.rows[0], "app");
-
-  if (appSettings.require_code_signing && !input.signature) {
-    return {
-      outcome: "invalid",
-      reason: "signature_required",
-    };
-  }
-
   return {
     deploymentRow,
+    requiresCodeSigning: appSettings.require_code_signing,
     outcome: "accepted",
   };
 }
 
 async function checkLifecycleCreatePreconditions(
   client: Queryable,
-  input: Pick<PreflightCreateReleaseInput, "deploymentId" | "signature">,
+  input: Pick<
+    PreflightCreateReleaseInput,
+    "deploymentId" | "platform" | "signature"
+  > & { sourceAppId?: string },
 ): Promise<ReleaseLifecyclePreconditionResult> {
   const releasePreconditions = await checkReleaseCreatePreconditions(client, input);
 
@@ -1554,6 +1793,7 @@ async function insertSourcedRelease(
           release_label,
           target_binary_version,
           fingerprint,
+          fingerprint_engine,
           target_package_hash,
           rollout_percentage,
           is_mandatory,
@@ -1572,9 +1812,9 @@ async function insertSourcedRelease(
           created_at,
           updated_at
         ) VALUES (
-          $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
-          $11, $12, $13, $14, $15, $16, NULL, NULL, 0,
-          NULL, NULL, $17, $18, $18
+          $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
+          $12, $13, $14, $15, $16, $17, NULL, NULL, 0,
+          NULL, NULL, $18, $19, $19
         )
         RETURNING *
       `,
@@ -1586,6 +1826,7 @@ async function insertSourcedRelease(
         nextReleaseLabel,
         input.targetBinaryVersion,
         input.fingerprint,
+        input.fingerprintEngine,
         input.targetPackageHash,
         input.rolloutPercentage,
         input.isMandatory,
@@ -1657,6 +1898,41 @@ async function insertSourcedRelease(
   }
 }
 
+async function checkRollback(
+  client: Queryable,
+  input: RollbackSelection,
+  lock: boolean,
+): Promise<
+  | { outcome: "ready"; deploymentRow: DeploymentRow; targetRelease: ReleaseRow }
+  | { outcome: "blocked"; failure: LifecycleFailure; targetRelease?: ReleaseRow }
+> {
+  const deployment = await checkDeploymentAvailable(client, input, lock);
+  if (deployment.outcome !== "accepted") {
+    const failure =
+      deployment.outcome === "not_created"
+        ? ({ outcome: "not_found", reason: "deployment_not_found" } as const)
+        : deployment;
+    return { outcome: "blocked", failure };
+  }
+  const selection = await resolveRollbackTarget(client, input);
+  if (selection.outcome !== "found") return { outcome: "blocked", failure: selection };
+  const { currentRelease, targetRelease } = selection;
+  let failure: LifecycleFailure | undefined;
+  if (
+    deployment.requiresCodeSigning &&
+    !targetRelease.signature
+  ) {
+    failure = { outcome: "invalid", reason: "signature_required" };
+  } else if (currentRelease.target_package_hash === targetRelease.target_package_hash) {
+    failure = { outcome: "conflict", reason: "rollback_no_op" };
+  } else if (!(await isReusableBundleSource(client, targetRelease))) {
+    failure = { outcome: "invalid", reason: "release_not_promotable" };
+  }
+  return failure
+    ? { outcome: "blocked", failure, targetRelease }
+    : { outcome: "ready", deploymentRow: deployment.deploymentRow, targetRelease };
+}
+
 type RollbackTargetResult =
   | {
       currentRelease: ReleaseRow;
@@ -1666,6 +1942,7 @@ type RollbackTargetResult =
   | {
       outcome: "conflict";
       reason: "rollback_no_op";
+      noPreviousTarget?: true;
     }
   | {
       outcome: "not_found";
@@ -1674,7 +1951,7 @@ type RollbackTargetResult =
 
 async function resolveRollbackTarget(
   client: Queryable,
-  input: RollbackDeploymentInput,
+  input: RollbackSelection,
 ): Promise<RollbackTargetResult> {
   const currentResult = await client.query<ReleaseRow>(
     `
@@ -1694,6 +1971,7 @@ async function resolveRollbackTarget(
     return {
       outcome: "conflict",
       reason: "rollback_no_op",
+      noPreviousTarget: true,
     };
   }
 
@@ -1707,10 +1985,11 @@ async function resolveRollbackTarget(
               AND status = 'published'
               AND target_package_hash IS NOT NULL
               AND id <> $2
+              AND target_binary_version = $3
             ORDER BY created_at DESC, id DESC
             LIMIT 1
           `,
-          [input.deploymentId, currentRelease.id],
+          [input.deploymentId, currentRelease.id, currentRelease.target_binary_version],
         )
       : await client.query<ReleaseRow>(
           `
@@ -1731,6 +2010,7 @@ async function resolveRollbackTarget(
       ? {
           outcome: "conflict",
           reason: "rollback_no_op",
+          noPreviousTarget: true,
         }
       : {
           outcome: "not_found",

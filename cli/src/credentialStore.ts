@@ -107,6 +107,27 @@ export async function removeStoredCredential(
   await writeCredentialStore(store, options);
 }
 
+/**
+ * Forget the stored credential for `serverUrl` only while it still belongs to
+ * `userId`, under the store's lock: another account's sign-in saved meanwhile
+ * was not the one being forgotten. Returns whether it removed one. Not for use
+ * inside withCredentialStoreLock, which is not reentrant.
+ */
+export async function removeStoredCredentialOfUser(
+  serverUrl: string,
+  userId: string,
+  options: CredentialStoreOptions = {},
+): Promise<boolean> {
+  return withCredentialStoreLock(options, async () => {
+    const current = await loadStoredCredential(serverUrl, options);
+    if (current?.user.id !== userId) {
+      return false;
+    }
+    await removeStoredCredential(serverUrl, options);
+    return true;
+  });
+}
+
 async function readCredentialStore(
   options: CredentialStoreOptions,
 ): Promise<CredentialStoreFile> {

@@ -20,6 +20,9 @@ import { getProblemTypeSuffix, type ProblemDetails } from "./problem-details";
 const SIGNING_COMMANDS =
   "`cmpatch bundle --private-key-path <pem>` or `cmpatch release-react --private-key-path <pem>`";
 
+export const SESSION_REQUIRED_HINT =
+  "This command needs a browser sign-in. Remove --token and unset CODEMAGIC_PATCH_TOKEN, then run `cmpatch login` (without --token).";
+
 /** Which of the two missing-signature cases the server reported as `required`. */
 type MissingSignatureField = "metadata.signature" | "signature";
 
@@ -59,14 +62,32 @@ function findHint(problem: ProblemDetails): string | undefined {
   // CLI sends `--token` first, then CODEMAGIC_PATCH_TOKEN, then the stored
   // login, so a browser login alone would not be used while either is set.
   if (problem.reason === "session_required") {
-    return "This command needs a browser sign-in. Remove --token and unset CODEMAGIC_PATCH_TOKEN, then run `cmpatch login` (without --token).";
+    return SESSION_REQUIRED_HINT;
   }
 
   if (problem.reason === "signature_required") {
     return SIGNATURE_REQUIRED_HINTS[missingSignatureField(problem)];
   }
 
+  // Keyed on the type: the conflict carries no `reason`.
+  if (getProblemTypeSuffix(problem.type) === "platform-mismatch") {
+    return platformMismatchHint(problem);
+  }
+
   return undefined;
+}
+
+/**
+ * Release create, binary register and promote all answer it: the app's
+ * recorded platform and the one the request (or the promoted release's app)
+ * is for disagree.
+ */
+function platformMismatchHint(problem: ProblemDetails): string {
+  const requested =
+    typeof problem.request_platform === "string" ? problem.request_platform : null;
+  const target =
+    requested === null ? "a deployment of an app for that platform" : `a deployment of the ${requested} app`;
+  return `Each app is for one platform. Pass ${target}, or, if an app's platform is recorded wrong, change it with \`cmpatch app setting --app <name> --platform <ios|android>\`.`;
 }
 
 function missingSignatureField(

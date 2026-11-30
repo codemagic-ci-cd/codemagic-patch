@@ -27,17 +27,24 @@ export async function createZipFromDirectory(
   sourceDir: string,
   archivePaths: string[],
 ): Promise<Uint8Array> {
-  const zippable: Zippable = {};
+  const entries: Array<{ bytes: Uint8Array; path: string }> = [];
 
   for (const archivePath of archivePaths) {
     const filePath = path.join(sourceDir, archivePath);
-    zippable[archivePath] = [
-      await fs.readFile(filePath),
-      {
-        level: 9,
-        mtime: ZIP_MTIME,
-      },
-    ];
+    entries.push({ bytes: await fs.readFile(filePath), path: archivePath });
+  }
+
+  return createZipFromEntries(entries);
+}
+
+/** Zip files already in memory, with the same settings as a bundle directory. */
+export function createZipFromEntries(
+  entries: ReadonlyArray<{ bytes: Uint8Array; path: string }>,
+): Uint8Array {
+  const zippable: Zippable = {};
+
+  for (const entry of entries) {
+    zippable[entry.path] = [entry.bytes, { level: 9, mtime: ZIP_MTIME }];
   }
 
   return zipSync(zippable, { level: 9 });

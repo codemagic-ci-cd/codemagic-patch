@@ -2,7 +2,10 @@
 // client/src/sync.ts (Apache-2.0). One omission: upstream's `warnInDevelopment()`
 // (a `console.warn` on sync failure, gated on React Native's `__DEV__` global) — no
 // Capacitor equivalent of that build-time flag exists. The failure is still surfaced
-// through the `'error'` return value and `state.lastSyncError`.
+// through the `'error'` return value and `state.lastSyncError`. An invalid
+// `deploymentKey` option is also logged, since it is a programming error.
+
+import { CodemagicPatchError, CodemagicPatchErrorCode } from '../definitions';
 
 import { checkForUpdate } from './checkForUpdate';
 import { downloadUpdate } from './downloadUpdate';
@@ -19,6 +22,12 @@ function resolveSyncInstallMode(remotePackage: RemotePackage, options?: SyncOpti
   return options?.installMode ?? DEFAULT_INSTALL_MODE;
 }
 
+/**
+ * Confirms the running bundle, checks for an update, downloads it, and installs it.
+ * Never throws. Failures resolve to `"error"`.
+ * An invalid `options.deploymentKey` logs a warning and resolves to `"error"` instead of
+ * falling back to the default key. An unknown key resolves to `"up-to-date"`.
+ */
 export async function sync(
   options?: SyncOptions,
   onProgress?: (progress: DownloadProgress) => void,
@@ -36,7 +45,7 @@ export async function sync(
     // notifyAppReady usage contract).
     await notifyAppReady();
 
-    const updateCheck = await checkForUpdate();
+    const updateCheck = await checkForUpdate(options?.deploymentKey);
 
     if (updateCheck.action === 'up-to-date') {
       state.lastSyncStatus = 'up-to-date';
@@ -73,6 +82,9 @@ export async function sync(
     // sync() does not throw — returns "error" status.
     state.lastSyncStatus = 'error';
     state.lastSyncError = error instanceof Error ? error.message : 'Unknown sync error';
+    if (error instanceof CodemagicPatchError && error.code === CodemagicPatchErrorCode.InvalidArgument) {
+      console.warn(`[codemagic-patch] sync failed: ${error.message}`);
+    }
     return 'error';
   } finally {
     state.syncInProgress = false;

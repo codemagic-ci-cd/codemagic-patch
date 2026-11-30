@@ -23,6 +23,8 @@ import {LLMS_SECTIONS, LLMS_START_HERE} from './sections';
  *
  * - every docs page gets a markdown twin at its URL plus `.md`
  *   (see `markdownTwinPath`);
+ * - optional front matter `llmsAppendix` is injected into the twin where the
+ *   page has `<LlmsAppendix />` (or appended if that marker is missing);
  * - `<baseUrl>llms.txt` lists the twins by absolute URL, grouped like the
  *   sidebar.
  *
@@ -34,6 +36,7 @@ import {LLMS_SECTIONS, LLMS_START_HERE} from './sections';
 type Options = {title: string; description: string};
 
 const UI_COMPONENT_LINE = /^\s*<[A-Z][A-Za-z0-9]*\s*\/?>\s*$/;
+const LLMS_APPENDIX_LINE = /^\s*<LlmsAppendix\s*\/>\s*$/;
 const MDX_COMMENT = /\{\/\*[\s\S]*?\*\/\}/g;
 
 const AI_ADMONITION_BLOCK =
@@ -61,28 +64,46 @@ async function renderTwin(
     true,
   );
 
+  const appendix = frontMatterString(doc, 'llmsAppendix');
+
   // MDX comments are authoring notes; they never render, so they never ship.
+  // `<LlmsAppendix />` is replaced with `llmsAppendix` front matter when present.
+  let appendixPlaced = false;
   const lines = cleaned
     .replace(MDX_COMMENT, '')
     .trimStart()
     .split('\n')
-    .filter((line) => !UI_COMPONENT_LINE.test(line));
+    .flatMap((line) => {
+      if (LLMS_APPENDIX_LINE.test(line)) {
+        appendixPlaced = true;
+        return appendix ? ['', appendix, ''] : [];
+      }
+      if (UI_COMPONENT_LINE.test(line)) {
+        return [];
+      }
+      return [line];
+    });
   // The title heading is written below; drop the page's own copy of it.
   if (lines[0]?.trim() === `# ${doc.title}`) {
     lines.shift();
   }
-  const body = lines
+  let body = lines
     .join('\n')
     .replace(AI_ADMONITION_BLOCK, '')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
+  if (appendix && !appendixPlaced) {
+    body = body ? `${body}\n\n${appendix}` : appendix;
+  }
 
   const description = frontMatterString(doc, 'description');
   const header = description
     ? `# ${doc.title}\n\n> ${description}`
     : `# ${doc.title}`;
 
-  return `${banner}\n\n${header}\n\n${body}\n`;
+  return body
+    ? `${banner}\n\n${header}\n\n${body}\n`
+    : `${banner}\n\n${header}\n`;
 }
 
 function renderLlmsTxt(

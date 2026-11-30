@@ -2,6 +2,7 @@ import type { FastifyPluginAsync } from "fastify";
 
 import { createProblem, sendProblem } from "../../app/problemDetails";
 import { registerControlPlaneAuthRoutes, registerPublicAuthRoutes } from "./authRoutes";
+import { registerBinaryVersionRoutes } from "./binaryVersionRoutes";
 import { registerIamRoutes } from "./iamRoutes";
 import { registerManagementRoutes } from "./managementRoutes";
 import {
@@ -12,6 +13,7 @@ import { registerReleaseRoutes } from "./releaseRoutes";
 import { createSessionRequiredProblem } from "./routeProblems";
 import type { ApiRoutesOptions } from "./routeTypes";
 import { registerServerRoutes } from "./serverRoutes";
+import { registerSlackConnectionRoutes } from "./slackConnectionRoutes";
 import { registerWebhookRoutes } from "./webhookRoutes";
 
 const WRITE_METHODS = new Set(["DELETE", "PATCH", "POST", "PUT"]);
@@ -115,11 +117,13 @@ export const apiRoutes: FastifyPluginAsync<ApiRoutesOptions> = async (
       });
 
       registerManagementRoutes(controlPlane, options);
+      registerBinaryVersionRoutes(controlPlane, options);
       registerControlPlaneAuthRoutes(controlPlane, options);
       registerIamRoutes(controlPlane, options);
       registerMetricsQueryRoutes(controlPlane, options);
       registerReleaseRoutes(controlPlane, options);
       registerServerRoutes(controlPlane, options);
+      registerSlackConnectionRoutes(controlPlane, options);
       registerWebhookRoutes(controlPlane, options);
     },
     { prefix: "/v1" },

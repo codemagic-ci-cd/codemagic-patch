@@ -1,11 +1,19 @@
+import type { BinaryVersionFingerprintSource } from "./domain/types";
+
 export interface FingerprintDisagreement {
   binaryVersion: string;
   storedFingerprint: string;
+  storedSource: BinaryVersionFingerprintSource;
+  storedEngine: string | null;
   releaseFingerprint: string;
+  releaseEngine: string | null;
 }
 
 export function fingerprintDisagreementDetail(
-  disagreement: FingerprintDisagreement,
+  disagreement: Pick<
+    FingerprintDisagreement,
+    "binaryVersion" | "releaseFingerprint" | "storedFingerprint"
+  >,
 ): string {
   const truncate = (value: string): string =>
     value.length > 12 ? `${value.slice(0, 12)}…` : value;

@@ -4,12 +4,13 @@
 //
 // The single-flight below was first added here (specs/OPEN-QUESTIONS.md Q7) and then
 // fixed the same way upstream in v0.5.0; this file now tracks upstream's version,
-// names included.
+// names included. The run's place in `queueRunningPackageReport` belongs to the
+// per-call deployment key (see ./checkForUpdate.ts) and matches the React Native SDK.
 
 import CodemagicPatch from '../nativeCodemagicPatch';
 
 import { emitActiveIfDue, packageMetricFields, recordEvent } from './events';
-import { clearSuspendActivationTimer, ensureHydrated, state } from './runtime';
+import { clearSuspendActivationTimer, ensureHydrated, queueRunningPackageReport, state } from './runtime';
 
 export async function notifyAppReady(): Promise<void> {
   // Share one in-flight run across overlapping callers (direct calls and the
@@ -17,7 +18,7 @@ export async function notifyAppReady(): Promise<void> {
   // `successReportedAt` / `shouldEmitActive` checks before either awaits the
   // native confirm and emits Applied / Active twice with distinct event IDs.
   if (!state.appReadyPromise) {
-    state.appReadyPromise = runAppReady().finally(() => {
+    state.appReadyPromise = queueRunningPackageReport(runAppReady).finally(() => {
       state.appReadyPromise = null;
     });
   }

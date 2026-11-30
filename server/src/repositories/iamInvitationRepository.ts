@@ -1,6 +1,6 @@
 import type { Pool, PoolClient } from "pg";
 
-import { canonicalizeEmail } from "../app/email";
+import { canonicalizeEmail, canonicalizeEmails } from "../app/email";
 import type { DatabasePool } from "../db";
 import { withTransaction } from "../db";
 import type {
@@ -47,7 +47,7 @@ export type TeamInvitationTarget =
 
 export interface CreateTeamInvitationInput {
   createdAt: Date;
-  createdBy: UserId;
+  createdBy: UserId | null;
   expiresAt: Date;
   id: TeamInvitationId;
   membershipId: MembershipId;
@@ -157,6 +157,9 @@ export interface AcceptPendingTeamInvitationsForUserInput {
   roleBindingId: () => RoleBindingId;
   userEmail: string;
   userId: UserId;
+  // Emails the provider verified at this sign-in; matched in addition to the
+  // stored account email (`userEmail`).
+  verifiedEmails: readonly string[];
 }
 
 export interface AcceptedTeamInvitationGrant {
@@ -219,7 +222,10 @@ export function createPostgresIamInvitationRepository(
     async acceptPendingTeamInvitationsForUser(input) {
       return withTransaction(pool, async (client) => {
         const match: UserInvitationMatch = {
-          email: canonicalizeEmail(input.userEmail),
+          emails: canonicalizeEmails([
+            input.userEmail,
+            ...input.verifiedEmails,
+          ]),
           oauthProvider: input.oauthProvider,
           oauthSubject: input.oauthSubject,
         };
@@ -590,7 +596,7 @@ function targetColumns(target: TeamInvitationTarget): TargetColumns {
 // The signing-in user's identity, used to find every pending invitation they
 // satisfy — by email or by OAuth identity (handle-based invitations).
 interface UserInvitationMatch {
-  email: string;
+  emails: readonly string[];
   oauthProvider: string;
   oauthSubject: string;
 }
@@ -714,13 +720,13 @@ async function getPendingInvitationsForUserForUpdate(
       JOIN role_definition rd ON rd.id = ti.role_definition_id
       WHERE ti.status = 'pending'
         AND (
-          ti.email = $1
+          ti.email = ANY($1::text[])
           OR (ti.oauth_provider = $2 AND ti.oauth_subject = $3)
         )
       ORDER BY ti.created_at ASC, ti.id ASC
       FOR UPDATE OF ti
     `,
-    [match.email, match.oauthProvider, match.oauthSubject],
+    [match.emails, match.oauthProvider, match.oauthSubject],
   );
 
   return result.rows.map(mapTeamInvitationWithRoleRow);
@@ -751,7 +757,7 @@ async function insertPendingInvitation(
   pool: Queryable,
   input: {
     createdAt: Date;
-    createdBy: UserId;
+    createdBy: UserId | null;
     expiresAt: Date;
     id: TeamInvitationId;
     roleId: RoleDefinitionId;
@@ -810,7 +816,7 @@ async function insertAcceptedInvitation(
     acceptedAt: Date;
     acceptedBy: UserId;
     createdAt: Date;
-    createdBy: UserId;
+    createdBy: UserId | null;
     expiresAt: Date;
     id: TeamInvitationId;
     roleBindingId: RoleBindingId;
@@ -968,7 +974,7 @@ async function markExpiredPendingForUser(
         WHERE status = 'pending'
           AND expires_at <= $4
           AND (
-            email = $1
+            email = ANY($1::text[])
             OR (oauth_provider = $2 AND oauth_subject = $3)
           )
         RETURNING *
@@ -982,7 +988,7 @@ async function markExpiredPendingForUser(
       ORDER BY expired.created_at ASC, expired.id ASC
     `,
     [
-      input.match.email,
+      input.match.emails,
       input.match.oauthProvider,
       input.match.oauthSubject,
       input.now,
@@ -1091,7 +1097,7 @@ async function grantAcceptedInvitationRole(
   pool: Queryable,
   input: {
     createdAt: Date;
-    createdBy: UserId;
+    createdBy: UserId | null;
     membershipId: () => MembershipId;
     roleBindingId: () => RoleBindingId;
     roleId: RoleDefinitionId;
@@ -1175,7 +1181,7 @@ async function insertRoleBindingIfMissing(
   input: {
     bindingId: RoleBindingId;
     createdAt: Date;
-    createdBy: UserId;
+    createdBy: UserId | null;
     roleId: RoleDefinitionId;
     teamId: TeamId;
     userId: UserId;

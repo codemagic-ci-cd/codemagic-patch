@@ -47,6 +47,7 @@ export type CommandOutput =
       fields: ReadonlyArray<readonly [label: string, path: string]>;
       json: unknown;
       kind: "record";
+      exitCode?: number;
       record: unknown;
       /** A line above the fields, for a record that needs saying what it is. */
       title?: string;
@@ -200,6 +201,21 @@ export function readString(values: FlagValues, name: string): string | undefined
   }
 
   return value;
+}
+
+/**
+ * `--release-notes`: unlike other string flags, an empty or whitespace-only value
+ * is allowed and means "clear the notes" (`null`), as an emptied notes field does
+ * in the dashboard. Absent (`undefined`) leaves them to whatever applies: the
+ * source release's notes on promote, the current notes on patch, none on create.
+ */
+export function readReleaseNotes(values: FlagValues): string | null | undefined {
+  const value = values["release-notes"];
+  if (typeof value !== "string") {
+    return undefined;
+  }
+
+  return value.trim().length === 0 ? null : value;
 }
 
 export function requireString(values: FlagValues, name: string): string {

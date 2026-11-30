@@ -76,9 +76,10 @@ reset during recovery; other Docker projects are left alone.
 | `metrics` | Counters, daily time series, and failure drill-down for deployments and releases. |
 | `auth` | Authenticate, manage tokens, and manage team members. |
 | `webhook` | Send a signed POST to your own systems when a release goes live, changes, or fails. |
-| `diagnostics` | Diagnose local setup and OTA readiness (`cmpatch doctor`). |
+| `slack` | Connect a Slack app to the team so `/patch` shows its latest releases in Slack. |
+| `diagnostics` | Diagnose local setup, OTA readiness, and the server's own health (`doctor`, `server status`, `server auth`). |
 | `config` | Store defaults, wire the SDK, and inspect the effective local context. |
-| `fingerprint` | Compute fingerprints and inspect device update logs. |
+| `fingerprint` | Compute and register native fingerprints (`fingerprint`, `binary`), and inspect device update logs. |
 | `selfhost` | Run the local evaluation stack or install and maintain a self-hosted server. |
 
 Use `cmpatch help <group>` for the commands in a group, `cmpatch help <command>` for per-command usage and examples, and `cmpatch --version` to print the CLI version.

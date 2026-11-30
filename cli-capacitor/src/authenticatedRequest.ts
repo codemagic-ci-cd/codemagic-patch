@@ -12,12 +12,13 @@ import { CLI_NAME, PRODUCT_NAME } from "./branding";
 import {
   loadStoredCredential,
   removeStoredCredential,
+  removeStoredCredentialOfUser,
   saveStoredCredential,
   withCredentialStoreLock,
   type OAuthStoredCredential,
   type StoredCredential,
 } from "./credentials";
-import { UsageError, ValidationError } from "./errors";
+import { StoredAuthenticationError, UsageError } from "./errors";
 import { request } from "./http";
 import { isRecord } from "./output";
 import { getProblemTypeSuffix, HttpProblemError } from "./problem-details";
@@ -89,10 +90,17 @@ export async function authenticatedRequest(
     // Token logins persist a personal access token with no refresh token, so a
     // 401 means the token was revoked or expired — clear it and ask to re-login.
     if (authSource.credential.kind === "token") {
-      await removeStoredCredential(target.serverUrl, { env: deps.env });
-      throw new ValidationError(
-        `Stored ${PRODUCT_NAME} token was rejected. Run \`${CLI_NAME} login --server-url ${target.serverUrl} --token <token>\` to sign in again.`,
-      );
+      // Under the lock, and only while it is still this user's: a sign-in to
+      // another account saved meanwhile was not the one rejected.
+      await removeStoredCredentialOfUser(target.serverUrl, authSource.credential.user.id, {
+        env: deps.env,
+      });
+      throw new StoredAuthenticationError({
+        credential: "token",
+        hint: `Run \`${CLI_NAME} login --server-url ${target.serverUrl} --token <token>\` to sign in again.`,
+        message: `Stored ${PRODUCT_NAME} token was rejected.`,
+        serverUrl: target.serverUrl,
+      });
     }
 
     // Refresh tokens rotate, and presenting a used one makes the server revoke the
@@ -107,16 +115,19 @@ export async function authenticatedRequest(
       }
 
       try {
-        return await refreshStoredCredential(deps, target, credential);
+        return await refreshStoredCredential(deps, target, credential, init.signal);
       } catch (refreshError) {
         if (!isAuthenticationRequired(refreshError)) {
           throw refreshError;
         }
 
         await removeStoredCredential(target.serverUrl, { env: deps.env });
-        throw new ValidationError(
-          `Stored ${PRODUCT_NAME} session expired or was revoked. Run \`${CLI_NAME} login --server-url ${target.serverUrl}\` to sign in again.`,
-        );
+        throw new StoredAuthenticationError({
+          credential: "session",
+          hint: `Run \`${CLI_NAME} login --server-url ${target.serverUrl}\` to sign in again.`,
+          message: `Stored ${PRODUCT_NAME} session expired or was revoked.`,
+          serverUrl: target.serverUrl,
+        });
       }
     });
 
@@ -204,6 +215,7 @@ async function refreshStoredCredential(
   deps: AuthenticatedRequestDeps,
   target: ApiTarget,
   credential: OAuthStoredCredential,
+  signal: AuthenticatedRequestInit["signal"],
 ): Promise<StoredCredential> {
   const response = parseRefreshResponse(
     await request(
@@ -215,6 +227,8 @@ async function refreshStoredCredential(
           "content-type": "application/json",
         },
         method: "POST",
+        // The caller's limit covers the refresh its request waits for.
+        ...(signal ? { signal } : {}),
       },
     ),
   );

@@ -1,7 +1,7 @@
 // Assembles a `cmpatch release-react` snippet for the dashboard CLI builder.
 // Mirrors flag names from cli/src/commandParsers.ts — string only, no CLI import.
 
-import { pushBooleanFlag, pushFlag } from "./commandFlags";
+import { pushBooleanFlag, pushFlag, pushPathFlag } from "./commandFlags";
 
 export type ReleaseReactPlatform = "android" | "ios";
 
@@ -52,7 +52,7 @@ export function buildReleaseReactCommand(
   }
 
   if (input.privateKeyPath !== undefined) {
-    pushFlag(parts, "private-key-path", input.privateKeyPath);
+    pushPathFlag(parts, "private-key-path", input.privateKeyPath);
   }
 
   // No --yes: release-react mutates server state, so the pasted command should

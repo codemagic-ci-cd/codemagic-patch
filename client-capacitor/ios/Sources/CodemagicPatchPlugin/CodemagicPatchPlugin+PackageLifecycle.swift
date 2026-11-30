@@ -12,12 +12,16 @@ extension CodemagicPatchPlugin {
     /// must never touch the WebView, for any install mode including `IMMEDIATE`.
     /// Activation happens exclusively in `reloadBundle`, below.
     @objc func installUpdate(_ call: CAPPluginCall) {
-        guard let packageHash = call.getString("packageHash"), !packageHash.isEmpty else {
-            call.reject("packageHash is required", "INVALID_ARGUMENT")
+        guard let packageHash = call.getString("packageHash"), !packageHash.isEmpty,
+              let deploymentKey = call.getString("deploymentKey"), !deploymentKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            call.reject("packageHash and deploymentKey are required", "INVALID_ARGUMENT")
             return
         }
         do {
-            try implementation.installUpdate(packageHash: packageHash)
+            try implementation.installUpdate(packageHash: packageHash, deploymentKey: deploymentKey)
+        } catch let error as CodemagicPatchDownloadSupersededError {
+            call.reject("installUpdate failed: \(error.localizedDescription)", "NOT_DOWNLOADED")
+            return
         } catch {
             call.reject("installUpdate failed: \(error.localizedDescription)", "INTEGRITY_ERROR")
             return
@@ -30,6 +34,35 @@ extension CodemagicPatchPlugin {
             try implementation.confirmPendingUpdate()
         } catch {
             call.reject("confirmPendingUpdate failed: \(error.localizedDescription)", "INTEGRITY_ERROR")
+            return
+        }
+        call.resolve()
+    }
+
+    @objc func setPackageDeploymentKey(_ call: CAPPluginCall) {
+        guard let packageHash = call.getString("packageHash"), !packageHash.isEmpty,
+              let deploymentKey = call.getString("deploymentKey"), !deploymentKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            call.reject("packageHash and deploymentKey are required", "INVALID_ARGUMENT")
+            return
+        }
+        do {
+            try implementation.setPackageDeploymentKey(packageHash: packageHash, deploymentKey: deploymentKey)
+        } catch {
+            call.reject("setPackageDeploymentKey failed: \(error.localizedDescription)", "INTEGRITY_ERROR")
+            return
+        }
+        call.resolve()
+    }
+
+    @objc func discardPendingUpdate(_ call: CAPPluginCall) {
+        guard let packageHash = call.getString("packageHash"), !packageHash.isEmpty else {
+            call.reject("packageHash is required", "INVALID_ARGUMENT")
+            return
+        }
+        do {
+            try implementation.discardPendingUpdate(packageHash: packageHash)
+        } catch {
+            call.reject("discardPendingUpdate failed: \(error.localizedDescription)", "INTEGRITY_ERROR")
             return
         }
         call.resolve()

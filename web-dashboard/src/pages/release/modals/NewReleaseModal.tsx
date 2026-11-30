@@ -19,6 +19,7 @@ import {
   RADIO_CARD_STATE,
 } from "../../../components/ui/form";
 import { isKnownFramework, offersBundleUpload } from "../../../model/framework";
+import type { AppPlatform } from "../../../model/platform";
 import { UploadIcon, useUploadArtifactForm } from "./uploadArtifactForm";
 
 type Step = "choose" | "cli" | "upload";
@@ -39,6 +40,8 @@ export interface NewReleaseModalProps {
   appName: string;
   suggestedTargetBinaryVersion?: string;
   codeSigningRequired?: boolean;
+  /** The app's platform; null when not set. */
+  appPlatform?: AppPlatform | null;
   onClose: () => void;
 }
 
@@ -51,6 +54,7 @@ export function NewReleaseModal({
   appName,
   suggestedTargetBinaryVersion = "",
   codeSigningRequired = false,
+  appPlatform = null,
   onClose,
 }: NewReleaseModalProps) {
   if (!open) {
@@ -65,6 +69,7 @@ export function NewReleaseModal({
       appName={appName}
       suggestedTargetBinaryVersion={suggestedTargetBinaryVersion}
       codeSigningRequired={codeSigningRequired}
+      appPlatform={appPlatform}
       onClose={onClose}
     />
   );
@@ -78,6 +83,7 @@ function NewReleaseModalContent({
   appName,
   suggestedTargetBinaryVersion,
   codeSigningRequired,
+  appPlatform = null,
   onClose,
 }: Omit<NewReleaseModalProps, "open">) {
   const canChoose = offersBundleUpload(framework);
@@ -88,6 +94,7 @@ function NewReleaseModalContent({
   const uploadForm = useUploadArtifactForm({
     deploymentId,
     deploymentName,
+    appPlatform,
     onComplete: onClose,
   });
 
@@ -195,6 +202,7 @@ function NewReleaseModalContent({
             deploymentName={deploymentName}
             suggestedTargetBinaryVersion={suggestedTargetBinaryVersion}
             codeSigningRequired={codeSigningRequired}
+            appPlatform={appPlatform}
           />
         )
       ) : null}

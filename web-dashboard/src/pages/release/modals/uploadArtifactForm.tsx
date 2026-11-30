@@ -45,6 +45,12 @@ import {
   type PolicyForm,
 } from "../../../model/artifactUpload";
 import {
+  platformMismatchMessage,
+  platformMismatchProblemMessage,
+  releasePlatformMismatch,
+  type AppPlatform,
+} from "../../../model/platform";
+import {
   createReleasePublicationFlowState,
   publicationConflictFromError,
   safetyPolicyForPublicationFlow,
@@ -60,12 +66,15 @@ const CODE_SIGNING_DOCS_URL = `${PATCH_DOCS_SITE_URL}/using-patch/security?sdk=r
 export interface UseUploadArtifactFormOptions {
   deploymentId: string;
   deploymentName: string;
+  /** The app's platform; an artifact for the other one is not submitted. */
+  appPlatform: AppPlatform | null;
   onComplete: () => void;
 }
 
 export function useUploadArtifactForm({
   deploymentId,
   deploymentName,
+  appPlatform,
   onComplete,
 }: UseUploadArtifactFormOptions) {
   const createMutation = useCreateReleaseFromArtifact();
@@ -132,10 +141,15 @@ export function useUploadArtifactForm({
   const rolloutValue =
     form === null ? null : parseRolloutPercent(form.rolloutText);
   const policy = form === null ? null : policyFromForm(form);
-  const canSubmit = artifact !== null && policy !== null && !busy;
+  const platformMismatch =
+    artifact === null
+      ? null
+      : releasePlatformMismatch(appPlatform, artifact.descriptor.platform);
+  const canSubmit =
+    artifact !== null && policy !== null && platformMismatch === null && !busy;
 
   const submit = (flowState = publicationFlow) => {
-    if (artifact === null || policy === null || busy) {
+    if (artifact === null || policy === null || platformMismatch !== null || busy) {
       return;
     }
     const attemptState = transitionReleasePublicationFlow(flowState, {
@@ -279,6 +293,23 @@ export function useUploadArtifactForm({
       ) : (
         <>
           <DescriptorSummary artifact={artifact} fileName={fileName} />
+          {platformMismatch !== null ? (
+            <div
+              className={`${CALLOUT} ${CALLOUT_TONE.danger} mt-2.5`}
+              role="alert"
+            >
+              <AlertIcon />
+              <div>
+                <b>
+                  {platformMismatchMessage(
+                    platformMismatch.appPlatform,
+                    platformMismatch.releasePlatform,
+                  )}
+                </b>{" "}
+                Choose a bundle built for this app&apos;s platform.
+              </div>
+            </div>
+          ) : null}
           <div className="mb-[18px] mt-2.5 flex justify-end">
             <button
               type="button"
@@ -531,6 +562,21 @@ function ErrorSlot({
       </div>
     );
   }
+  const platformMismatchText = platformMismatchProblemMessage(error);
+  if (platformMismatchText !== null) {
+    return (
+      <div
+        className={`${CALLOUT} ${CALLOUT_TONE.danger}`}
+        role="alert"
+      >
+        <AlertIcon />
+        <div>
+          <b>{platformMismatchText}</b> Choose a bundle built for this
+          app&apos;s platform.
+        </div>
+      </div>
+    );
+  }
   if (conflict?.kind === "duplicate-release") {
     return (
       <div
@@ -556,6 +602,13 @@ function ErrorSlot({
     );
   }
   if (conflict?.kind === "fingerprint-disagreement") {
+    const installedMeta = [conflict.storedSource, conflict.storedEngine]
+      .filter((part): part is string => part !== null)
+      .join(", ");
+    const enginesDiffer =
+      conflict.storedEngine !== null &&
+      conflict.releaseEngine !== null &&
+      conflict.storedEngine !== conflict.releaseEngine;
     return (
       <div
         className={`${CALLOUT} ${CALLOUT_TONE.warn}`}
@@ -566,11 +619,34 @@ function ErrorSlot({
           <b>The release fingerprint does not match the installed app.</b>
           <div className="mt-2 grid gap-1 text-[12.5px]">
             <FingerprintEvidence label="Binary version" value={conflict.binaryVersion} />
-            <FingerprintEvidence label="Installed" value={conflict.storedFingerprint} />
-            <FingerprintEvidence label="Release" value={conflict.releaseFingerprint} />
+            <FingerprintEvidence
+              label="Installed"
+              value={
+                installedMeta.length > 0
+                  ? `${conflict.storedFingerprint} (${installedMeta})`
+                  : conflict.storedFingerprint
+              }
+            />
+            <FingerprintEvidence
+              label="Release"
+              value={
+                conflict.releaseEngine !== null
+                  ? `${conflict.releaseFingerprint} (${conflict.releaseEngine})`
+                  : conflict.releaseFingerprint
+              }
+            />
           </div>
+          {enginesDiffer ? (
+            <p className="mt-2">
+              These fingerprints were computed by different engines, so the
+              native code may be unchanged.
+            </p>
+          ) : null}
           <p className="mt-2">
-            Verify that this bundle was built for the intended native binary before continuing.
+            If the stored value is wrong, register the store build with{" "}
+            <code className="mono">cmpatch binary register</code>. Otherwise
+            verify that this bundle was built for the intended native binary
+            before continuing.
           </p>
           <div className="mt-2.5">
             <button

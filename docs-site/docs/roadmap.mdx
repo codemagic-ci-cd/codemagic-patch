@@ -36,15 +36,16 @@ of GitHub Discussions.
 
 {/* Work that has started. Keep to a handful of items. */}
 
-- **Automatic app binary registration.** Your app build records the details Patch uses to match updates to the right binary, so you no longer register each binary by hand. React Native comes first, then Capacitor.
-- **Active device counts.** See how many devices used your app each week and each month, on the dashboard and in the CLI.
+- **Servers for millions of devices.** The server and dashboard stay fast and stable for apps with millions of monthly active devices.
 
 ## Planned
 
 {/* Decided, not started. Priority order. */}
 
+- **Active device counts everywhere.** Weekly and monthly active devices on every server, in the dashboard and the CLI.
 - **Large uploads behind a proxy.** Upload large releases even when a proxy such as Cloudflare limits requests to about 100 MB. The CLI sends bundles straight to storage instead of through the server.
-- **Smaller first update after install.** A newly installed app downloads only the changes since the bundle shipped inside the app, not the whole bundle. React Native comes first, then Capacitor.
+- **Audit logs in the CLI and dashboard.** Browse and filter the server's audit trail by actor, action, resource, and time range from the dashboard or `cmpatch audit list`.
+- **Chat-ready webhooks.** Richer webhook payloads with release labels, actor names, and dashboard links, plus built-in Discord and Slack message formats without hosting a relay.
 - **Re.Pack support.** Ship updates for apps that use Re.Pack instead of Metro to bundle their JavaScript.
 - **React Native inside native apps.** Ship updates to React Native screens that live inside an existing native iOS or Android app.
 - **Self-host on Cloudflare Containers.** Run the Patch server on Cloudflare Containers with R2 storage, without managing a VM.
@@ -53,7 +54,7 @@ of GitHub Discussions.
 
 {/* Version tags only, newest first, linking to the release notes. */}
 
+- Server [0.12.0](/docs/releases/server#v0-12-0), CLI [0.12.0](/docs/releases/cli#v0-12-0), React Native SDK [0.9.0](/docs/releases/react-native#v0-9-0), Capacitor SDK [0.2.0](/docs/releases/capacitor-sdk#v0-2-0), and CLI for Capacitor [0.5.0](/docs/releases/capacitor-cli#v0-5-0)
 - Server [0.11.0](/docs/releases/server#v0-11-0), CLI [0.11.0](/docs/releases/cli#v0-11-0), React Native SDK [0.8.0](/docs/releases/react-native#v0-8-0), and CLI for Capacitor [0.4.0](/docs/releases/capacitor-cli#v0-4-0)
-- Server [0.10.0](/docs/releases/server#v0-10-0), CLI [0.10.0](/docs/releases/cli#v0-10-0), React Native SDK [0.7.0](/docs/releases/react-native#v0-7-0), and CLI for Capacitor [0.3.1](/docs/releases/capacitor-cli#v0-3-1)
 
 For older releases and their dates, see the [release notes](/docs/releases).

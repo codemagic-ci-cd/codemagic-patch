@@ -2,6 +2,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 
 import { findUnsupportedArchivePaths } from "@codemagic/patch-shared";
+import { BUILD_METADATA_FILE_NAME } from "@codemagic/patch-shared/build-metadata";
 
 import { UsageError } from "./errors";
 import { computePackageHashFromZipBuffer } from "./packageHash";
@@ -98,6 +99,7 @@ async function inspectBundleDirectory(
 
   const payloadPaths = toPayloadPaths(archiveFiles);
   assertWebRoot(payloadPaths, resolvedPath);
+  assertNoBuildRecord(payloadPaths, resolvedPath);
   assertInstallableArchivePaths(payloadPaths);
 
   return { archiveFiles, kind: "directory", payloadPaths, resolvedPath };
@@ -130,6 +132,7 @@ async function inspectBundleZip(resolvedPath: string): Promise<InspectedBundle> 
   }
 
   assertWebRoot(payloadPaths, resolvedPath);
+  assertNoBuildRecord(payloadPaths, resolvedPath);
   assertInstallableArchivePaths(payloadPaths);
 
   return { kind: "zip", packageHash, payloadPaths, resolvedPath, zipBytes };
@@ -154,6 +157,22 @@ function assertWebRoot(payloadPaths: string[], resolvedPath: string): void {
 
   throw new UsageError(
     `no ${WEB_ENTRY_FILE} at the root of ${resolvedPath}.${nestedHint} ${bundlePathAdvice()}`,
+  );
+}
+
+// The build record the SDK writes (specs/build-metadata.md §5.3) sits next to index.html
+// in ios/App/App/public and in
+// android/app/src/main/assets/public, the copies `npx cap copy` makes. A release made
+// from one of them would ship that binary's record, and the Capacitor CLI's own
+// cordova.js, to every device.
+function assertNoBuildRecord(payloadPaths: string[], resolvedPath: string): void {
+  if (!payloadPaths.includes(BUILD_METADATA_FILE_NAME)) {
+    return;
+  }
+
+  throw new UsageError(
+    `${resolvedPath} has ${BUILD_METADATA_FILE_NAME} at its root, the build record the SDK writes into a native project's ` +
+      `web directory, so it looks like a copy made by \`npx cap copy\` rather than the web build. ${bundlePathAdvice()}`,
   );
 }
 

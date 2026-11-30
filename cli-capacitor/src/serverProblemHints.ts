@@ -34,6 +34,10 @@ const ACTIVE_ROLLOUT_HINT = [
   `\`${CLI_NAME} release list\` for this deployment shows which release is rolling out.`,
 ].join(" ");
 
+// `binary register` with an artifact of the other platform, or `release promote` between
+// apps of different platforms. The server's `detail` names both platforms.
+const PLATFORM_MISMATCH_HINT = `Check that the deployment belongs to the app you meant. If an app's recorded platform is wrong, correct it with \`${CLI_NAME} app setting --app-id <app-id> --platform <ios|android>\`; \`${CLI_NAME} app list\` shows each app's platform.`;
+
 /** The problem with this CLI's remedy for it. A hint the server sent itself wins. */
 export function withServerProblemHint(problem: ProblemDetails): ProblemDetails {
   if (typeof problem.hint === "string" && problem.hint.length > 0) {
@@ -60,9 +64,27 @@ function findHint(problem: ProblemDetails): string | undefined {
     return missingSignatureHint(problem);
   }
 
+  if (
+    problem.reason === "registered_embedded_bundle_differs" ||
+    problem.reason === "registered_fingerprint_differs"
+  ) {
+    const version = nonEmptyString(problem.binary_version) ?? "this binary version";
+    return `Re-run \`${CLI_NAME} binary register\` with --force to replace the stored registration of ${version}.`;
+  }
+
+  // The deployment holds a build of the other platform; --force does not lift that.
+  if (problem.reason === "platform_differs") {
+    const stored = isRecord(problem.stored) ? problem.stored : {};
+    const deployment = nonEmptyString(stored.deployment_id) ?? "<deployment-id>";
+    const version = nonEmptyString(problem.stored_binary_version) ?? "<version>";
+    return `iOS and Android builds go to separate apps: check --app and --deployment. If the stored entry is the mistake, remove it with \`${CLI_NAME} binary remove --deployment-id ${deployment} --target-binary-version ${version}\`.`;
+  }
+
   switch (getProblemTypeSuffix(problem.type)) {
     case "active-release-job":
       return activeReleaseJobHint(problem);
+    case "platform-mismatch":
+      return PLATFORM_MISMATCH_HINT;
     case "release-conflict":
       return ACTIVE_ROLLOUT_HINT;
     default:

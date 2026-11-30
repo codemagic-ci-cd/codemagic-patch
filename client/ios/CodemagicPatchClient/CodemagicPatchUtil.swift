@@ -25,6 +25,19 @@ enum CodemagicPatchUtil {
     )
   }
 
+  /// A positive whole number of milliseconds from JSON, otherwise nil.
+  static func positiveMillis(_ value: Any?) -> Int64? {
+    guard let number = value as? NSNumber,
+          CFGetTypeID(number) != CFBooleanGetTypeID() else {
+      return nil
+    }
+    let millis = number.doubleValue
+    guard millis > 0, millis <= 9_007_199_254_740_991, millis.rounded(.down) == millis else {
+      return nil
+    }
+    return Int64(millis)
+  }
+
   static func currentIsoTimestamp() -> String {
     isoFormatter.string(from: Date())
   }

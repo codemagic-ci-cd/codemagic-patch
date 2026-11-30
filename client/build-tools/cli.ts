@@ -56,6 +56,8 @@ export type CliOptions = {
   nodeVersion?: string;
   /** The environment the opt-out and the Xcode build settings are read from; defaults to `process.env`. */
   env?: Env;
+  /** Clock for the record's `buildTime`, in Unix milliseconds; defaults to `Date.now`. */
+  now?: () => number;
 };
 
 class UsageError extends Error {}
@@ -190,7 +192,7 @@ export async function runCli(
       throw new UsageError(`--output must be a path to ${BUILD_METADATA_FILE_NAME}`);
     }
     const bundleInputDir = values["bundle-input-dir"];
-    const common = { platform, appRoot, bundleName: values["bundle-name"], output: ownedOutput };
+    const common = { platform, appRoot, bundleName: values["bundle-name"], output: ownedOutput, now: options.now };
     const result = await writeBuildMetadata(
       bundleMode === "embedded"
         ? { ...common, bundleMode, bundleInputDir: required(bundleInputDir, "--bundle-input-dir (embedded mode)") }

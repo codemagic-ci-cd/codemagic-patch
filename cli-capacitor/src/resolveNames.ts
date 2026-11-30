@@ -7,6 +7,7 @@
 
 import { buildApiUrlWithQuery } from "./api";
 import { teamAppsPath } from "./appFramework";
+import { isAppPlatform, type AppPlatform } from "./appPlatform";
 import {
   authenticatedRequest,
   type ApiTarget,
@@ -29,6 +30,16 @@ export type ReleaseSelector =
 type NamedResource = {
   id: string;
   name: string;
+  /** An app's `platform` as listed; absent when the server sent none. */
+  platform?: unknown;
+};
+
+/** The app a deployment selector named, and its platform as the server records it. */
+export type SelectedApp = {
+  id: string;
+  name: string;
+  /** `undefined`: a server that predates the field. */
+  platform: AppPlatform | null | undefined;
 };
 
 type ResourceLabel = "App" | "Deployment" | "Team";
@@ -81,11 +92,28 @@ export async function resolveDeploymentId(
   target: ApiTarget,
   selector: DeploymentSelector,
 ): Promise<string> {
+  return (await resolveDeploymentAndApp(deps, target, selector, { appById: false })).deploymentId;
+}
+
+/**
+ * The deployment, and the app the selector named with it. A deployment given by id
+ * names no app, and there is no route from it to its app: `app` is then null. An app
+ * given by id is read (`GET /v1/apps/{id}`) only when `appById` asks for it.
+ */
+export async function resolveDeploymentAndApp(
+  deps: AuthenticatedRequestDeps,
+  target: ApiTarget,
+  selector: DeploymentSelector,
+  options: { appById: boolean } = { appById: true },
+): Promise<{ app: SelectedApp | null; deploymentId: string }> {
   if ("deploymentId" in selector) {
-    return selector.deploymentId;
+    return { app: null, deploymentId: selector.deploymentId };
   }
 
-  const app = await resolveApp(deps, target, selector.app);
+  const app =
+    options.appById && "appId" in selector.app
+      ? await readApp(deps, target, selector.app.appId)
+      : await resolveApp(deps, target, selector.app);
   const deployments = await requestNamedResources(
     deps,
     target,
@@ -109,7 +137,32 @@ export async function resolveDeploymentId(
     );
   }
 
-  return deployment.id;
+  return {
+    app: { id: app.id, name: app.name, platform: readPlatform(app) },
+    deploymentId: deployment.id,
+  };
+}
+
+async function readApp(
+  deps: AuthenticatedRequestDeps,
+  target: ApiTarget,
+  appId: string,
+): Promise<NamedResource> {
+  const response = await authenticatedRequest(deps, target, `/v1/apps/${encodeURIComponent(appId)}`, {
+    method: "GET",
+  });
+  const app = isRecord(response) && isRecord(response.app) ? response.app : {};
+
+  return {
+    id: appId,
+    name: typeof app.name === "string" && app.name.length > 0 ? app.name : appId,
+    ...("platform" in app ? { platform: app.platform } : {}),
+  };
+}
+
+/** A value other than the two platforms or null reads as no field at all. */
+function readPlatform(app: NamedResource): AppPlatform | null | undefined {
+  return app.platform === null || isAppPlatform(app.platform) ? app.platform : undefined;
 }
 
 export async function resolveReleaseId(
@@ -262,6 +315,7 @@ async function requestNamedResources(
     return {
       id: resource.id,
       name: resource.name,
+      ...("platform" in resource ? { platform: resource.platform } : {}),
     };
   });
 }

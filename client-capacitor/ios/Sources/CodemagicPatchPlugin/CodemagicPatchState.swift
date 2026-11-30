@@ -108,6 +108,16 @@ struct CodemagicPatchState: Codable {
         pendingStartCount = nil
     }
 
+    /// Removes `pending` and its launch counters if `pending` is `hash`; reports whether it did.
+    mutating func discardPending(_ hash: String) -> Bool {
+        guard pending?.packageHash == hash else {
+            return false
+        }
+        pending = nil
+        clearPendingLaunchTracking()
+        return true
+    }
+
     func sanitized() -> CodemagicPatchState {
         let safePendingStarted = pendingStarted?.takeIfSafePackageHash()
         return CodemagicPatchState(

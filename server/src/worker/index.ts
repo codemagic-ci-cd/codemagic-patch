@@ -2,12 +2,27 @@ export {
   makeBundleInternalKey,
   makeBundlePublicKey,
   makeDeploymentMetaPublicKey,
+  makeEmbeddedBundleInternalKey,
   makeFallbackManifestPublicKey,
   makeManifestPublicKey,
   makePatchInternalKey,
   makePatchPublicKey,
 } from "./artifactKeys";
-export { computeDesiredState } from "./computeDesiredState";
+export {
+  collectCountingTargetIdsByVersion,
+  compareBinaryVersions,
+  compareReleasesAsc,
+  compareReleasesDesc,
+  computeVersionChain,
+  embeddedBaselineAccepts,
+  releaseQualifiesForFingerprintTarget,
+  resolveTargetsForRelease,
+  sortBinaryVersions,
+  targetCountsForVersion,
+  type FingerprintQualificationRelease,
+  type FingerprintRegistryEntry,
+} from "./binaryVersionEligibility";
+export { computeDesiredState, listEmbeddedBundleSources } from "./computeDesiredState";
 export {
   CDN_MANIFEST_CACHE_CONTROL,
   DEFAULT_ARTIFACT_CACHE_CONTROL,
@@ -79,6 +94,8 @@ export type {
   BundlePlan,
   ReconcilePlan,
   // Context & Resolution
+  BinaryVersionRegistryEntry,
+  EmbeddedBundleSource,
   ReconcileContext,
   ResolvedTarget,
   KnownHashSet,

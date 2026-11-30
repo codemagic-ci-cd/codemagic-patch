@@ -16,7 +16,7 @@
 // role (`useTeamRole.can("release.deploy")`; denied → disabled + "Requires
 // developer" tip per the RBAC matrix) × release status via model/release.ts
 // (canDisable/canEnable/canPatchRollout; promote = any published; the header
-// Rollback uses canRollback over the unfiltered history's loaded rows). The app
+// Rollback uses the server preview). The app
 // record also carries the framework that words every release-publishing hint
 // on this screen. Release
 // `status` (StatusChip) renders in the history table; worker job status is
@@ -26,7 +26,16 @@
 // PromoteModal / RollbackModal. Empty history → New release CTA (CLI or bundle
 // upload via NewReleaseModal).
 
-import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import {
+  Fragment,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { createPortal } from "react-dom";
 import { Link, useNavigate, useParams } from "react-router";
 import type {
@@ -36,11 +45,11 @@ import type {
 
 import { useApp } from "../api/hooks/apps";
 import { useDeployments } from "../api/hooks/deployments";
-import { useReleases } from "../api/hooks/releases";
-import { useSdkConfig } from "../api/hooks/sdkConfig";
+import { binaryVersionKeys, useReleases } from "../api/hooks/releases";
+import { useApiServerUrl, useSdkConfig } from "../api/hooks/sdkConfig";
+import { apiServerUrl } from "../lib/cliSnippet";
 import { useUserLabel } from "../api/hooks/userLabels";
 import { HttpProblemError } from "../api/problem";
-import { apiServerUrl } from "../lib/cliSnippet";
 import {
   BinaryVersionSelect,
   useBinaryVersionFilter,
@@ -57,14 +66,17 @@ import {
   canDisable,
   canEnable,
   canPatchRollout,
-  canRollback,
 } from "../model/release";
 import {
   DEFAULT_FRAMEWORK,
+  offersBinaryVersionRegistry,
   offersBundleUpload,
   sdkConfigKeyNames,
 } from "../model/framework";
+import { TeamAccessErrorNotice } from "../rbac/TeamAccessErrorNotice";
 import { useTeamRole } from "../rbac/useTeamRole";
+import { AutoDisableSettings } from "./deployment/AutoDisableSettings";
+import { BinaryVersionsCard } from "./deployment/BinaryVersionsCard";
 import { MonthlyActiveDevicesCard } from "./deployment/MonthlyActiveDevicesCard";
 import { OverviewCard } from "./deployment/OverviewCard";
 import { NewReleaseModal } from "./release/modals/NewReleaseModal";
@@ -201,10 +213,12 @@ function DeploymentDetail({
   appId: string;
   deployment: Deployment;
 }) {
-  const { can, isLoading: roleLoading } = useTeamRole(teamId);
+  const queryClient = useQueryClient();
+  const { can, resolved: roleResolved } = useTeamRole(teamId);
   // Resolves release authors (createdBy, an opaque user id) to member names
   // where the role bindings are readable; falls back to a shortened id.
   const resolveUser = useUserLabel(teamId);
+  const serverUrl = useApiServerUrl();
   // App record feeds the New release wizard (name for the CLI command,
   // code-signing requirement for upload hints) — usually a cache hit from the
   // app detail screen; a failure degrades to the id without erroring the page.
@@ -227,9 +241,12 @@ function DeploymentDetail({
   const versions = timeseriesRange.timeseriesQuery.data?.binaryVersions ?? [];
 
   const canDeploy = can("release.deploy");
-  // Tooltip only once the role is resolved (no misleading hint mid-load);
+  const canManage = can("app.manage");
+  // Tooltip only once the server answered (no misleading hint mid-load or
+  // after a failed access read);
   // every action here is `release.deploy` → developer+ (RBAC matrix).
-  const deployTip = !canDeploy && !roleLoading ? "Requires developer" : undefined;
+  const deployTip = !canDeploy && roleResolved ? "Requires developer" : undefined;
+  const manageTip = !canManage && roleResolved ? "Requires admin" : undefined;
 
   // Wired: the lifecycle modals (RolloutModal / StatusModal /
   // PromoteModal / RollbackModal) mount via the shared useReleaseActions
@@ -244,21 +261,36 @@ function DeploymentDetail({
   const [newReleaseOpen, setNewReleaseOpen] = useState(false);
 
   const pages = releasesQuery.data?.pages;
-  const rows = pages?.flatMap((page) => page.releases) ?? [];
+  const rows = useMemo(
+    () => pages?.flatMap((page) => page.releases) ?? [],
+    [pages],
+  );
+  const prevInFlightReleaseIdsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    const nextInFlight = new Set<string>();
+    const settled = new Set<string>();
+    for (const item of rows) {
+      if (
+        item.release.status === "uploaded" ||
+        item.release.status === "processing"
+      ) {
+        nextInFlight.add(item.release.id);
+      } else if (prevInFlightReleaseIdsRef.current.has(item.release.id)) {
+        settled.add(item.release.id);
+      }
+    }
+    prevInFlightReleaseIdsRef.current = nextInFlight;
+    if (settled.size > 0) {
+      void queryClient.invalidateQueries({
+        queryKey: binaryVersionKeys.list(deployment.id),
+      });
+    }
+  }, [deployment.id, queryClient, rows]);
   // Freshest known total (every page reports it; the last is newest).
   const total = pages?.[pages.length - 1]?.pagination.total;
 
   const allRows =
     allReleasesQuery.data?.pages.flatMap((page) => page.releases) ?? [];
-  // Gating over the LOADED rows only — conservative: unloaded pages can
-  // only add published releases, and the newest-first 50-row first page
-  // contains ≥2 published whenever any deployment realistically does.
-  const publishedCount = allRows.reduce(
-    (count, row) => (row.release.status === "published" ? count + 1 : count),
-    0,
-  );
-  const rollbackReady = canRollback(publishedCount);
-
   const appName = appQuery.data?.name ?? appId;
   // Until the app record lands, guidance reads as React Native — the framework
   // every app had before the field existed.
@@ -386,16 +418,22 @@ function DeploymentDetail({
 
   return (
     <>
+      <TeamAccessErrorNotice teamId={teamId} />
       <div className="mb-6 flex flex-wrap items-center gap-3">
         <div className="flex min-w-0 items-center gap-3">
           <h1 className={`${PAGE_TITLE} m-0`}>
             {deployment.name}
           </h1>
-          <div className="max-shell:hidden">
+          <div className="max-shell:hidden flex flex-wrap items-center gap-2">
             <DeploymentSdkDetails
               deploymentKey={deployment.deploymentKey}
               deploymentName={deployment.name}
               framework={framework}
+            />
+            <AutoDisableSettings
+              canManage={canManage}
+              deployment={deployment}
+              manageTip={manageTip}
             />
           </div>
         </div>
@@ -405,12 +443,7 @@ function DeploymentDetail({
             <button
               type="button"
               className={buttonVariants({ intent: "ghost" })}
-              disabled={!canDeploy || !rollbackReady}
-              title={
-                canDeploy && !rollbackReady
-                  ? "Needs at least two published releases to roll back"
-                  : undefined
-              }
+              disabled={!canDeploy}
               onClick={() => openAction("rollback", null)}
             >
               <RollbackIcon /> Rollback
@@ -438,16 +471,30 @@ function DeploymentDetail({
 
       {historyCard}
 
+      {appQuery.data !== undefined &&
+      offersBinaryVersionRegistry(appQuery.data.framework) ? (
+        <BinaryVersionsCard
+          canDeploy={canDeploy}
+          deploymentId={deployment.id}
+          deployTip={deployTip}
+          framework={appQuery.data.framework}
+          releasePath={releasePath}
+          resolveUser={resolveUser}
+          serverUrl={serverUrl}
+        />
+      ) : null}
+
       {modals}
       <NewReleaseModal
         open={newReleaseOpen}
         deploymentId={deployment.id}
         deploymentName={deployment.name}
         framework={framework}
-        serverUrl={apiServerUrl()}
+        serverUrl={serverUrl}
         appName={appName}
         suggestedTargetBinaryVersion={suggestedTargetBinaryVersion}
         codeSigningRequired={appQuery.data?.requireCodeSigning === true}
+        appPlatform={appQuery.data?.platform ?? null}
         onClose={() => setNewReleaseOpen(false)}
       />
     </>
@@ -555,7 +602,7 @@ function DeploymentSdkDetails({
     return () => document.removeEventListener("keydown", onKeyDown);
   }, [open]);
 
-  const apiUrl = apiServerUrl();
+  const apiUrl = apiServerUrl(sdkConfigQuery.data?.apiUrl);
   const downloadBaseUrl = sdkConfigQuery.data?.downloadBaseUrl;
 
   const panel =

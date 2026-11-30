@@ -29,6 +29,12 @@ const CONNECT_GUIDE_URLS: Record<KnownFramework, string> = {
   capacitor: `${PATCH_DOCS_SITE_URL}/setup/native-setup-capacitor`,
 };
 
+// What registering a store build does, per framework, on the public docs site.
+const BINARY_VERSION_GUIDE_URLS: Record<KnownFramework, string> = {
+  "react-native": `${PATCH_DOCS_SITE_URL}/using-patch/fingerprinting#register-each-store-build`,
+  capacitor: `${PATCH_DOCS_SITE_URL}/using-patch/binary-version-capacitor#register-the-store-build`,
+};
+
 /** Key names an SDK is configured with, as its own docs spell them. */
 export interface SdkConfigKeyNames {
   apiUrl: string;
@@ -74,6 +80,20 @@ export function connectGuideUrl(framework: string): string | null {
  */
 export function offersBundleUpload(framework: string): boolean {
   return framework === "react-native";
+}
+
+/**
+ * Whether this framework shows the Binary versions card on deployment detail:
+ * only where the card can name a CLI that registers a build.
+ */
+export function offersBinaryVersionRegistry(
+  framework: string,
+): framework is KnownFramework {
+  return isKnownFramework(framework);
+}
+
+export function binaryVersionGuideUrl(framework: KnownFramework): string {
+  return BINARY_VERSION_GUIDE_URLS[framework];
 }
 
 /** Neutral names when the framework is unknown — never an invented key. */

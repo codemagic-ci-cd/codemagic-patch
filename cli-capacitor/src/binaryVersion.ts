@@ -29,23 +29,20 @@ const WILDCARD_VERSION_SEGMENTS = new Set(["x", "X", "*", "+"]);
  * extra guards.
  */
 export function assertExplicitBinaryVersion(value: string): void {
-  const message =
-    "--target-binary-version must be an exact version like 1.2.0, " +
-    `not a range or wildcard (got "${value}").`;
-
-  if (!isPathSafeBinaryVersion(value)) {
-    throw new ValidationError(message);
+  if (!isExplicitBinaryVersion(value)) {
+    throw new ValidationError(
+      "--target-binary-version must be an exact version like 1.2.0, " +
+        `not a range or wildcard (got "${value}").`,
+    );
   }
+}
 
-  // A real binary version always carries a digit; reject digit-less tags
-  // ("latest") and unresolved identifiers that would match zero devices.
-  if (!/[0-9]/u.test(value)) {
-    throw new ValidationError(message);
-  }
-
-  if (
-    value.split(".").some((segment) => WILDCARD_VERSION_SEGMENTS.has(segment))
-  ) {
-    throw new ValidationError(message);
-  }
+export function isExplicitBinaryVersion(value: string): boolean {
+  return (
+    isPathSafeBinaryVersion(value) &&
+    // A real binary version always carries a digit; reject digit-less tags
+    // ("latest") and unresolved identifiers that would match zero devices.
+    /[0-9]/u.test(value) &&
+    !value.split(".").some((segment) => WILDCARD_VERSION_SEGMENTS.has(segment))
+  );
 }

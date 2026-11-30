@@ -79,6 +79,10 @@ const config: Config = {
             from: ["/setup/cloudflare", "/setup/cloudfront"],
             to: "/reference/cdn",
           },
+          {
+            from: "/agent-skill",
+            to: "/",
+          },
         ],
       },
     ],

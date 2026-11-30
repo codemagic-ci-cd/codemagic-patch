@@ -57,6 +57,14 @@ internal data class CodemagicPatchState(
         pendingStartCount = 0
     }
 
+    /** Removes `pending` and its launch counters if `pending` is [hash]; reports whether it did. */
+    fun discardPending(hash: String): Boolean {
+        if (pending?.packageHash != hash) return false
+        pending = null
+        clearPendingLaunchTracking()
+        return true
+    }
+
     fun toJson(): JSONObject {
         val json = JSONObject()
         current?.let { json.put("current", it.toJson()) }

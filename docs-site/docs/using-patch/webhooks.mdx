@@ -8,9 +8,9 @@ llmsDescription: 'Webhooks — register a URL per team, event types, payload, ve
 
 # Webhooks
 
-A webhook tells your own systems when a release changes. You register a URL for your team, and Patch sends it a signed `POST` each time a release goes live, changes, or fails. Use it to post to a team channel through your own relay, open a ticket when a release fails, or trigger a follow-up job.
+A webhook tells your own systems when a release changes or crosses a health threshold. You register a URL for your team, and Patch sends it a signed `POST` each time a release goes live, changes, fails, or triggers an auto-disable health alert. Use it to post to a team channel through your own relay, open a ticket when a release fails, or trigger a follow-up job. For an on-demand `/patch` release digest in Slack without a relay, connect Slack under **Connectors → Chat bots** or with [`cmpatch slack connect`](/docs/reference/cli-reference#slack).
 
-Team admins and owners manage webhooks, from the dashboard (**Webhooks** in the sidebar) or with `cmpatch webhook`.
+Team admins and owners manage webhooks, from the dashboard (**Connectors** in the sidebar, under Webhooks) or with `cmpatch webhook`.
 
 ## Add a webhook
 
@@ -39,7 +39,7 @@ A team can have up to 10 webhooks. Creating one, changing one, and rotating a se
 
 ## Events
 
-An event is sent when the server has finished applying the change, or the change has failed for good. Accepting a request sends nothing, so you never get an event for a change that did not happen.
+Release lifecycle events are sent when the server has finished applying the change, or when the change has failed for good; accepting a request sends nothing, so you never get an event for a change that did not happen. `release.health_alert` is sent by the periodic auto-disable health check when a release's crash-rollback rate exceeds the deployment's warning threshold.
 
 If a CDN sits in front of your updates, devices can keep getting the previous state for a short while after the event, until the CDN's cache is refreshed.
 
@@ -48,10 +48,11 @@ If a CDN sits in front of your updates, devices can keep getting the previous st
 | `release.published` | A new release is live |
 | `release.promoted` | A release promoted into a deployment is live |
 | `release.rolled_back` | A rollback is live |
-| `release.updated` | A change to rollout, mandatory flag, release notes, or target binary version is live |
+| `release.updated` | A change to rollout, mandatory flag, release notes, or target binary version is live, or a job queued by `cmpatch` / `cmpatch-capacitor` `binary register` or `remove` finished |
 | `release.disabled` | A release was disabled |
 | `release.enabled` | A release was enabled again |
-| `release.failed` | Publishing or changing a release failed and will not be retried |
+| `release.failed` | Publishing a release, changing a release, or running a job queued by `binary register` / `remove` failed and will not be retried |
+| `release.health_alert` | A release's crash-rollback rate exceeded the [auto-disable](/docs/using-patch/production-control#auto-disable-a-bad-release) warning threshold. Sent once per release |
 | `ping` | You ran `cmpatch webhook test` or pressed **Send test** |
 
 A release created with `--disabled` sends nothing until you enable it; then it sends `release.enabled`.
@@ -88,10 +89,27 @@ The body is JSON:
 }
 ```
 
-- `changes` is present on `release.updated` only, with one entry per field that changed.
-- `release.failed` adds `failure`, with `operation` (`publish`, `promote`, `rollback`, `update`, `disable`, or `enable`), `stage`, and `reason`.
+- `changes` is present on `release.updated` only, with one entry per field that changed (`rollout_percentage`, `is_mandatory`, `release_notes`, `target_binary_version`, or `delivered_binary_versions` after `cmpatch` / `cmpatch-capacitor` `binary register` or `remove`). For a binary version registration or removal, `changes.delivered_binary_versions` can have the same `from` and `to` when the versions the release reaches did not change and the job ran to build a patch from the registered store build or to update what sits behind the current release. A receiver that acts on a change in that list should compare `from` and `to`. A registration that queues no job sends no webhook.
+- `release.failed` adds `failure`, with `operation` (`publish`, `promote`, `rollback`, `update`, `disable`, or `enable`), `stage`, and `reason`. When a job queued by `binary register` or `binary remove` fails for good, `release.failed` arrives with `failure.operation: "update"` for the release that job ran on, even though nobody edited that release.
+- `release.disabled` adds `auto_disable` when [auto-disable](/docs/using-patch/production-control#auto-disable-a-bad-release) disabled the release (`rate` from 0 to 1, and `reports` for Applied plus crash rollbacks) and sets `requested_by` to `null`.
+- `release.health_alert` omits `requested_by` and carries `release` with only `id` and `release_label`, plus `health` with `rate`, `reports`, `applied`, and `failed` (`failed` counts crash rollbacks only):
+
+  ```json
+  {
+    "type": "release.health_alert",
+    "timestamp": "2026-11-30T03:05:00.000Z",
+    "data": {
+      "team": { "id": "tm_…", "name": "Acme" },
+      "app": { "id": "app_…", "name": "MyApp-iOS" },
+      "deployment": { "id": "dpl_…", "name": "Production" },
+      "release": { "id": "rel_…", "release_label": "v42" },
+      "health": { "rate": 0.22, "reports": 250, "applied": 195, "failed": 55 }
+    }
+  }
+  ```
+
 - `source_release_id` is the release a promote or rollback took its bundle from.
-- `requested_by` is the user who asked for the change, or `null`.
+- `requested_by` is present on release lifecycle events as the user who asked for the change, or `null` (such as for auto-disable). It is omitted on `release.health_alert` and `ping`.
 - `ping` carries only `team` and `webhook`.
 
 New event types and new fields can be added over time. Ignore the ones your receiver does not know.
@@ -156,7 +174,7 @@ cmpatch webhook delivery --webhook-id <id> --delivery-id <id>
 cmpatch webhook redeliver --webhook-id <id> --delivery-id <id>
 ```
 
-`deliveries` lists each event with its attempts and latest result. `delivery` shows the exact body that was sent. `redeliver` sends a finished delivery again with the same `webhook-id`. The dashboard shows the same history under **Deliveries**. History is kept for 30 days.
+`deliveries` lists each event with its attempts and latest result. `delivery` shows the exact body that was sent. `redeliver` sends a finished delivery again with the same `webhook-id`. The dashboard shows the same history under **Deliveries**. A pending delivery waiting more than 5 minutes with 0 attempts is flagged as overdue on the **Connectors** page, in `cmpatch webhook list` / `deliveries`, and in `cmpatch doctor` — if you self-host, check that a worker is running and inspect or restart the server if events stay stuck. History is kept for 30 days.
 
 ## Change, pause, or remove a webhook
 

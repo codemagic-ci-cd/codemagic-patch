@@ -12,6 +12,7 @@ import type {
 } from "../commandTypes";
 import { authenticatedRequest } from "../authenticatedRequest";
 import { isRecord } from "../output";
+import type { ActionSummary } from "../resultView";
 import {
   buildApiUrl,
   buildApiUrlWithQuery,
@@ -627,4 +628,101 @@ function parseRoleBindingListResponse(response: unknown): RoleBinding[] {
       },
     };
   });
+}
+
+/**
+ * `member add` in text: what the server says the call did. `created` is the
+ * server's answer; without it (an older server) the sentence states the
+ * member's role and claims neither "added" nor "already there".
+ */
+export function summarizeMemberAdd(result: unknown): ActionSummary | null {
+  const binding = readBindingSummary(isRecord(result) ? result.role_binding : undefined);
+  if (binding === null || !isRecord(result)) {
+    return null;
+  }
+
+  if (result.created === true) {
+    return {
+      hint: "Run `cmpatch member list` to see the team.",
+      summary: `Added ${binding.member} as ${binding.role}`,
+    };
+  }
+
+  if (result.created === false) {
+    return { summary: `${binding.member} already has the ${binding.role} role; nothing changed` };
+  }
+
+  return { summary: `${binding.member} has the ${binding.role} role` };
+}
+
+/**
+ * `member invite` in text, by the server's `outcome` and `created`: a new or
+ * existing pending invitation, a role granted to an existing account at once,
+ * or a role the account already held.
+ */
+export function summarizeMemberInvite(result: unknown): ActionSummary | null {
+  if (!isRecord(result) || typeof result.outcome !== "string") {
+    return null;
+  }
+
+  const created = typeof result.created === "boolean" ? result.created : undefined;
+
+  if (result.outcome === "pending") {
+    const invitation = isRecord(result.invitation) ? result.invitation : undefined;
+    const target =
+      typeof invitation?.email === "string"
+        ? invitation.email
+        : typeof invitation?.github_handle === "string"
+          ? `@${invitation.github_handle}`
+          : undefined;
+    const role = isRecord(invitation?.role) ? invitation.role.key : undefined;
+    if (target === undefined || typeof role !== "string") {
+      return null;
+    }
+
+    const hint = "Access starts at their next sign-in. Run `cmpatch member invite-list` to see pending invitations.";
+    if (created === true) {
+      return { hint, summary: `Invited ${target} as ${role}` };
+    }
+
+    if (created === false) {
+      return { hint, summary: `${target} already has a pending invitation as ${role}; nothing changed` };
+    }
+
+    return { hint, summary: `${target} has a pending invitation as ${role}` };
+  }
+
+  const binding = readBindingSummary(result.role_binding);
+  if (binding === null) {
+    return null;
+  }
+
+  if (result.outcome === "already_granted" || created === false) {
+    return { summary: `${binding.member} already has the ${binding.role} role; nothing changed` };
+  }
+
+  if (result.outcome === "accepted_existing_user" && created === true) {
+    return {
+      hint: "Run `cmpatch member list` to see the team.",
+      summary: `${binding.member} has an account, so the ${binding.role} role was granted at once`,
+    };
+  }
+
+  return { summary: `${binding.member} has the ${binding.role} role` };
+}
+
+function readBindingSummary(value: unknown): { member: string; role: string } | null {
+  if (!isRecord(value) || !isRecord(value.user) || !isRecord(value.role)) {
+    return null;
+  }
+
+  const member =
+    typeof value.user.email === "string"
+      ? value.user.email
+      : typeof value.user.id === "string"
+        ? value.user.id
+        : undefined;
+  const role = typeof value.role.key === "string" ? value.role.key : undefined;
+
+  return member === undefined || role === undefined ? null : { member, role };
 }

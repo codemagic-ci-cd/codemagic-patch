@@ -68,8 +68,8 @@ type ReleaseCreationPreflightFailure = Exclude<
 
 /**
  * Most preflight failures predate fingerprint blocking and must keep returning
- * immediately. Fingerprint disagreement is the one verified exception: drain
- * the remaining multipart body so Node fetch/undici receives its 409 reliably.
+ * immediately. Fingerprint disagreement and platform mismatch drain the
+ * remaining multipart body so Node fetch/undici receives their 409 reliably.
  * Keep this exhaustive so every future preflight failure chooses deliberately.
  */
 function multipartFailureMode(
@@ -79,6 +79,7 @@ function multipartFailureMode(
     case "conflict":
       switch (failure.reason) {
         case "fingerprint_disagreement":
+        case "platform_mismatch":
           return "drain";
         case "active_release_job_exists":
         case "active_rollout_exists":
@@ -217,6 +218,8 @@ export async function parseReleaseCreationMultipartInput(
           const preflight = await preflightHandler({
             deploymentId,
             fingerprint: metadata.fingerprint,
+            fingerprintEngine: metadata.fingerprintEngine,
+            platform: metadata.platform,
             safetyPolicy: metadata.safetyPolicy,
             signature: metadata.signature,
             targetBinaryVersion: metadata.targetBinaryVersion,

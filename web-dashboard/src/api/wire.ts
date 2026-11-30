@@ -1,11 +1,18 @@
 import type { ApiTokenMetadata } from "../model/apiToken";
 import type { App } from "../model/app";
+import {
+  DEFAULT_AUTO_DISABLE_POLICY,
+  type AutoDisablePolicy,
+} from "../model/autoDisable";
 import type { Deployment } from "../model/deployment";
 import { DEFAULT_FRAMEWORK } from "../model/framework";
+import { isAppPlatform } from "../model/platform";
 import type {
   RoleBinding,
   RoleDefinition,
+  RoleBindingRestriction,
   RoleRef,
+  TeamAccess,
   TeamInvitation,
 } from "../model/iam";
 import type {
@@ -17,7 +24,18 @@ import type {
   ReleaseMetrics,
 } from "../model/metrics";
 import type { MonthlyActiveDevices } from "../model/monthlyActiveDevices";
-import type { Release, ReleaseJob } from "../model/release";
+import type {
+  BinaryVersionCurrentRelease,
+  BinaryVersionDeliveryChange,
+  BinaryVersionDeliveryReleaseRef,
+  BinaryVersionListEntry,
+  BinaryVersionPlatform,
+  BinaryVersionReconcile,
+  BinaryVersionRecord,
+  BinaryVersionSource,
+  BinaryVersionValueSource,
+} from "../model/binaryVersion";
+import type { Release, ReleaseJob, ReleaseTarget } from "../model/release";
 import type { Team } from "../model/team";
 import type {
   DeploymentTimeseries,
@@ -26,6 +44,8 @@ import type {
 import type { User } from "../model/user";
 import type {
   AppWithDeploymentsResponse,
+  BinaryVersionRemoveResponse,
+  BinaryVersionsListResponse,
   CliAuthorizationBody,
   CliAuthorizationResponse,
   DeploymentClearResponse,
@@ -37,6 +57,7 @@ import type {
   IamUserTokenRotateBody,
   IamUserTokenRotateResponse,
   InvitationCreateResponse,
+  RoleBindingCreateResponse,
   OAuthCallbackBody,
   OAuthRefreshBody,
   OAuthWebConfig,
@@ -69,13 +90,24 @@ export interface AppWire {
   framework?: string;
   id: string;
   name: string;
+  /** Absent on servers that predate the field: read as not set. */
+  platform?: string | null;
   require_code_signing: boolean;
   team_id: string;
   updated_at: string;
 }
 
+export interface AutoDisablePolicyWire {
+  disable_threshold: number | null;
+  enabled: boolean;
+  min_age_minutes: number;
+  min_reports: number;
+  warning_threshold: number | null;
+}
+
 export interface DeploymentWire {
   app_id: string;
+  auto_disable?: AutoDisablePolicyWire;
   created_at: string;
   deployment_key: string;
   id: string;
@@ -86,12 +118,16 @@ export interface DeploymentWire {
 
 export interface ReleaseWire {
   app_id: string;
+  auto_disabled_at?: string | null;
+  auto_disabled_reports?: number | null;
+  auto_disabled_rate?: number | null;
   created_at: string;
   created_by: string | null;
   deployment_id: string;
   failure_reason: string | null;
   failure_stage: string | null;
   fingerprint: string | null;
+  fingerprint_engine?: string | null;
   id: string;
   is_mandatory: boolean;
   processing_attempt_count: number;
@@ -209,6 +245,12 @@ export interface RoleBindingWire {
   created_by: string | null;
   id: string;
   principal_type: "user";
+  /** Only on `GET /v1/iam/role-bindings`; absent from the mutation responses. */
+  restriction?: {
+    blocked: RoleBindingRestriction["blocked"];
+    code: RoleBindingRestriction["code"];
+    detail: string;
+  } | null;
   role: RoleRefWire;
   scope: {
     id: string;
@@ -226,7 +268,7 @@ export interface InvitationWire {
   accepted_at: string | null;
   accepted_by: string | null;
   created_at: string;
-  created_by: string;
+  created_by: string | null;
   email: string | null;
   expires_at: string;
   github_handle: string | null;
@@ -245,6 +287,10 @@ export interface ReleaseMetricsWire {
   failed: number;
   failure_reasons: Record<string, number>;
   failure_reason_detail_counts: Record<string, number>;
+  /** Absent on servers older than failure-subtype aggregation. */
+  failure_subtypes?: Record<string, Record<string, number>>;
+  /** Per reason, failures without a valid subtype; absent on older servers. */
+  failure_subtype_unspecified_counts?: Record<string, number>;
   installed: number;
   success: number;
 }
@@ -255,6 +301,8 @@ export interface ReleaseDeliveryLaneWire {
 }
 
 export interface ReleaseDeliveryWire {
+  /** Absent from a server older than the embedded-bundle split. */
+  embedded_patch?: ReleaseDeliveryLaneWire;
   full_bundle: ReleaseDeliveryLaneWire;
   patch: ReleaseDeliveryLaneWire & {
     from_release_label: string | null;
@@ -313,6 +361,16 @@ export interface TeamWireResponse {
   team: TeamWire;
 }
 
+export interface TeamAccessWire {
+  permissions: TeamAccess["permissions"];
+  roles: RoleRefWire[];
+  team_id: string;
+}
+
+export interface TeamAccessWireResponse {
+  access: TeamAccessWire;
+}
+
 export interface AppsListWireResponse {
   apps: AppWire[];
 }
@@ -350,9 +408,94 @@ export interface ReleasesListWireResponse {
   releases: ReleaseListItemWire[];
 }
 
+export interface ReleaseTargetWire {
+  binary_version: string;
+  delivered: boolean;
+  resolution_source: "explicit" | "fingerprint";
+  stored_fingerprint_matches: boolean | null;
+  stored_source: BinaryVersionSource | null;
+}
+
 export interface ReleaseReadWireResponse {
   job: ReleaseJobWire | null;
   release: ReleaseWire;
+  targets?: ReleaseTargetWire[];
+}
+
+export interface BinaryVersionWire {
+  artifact_sha256: string | null;
+  binary_version: string;
+  build_number: string | null;
+  build_time: string | null;
+  checkout_commit: string | null;
+  checkout_dirty: boolean | null;
+  created_at: string;
+  deployment_id: string;
+  // Absent from a server that predates embedded bundle registration.
+  embedded_bundle_size?: number | null;
+  embedded_file_count?: number | null;
+  embedded_package_hash?: string | null;
+  engine: string | null;
+  expansion_floor: string | null;
+  fingerprint: string | null;
+  fingerprint_source: BinaryVersionValueSource | null;
+  id: string;
+  // Absent from a server that does not record the store build's platform.
+  platform?: BinaryVersionPlatform | null;
+  registered_by: string | null;
+  source: BinaryVersionSource;
+  updated_at: string;
+  version_source: BinaryVersionValueSource | null;
+}
+
+export interface BinaryVersionListEntryWire extends BinaryVersionWire {
+  current_release: {
+    created_at: string;
+    id: string;
+    release_label: string;
+    status: string;
+    target_package_hash: string | null;
+  } | null;
+  registered_by_email: string | null;
+}
+
+export interface BinaryVersionsListWireResponse {
+  binary_versions: BinaryVersionListEntryWire[];
+}
+
+export interface BinaryVersionDeliveryReleaseRefWire {
+  id: string;
+  is_mandatory: boolean;
+  release_label: string;
+}
+
+export interface BinaryVersionDeliveryChangeWire {
+  binary_version: string;
+  fallback: {
+    after: BinaryVersionDeliveryReleaseRefWire | null;
+    before: BinaryVersionDeliveryReleaseRefWire | null;
+  };
+  head: {
+    after: BinaryVersionDeliveryReleaseRefWire | null;
+    before: BinaryVersionDeliveryReleaseRefWire | null;
+  };
+}
+
+export interface BinaryVersionReconcileWire {
+  chain_changes: {
+    added: BinaryVersionDeliveryReleaseRefWire[];
+    binary_version: string;
+    removed: BinaryVersionDeliveryReleaseRefWire[];
+  }[];
+  release: BinaryVersionDeliveryReleaseRefWire;
+}
+
+export interface BinaryVersionRemoveWireResponse {
+  delivery_changes: BinaryVersionDeliveryChangeWire[];
+  job: ReleaseJobWire | null;
+  preview_token: string;
+  previous: BinaryVersionWire;
+  reconcile: BinaryVersionReconcileWire | null;
 }
 
 export interface ReleasePatchWireResponse {
@@ -371,7 +514,10 @@ export type ReleaseCreationWarningWire =
       detail: string;
       binary_version: string;
       stored_fingerprint: string;
+      stored_source?: BinaryVersionSource | null;
+      stored_engine?: string | null;
       release_fingerprint: string;
+      release_engine?: string | null;
     };
 
 export interface ReleaseLifecycleWireResponse {
@@ -424,6 +570,8 @@ export interface DeploymentTimeseriesWireResponse {
   binary_versions?: string[];
   bucket: "day";
   from: string;
+  /** Null when nothing was precomputed; absent from older servers. */
+  refreshed_at?: string | null;
   series: TimeseriesSeriesWire[];
   series_truncated: boolean;
   /** Absent from servers older than the range summary. */
@@ -464,20 +612,26 @@ export interface InvitationsListWireResponse {
 }
 
 export interface RoleBindingCreateWireResponse {
+  /** Whether this call inserted the binding. Only on POST; absent from PATCH. */
+  created?: boolean;
   role_binding: RoleBindingWire;
 }
 
 export type InvitationCreateWireResponse =
   | {
+      /** Whether this call created something: an invitation or a binding. */
+      created?: boolean;
       invitation: InvitationWire;
       outcome: "pending";
     }
   | {
+      created?: boolean;
       invitation: InvitationWire;
       outcome: "accepted_existing_user";
       role_binding: RoleBindingWire;
     }
   | {
+      created?: boolean;
       invitation: null;
       outcome: "already_granted";
       role_binding: RoleBindingWire;
@@ -529,6 +683,14 @@ export function fromTeamWire(team: TeamWire): Team {
   };
 }
 
+export function fromTeamAccessWire(access: TeamAccessWire): TeamAccess {
+  return {
+    permissions: access.permissions,
+    roles: access.roles.map(fromRoleRefWire),
+    teamId: access.team_id,
+  };
+}
+
 export function fromAppWire(app: AppWire): App {
   return {
     createdAt: app.created_at,
@@ -536,15 +698,46 @@ export function fromAppWire(app: AppWire): App {
     framework: app.framework ?? DEFAULT_FRAMEWORK,
     id: app.id,
     name: app.name,
+    platform: isAppPlatform(app.platform) ? app.platform : null,
     requireCodeSigning: app.require_code_signing,
     teamId: app.team_id,
     updatedAt: app.updated_at,
   };
 }
 
+function fromAutoDisableWire(
+  policy: Partial<AutoDisablePolicyWire> | undefined,
+): AutoDisablePolicy {
+  const defaults = DEFAULT_AUTO_DISABLE_POLICY;
+  return {
+    disableThreshold:
+      policy?.disable_threshold === undefined
+        ? defaults.disableThreshold
+        : policy.disable_threshold,
+    enabled: policy?.enabled === true,
+    minAgeMinutes: policy?.min_age_minutes ?? defaults.minAgeMinutes,
+    minReports: policy?.min_reports ?? defaults.minReports,
+    warningThreshold:
+      policy?.warning_threshold === undefined
+        ? defaults.warningThreshold
+        : policy.warning_threshold,
+  };
+}
+
+export function toAutoDisableWire(policy: AutoDisablePolicy): AutoDisablePolicyWire {
+  return {
+    disable_threshold: policy.disableThreshold,
+    enabled: policy.enabled,
+    min_age_minutes: policy.minAgeMinutes,
+    min_reports: policy.minReports,
+    warning_threshold: policy.warningThreshold,
+  };
+}
+
 export function fromDeploymentWire(deployment: DeploymentWire): Deployment {
   return {
     appId: deployment.app_id,
+    autoDisable: fromAutoDisableWire(deployment.auto_disable),
     createdAt: deployment.created_at,
     deploymentKey: deployment.deployment_key,
     id: deployment.id,
@@ -557,12 +750,16 @@ export function fromDeploymentWire(deployment: DeploymentWire): Deployment {
 export function fromReleaseWire(release: ReleaseWire): Release {
   return {
     appId: release.app_id,
+    autoDisabledAt: release.auto_disabled_at ?? null,
+    autoDisabledReports: release.auto_disabled_reports ?? null,
+    autoDisabledRate: release.auto_disabled_rate ?? null,
     createdAt: release.created_at,
     createdBy: release.created_by,
     deploymentId: release.deployment_id,
     failureReason: release.failure_reason,
     failureStage: release.failure_stage,
     fingerprint: release.fingerprint,
+    fingerprintEngine: release.fingerprint_engine ?? null,
     id: release.id,
     isMandatory: release.is_mandatory,
     processingAttemptCount: release.processing_attempt_count,
@@ -702,6 +899,18 @@ export function fromRoleBindingWire(
       id: roleBinding.user.id,
       ownerTeamId: roleBinding.user.owner_team_id,
     },
+    ...(roleBinding.restriction === undefined
+      ? {}
+      : {
+          restriction:
+            roleBinding.restriction === null
+              ? null
+              : {
+                  blocked: [...roleBinding.restriction.blocked],
+                  code: roleBinding.restriction.code,
+                  detail: roleBinding.restriction.detail,
+                },
+        }),
   };
 }
 
@@ -733,6 +942,9 @@ export function fromReleaseMetricsWire(
     failed: metrics.failed,
     failureReasonDetailCounts: metrics.failure_reason_detail_counts ?? {},
     failureReasons: metrics.failure_reasons,
+    failureSubtypes: metrics.failure_subtypes ?? {},
+    failureSubtypeUnspecifiedCounts:
+      metrics.failure_subtype_unspecified_counts ?? null,
     installed: metrics.installed,
     success: metrics.success,
   };
@@ -813,6 +1025,12 @@ function fromReleaseDeliveryWire(
   delivery: ReleaseDeliveryWire,
 ): ReleaseDelivery {
   return {
+    embeddedPatch: delivery.embedded_patch
+      ? {
+          downloads: delivery.embedded_patch.downloads,
+          sizeBytes: delivery.embedded_patch.size_bytes,
+        }
+      : null,
     fullBundle: {
       downloads: delivery.full_bundle.downloads,
       sizeBytes: delivery.full_bundle.size_bytes,
@@ -832,6 +1050,7 @@ export function fromDeploymentTimeseriesWire(
     binaryVersions: response.binary_versions ?? [],
     bucket: response.bucket,
     from: response.from,
+    refreshedAt: response.refreshed_at ?? null,
     series: response.series.map((series) => ({
       cumulativeSuccess: series.cumulative_success ?? null,
       points: series.points.map(fromTimeseriesPointWire),
@@ -918,12 +1137,138 @@ export function fromReleasesListWireResponse(
   };
 }
 
+export function fromReleaseTargetWire(target: ReleaseTargetWire): ReleaseTarget {
+  return {
+    binaryVersion: target.binary_version,
+    delivered: target.delivered,
+    resolutionSource: target.resolution_source,
+    storedFingerprintMatches: target.stored_fingerprint_matches,
+    storedSource: target.stored_source,
+  };
+}
+
 export function fromReleaseReadWireResponse(
   response: ReleaseReadWireResponse,
 ): ReleaseReadResponse {
   return {
     job: response.job ? fromReleaseJobWire(response.job) : null,
     release: fromReleaseWire(response.release),
+    targets: (response.targets ?? []).map(fromReleaseTargetWire),
+  };
+}
+
+function fromBinaryVersionWire(record: BinaryVersionWire): BinaryVersionRecord {
+  return {
+    artifactSha256: record.artifact_sha256,
+    binaryVersion: record.binary_version,
+    buildNumber: record.build_number,
+    buildTime: record.build_time,
+    checkoutCommit: record.checkout_commit,
+    checkoutDirty: record.checkout_dirty,
+    createdAt: record.created_at,
+    deploymentId: record.deployment_id,
+    embeddedBundleSize: record.embedded_bundle_size ?? null,
+    embeddedFileCount: record.embedded_file_count ?? null,
+    embeddedPackageHash: record.embedded_package_hash ?? null,
+    engine: record.engine,
+    expansionFloor: record.expansion_floor,
+    fingerprint: record.fingerprint,
+    fingerprintSource: record.fingerprint_source,
+    id: record.id,
+    platform: record.platform ?? null,
+    registeredBy: record.registered_by,
+    source: record.source,
+    updatedAt: record.updated_at,
+    versionSource: record.version_source,
+  };
+}
+
+function fromBinaryVersionListEntryWire(
+  entry: BinaryVersionListEntryWire,
+): BinaryVersionListEntry {
+  const currentRelease: BinaryVersionCurrentRelease | null =
+    entry.current_release === null
+      ? null
+      : {
+          createdAt: entry.current_release.created_at,
+          id: entry.current_release.id,
+          releaseLabel: entry.current_release.release_label,
+          status: entry.current_release.status,
+          targetPackageHash: entry.current_release.target_package_hash,
+        };
+  return {
+    ...fromBinaryVersionWire(entry),
+    currentRelease,
+    registeredByEmail: entry.registered_by_email,
+  };
+}
+
+export function fromBinaryVersionsListWireResponse(
+  response: BinaryVersionsListWireResponse,
+): BinaryVersionsListResponse {
+  return {
+    binaryVersions: response.binary_versions.map(fromBinaryVersionListEntryWire),
+  };
+}
+
+function fromReleaseRefWire(
+  ref: BinaryVersionDeliveryReleaseRefWire,
+): BinaryVersionDeliveryReleaseRef {
+  return {
+    id: ref.id,
+    isMandatory: ref.is_mandatory,
+    releaseLabel: ref.release_label,
+  };
+}
+
+function fromDeliveryReleaseRefWire(
+  ref: BinaryVersionDeliveryReleaseRefWire | null,
+): BinaryVersionDeliveryReleaseRef | null {
+  return ref === null ? null : fromReleaseRefWire(ref);
+}
+
+function fromReconcileWire(
+  reconcile: BinaryVersionReconcileWire | null,
+): BinaryVersionReconcile | null {
+  if (reconcile === null) {
+    return null;
+  }
+
+  return {
+    chainChanges: reconcile.chain_changes.map((change) => ({
+      added: change.added.map(fromReleaseRefWire),
+      binaryVersion: change.binary_version,
+      removed: change.removed.map(fromReleaseRefWire),
+    })),
+    release: fromReleaseRefWire(reconcile.release),
+  };
+}
+
+function fromDeliveryChangeWire(
+  change: BinaryVersionDeliveryChangeWire,
+): BinaryVersionDeliveryChange {
+  return {
+    binaryVersion: change.binary_version,
+    fallback: {
+      after: fromDeliveryReleaseRefWire(change.fallback.after),
+      before: fromDeliveryReleaseRefWire(change.fallback.before),
+    },
+    head: {
+      after: fromDeliveryReleaseRefWire(change.head.after),
+      before: fromDeliveryReleaseRefWire(change.head.before),
+    },
+  };
+}
+
+export function fromBinaryVersionRemoveWireResponse(
+  response: BinaryVersionRemoveWireResponse,
+): BinaryVersionRemoveResponse {
+  return {
+    deliveryChanges: response.delivery_changes.map(fromDeliveryChangeWire),
+    job: response.job ? fromReleaseJobWire(response.job) : null,
+    previewToken: response.preview_token,
+    previous: fromBinaryVersionWire(response.previous),
+    reconcile: fromReconcileWire(response.reconcile),
   };
 }
 
@@ -947,8 +1292,11 @@ function fromReleaseCreationWarningWire(
       binaryVersion: warning.binary_version,
       code: warning.code,
       detail: warning.detail,
+      releaseEngine: warning.release_engine ?? null,
       releaseFingerprint: warning.release_fingerprint,
+      storedEngine: warning.stored_engine ?? null,
       storedFingerprint: warning.stored_fingerprint,
+      storedSource: warning.stored_source ?? null,
     };
   }
 
@@ -973,20 +1321,36 @@ export function fromReleaseLifecycleWireResponse(
 export function fromInvitationCreateWireResponse(
   response: InvitationCreateWireResponse,
 ): InvitationCreateResponse {
+  // `created` is copied only when the server sent it: an absent value is
+  // "not said", never "not created".
+  const created =
+    response.created === undefined ? {} : { created: response.created };
+
   if (response.outcome === "pending") {
     return {
+      ...created,
       invitation: fromInvitationWire(response.invitation),
       outcome: response.outcome,
     };
   }
 
   return {
+    ...created,
     invitation: response.invitation
       ? fromInvitationWire(response.invitation)
       : null,
     outcome: response.outcome,
     roleBinding: fromRoleBindingWire(response.role_binding),
   } as InvitationCreateResponse;
+}
+
+export function fromRoleBindingCreateWireResponse(
+  response: RoleBindingCreateWireResponse,
+): RoleBindingCreateResponse {
+  return {
+    ...(response.created === undefined ? {} : { created: response.created }),
+    roleBinding: fromRoleBindingWire(response.role_binding),
+  };
 }
 
 export function fromIamUserProvisionWireResponse(
@@ -1120,6 +1484,8 @@ export type ServerStatusProbeWire<
   | { reason: string; status: "skipped" };
 
 export interface ServerStatusWire {
+  verdict?: "ok" | "failing";
+  warnings?: Array<{ code: string; detail: string }>;
   checks: {
     database: ServerStatusProbeWire;
     disk: ServerStatusProbeWire<{
@@ -1164,6 +1530,8 @@ function fromProbeWire<TWire extends object, TModel extends object>(
 
 export function fromServerStatusWire(wire: ServerStatusWire): ServerStatus {
   return {
+    ...(wire.verdict === undefined ? {} : { verdict: wire.verdict }),
+    ...(wire.warnings === undefined ? {} : { warnings: wire.warnings }),
     checks: {
       database: fromProbeWire(wire.checks.database, () => ({})),
       disk: fromProbeWire(wire.checks.disk, (disk) => ({

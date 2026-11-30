@@ -77,7 +77,7 @@ The SDK is configured through native values injected at build time:
 
 | App config key | Value |
 | --- | --- |
-| `CodemagicPatchDeploymentKey` | the deployment key from `cmpatch deployment list` |
+| `CodemagicPatchDeploymentKey` | the default deployment key from `cmpatch deployment list` |
 | `CodemagicPatchDownloadBaseUrl` | the server's exact `PUBLIC_BASE_URL` (the bundled-storage default ends with `/codemagic-patch`) |
 | `CodemagicPatchApiUrl` | your API URL |
 | `CodemagicPatchPublicKey` | *(optional)* PEM public key for code-signing enforcement |
@@ -122,7 +122,9 @@ Add `CodemagicPatchDeploymentKey`, `CodemagicPatchDownloadBaseUrl`, and `Codemag
 <string>https://updates.example.com</string>
 <!-- optional, only when enforcing code signing -->
 <key>CodemagicPatchPublicKey</key>
-<string>-----BEGIN PUBLIC KEY-----\n...\n-----END PUBLIC KEY-----</string>
+<string>-----BEGIN PUBLIC KEY-----
+MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA...
+-----END PUBLIC KEY-----</string>
 <!-- optional, defaults to 2 -->
 <key>CodemagicPatchMaxLaunchAttempts</key>
 <integer>2</integer>
@@ -279,7 +281,7 @@ Debug builds load JS from Metro, so OTA updates are not picked up there. That is
 
 ### Build metadata step {#build-metadata-step}
 
-With SDK 0.8.0 or later and `cmpatch` 0.11.0 or later, `cmpatch wire` also adds a step that records the project's native fingerprint and the embedded bundle's hash in every build (see [Recorded at build time](/docs/using-patch/fingerprinting#recorded-at-build-time)). Let wire add it rather than writing it by hand: it inserts a run-script phase named `Codemagic Patch build metadata` directly after `Bundle React Native code and images` in every app target that has that phase, and one line at the end of `android/app/build.gradle` (or `build.gradle.kts`). The plan shows `add the build metadata step` for each file it edits, and `cmpatch wire --dry-run` shows whether the step is in place. `cmpatch doctor` warns when the installed SDK has the step and a build file does not run it, which is the state after an SDK upgrade until wire runs again. Running wire again leaves a current step as it is and rewrites an outdated one. The step's text is part of the native fingerprint, so run wire with the SDK upgrade and ship its edit in the next store build.
+With SDK 0.8.0 or later and `cmpatch` 0.11.0 or later, `cmpatch wire` also adds a step that records the project's native fingerprint and the embedded bundle's hash — and from SDK 0.9.0, the build time — in every build (see [Recorded at build time](/docs/using-patch/fingerprinting#recorded-at-build-time)). Let wire add it rather than writing it by hand: it inserts a run-script phase named `Codemagic Patch build metadata` directly after `Bundle React Native code and images` in every app target that has that phase, and one line at the end of `android/app/build.gradle` (or `build.gradle.kts`). The plan shows `add the build metadata step` for each file it edits, and `cmpatch wire --dry-run` shows whether the step is in place. `cmpatch doctor` warns when the installed SDK has the step and a build file does not run it, which is the state after an SDK upgrade until wire runs again. Running wire again leaves a current step as it is and rewrites an outdated one. The step's text is part of the native fingerprint, so run wire with the SDK upgrade and ship its edit in the next store build.
 
 The build machine needs Node.js 20 or newer. On iOS the step uses the installed React Native environment script, including `.xcode.env`, `.xcode.env.local` and its Node version-manager fallback. The Gradle line runs the Node.js that `nodeExecutableAndArgs` in the `react { }` block names, `node` on `PATH` by default.
 
@@ -336,7 +338,7 @@ The plugin injects the config keys (iOS `Info.plist`, Android `strings.xml`) and
 
 ## Build for different deployments
 
-Use the same project to produce Staging and Production binaries by selecting the deployment key at build time, separately for iOS and Android. API and download URLs can stay the same when both deployments use the same server. Changing these native values requires a new binary; publishing an OTA to another deployment does not switch an installed app's key.
+Use the same project to produce Staging and Production binaries by selecting the deployment key at build time, separately for iOS and Android. API and download URLs can stay the same when both deployments use the same server. Changing these native values requires a new binary. Publishing an OTA to another deployment does not change an installed app's default key. To check another deployment at runtime without shipping a separate binary, pass `deploymentKey` per call. See [Test a release in production with selected users](/docs/using-patch/preparing-for-production#test-with-selected-users).
 
 ### Generated native projects (CNG)
 

@@ -15,7 +15,6 @@ const sidebars: SidebarsConfig = {
         'introduction/comparison',
         'introduction/comparison-capacitor',
         'introduction/pricing',
-        'introduction/cost-at-scale',
         'introduction/support',
       ],
     },

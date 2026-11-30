@@ -23,6 +23,69 @@ Reference: [CLI reference](/docs/reference/cli-reference) ·
 [Binary versions for Capacitor](/docs/using-patch/binary-version-capacitor) ·
 [GitHub releases](https://github.com/codemagic-ci-cd/codemagic-patch/releases?q=capacitor-patch-cli)
 
+## 0.5.0 {#v0-5-0}
+
+*30th November 2026*
+
+### Binary version registration for Capacitor
+
+Adds `cmpatch-capacitor binary` commands to register the web bundle a store
+build embeds, enabling diff patches on a device's first OTA update. Requires
+[server 0.12.0](/docs/releases/server#v0-12-0-binary-registration) and
+[Capacitor SDK 0.2.0](/docs/releases/capacitor-sdk#v0-2-0).
+
+```bash
+cmpatch-capacitor binary register --app MyApp-iOS --deployment Production \
+  --artifact build/MyApp.ipa --yes
+cmpatch-capacitor binary list --app MyApp-iOS --deployment Production
+cmpatch-capacitor binary remove --app MyApp-iOS --deployment Production \
+  --target-binary-version 1.2.0 --yes
+```
+
+- Reads the Capacitor build record, binary version, and embedded web bundle
+  from an `.xcarchive`, `.ipa`, `.apk`, or `.aab` and previews delivery
+  changes before confirming.
+- Warns (`embedded_bundle_not_registered`) during `release create` when no
+  store build is registered for the target binary version.
+- Formats `409` registration conflicts side by side in text output and exits
+  `3` on a platform mismatch before uploading.
+- `cmpatch-capacitor doctor` validates the project's Capacitor build record.
+
+See [`cmpatch-capacitor binary`](/docs/reference/cli-reference#cmpatch-capacitor-binary)
+and [Register the store build](/docs/using-patch/binary-version-capacitor#register-the-store-build).
+
+### App platform and rollback preview
+
+- Adds `--platform ios|android` to `app create`, `app setting`, and
+  `app list`. `binary register` sends the artifact's platform and refuses an
+  app recorded for the other platform before uploading. Requires
+  [server 0.12.0](/docs/releases/server#v0-12-0).
+- Adds `cmpatch-capacitor release rollback --dry-run` to preview the target
+  release before rolling back, and guards confirmation against target changes.
+  Requires server 0.12.0.
+
+### JSON error contract and credential locking
+
+- Reports server errors and rejected stored credentials as `{ "error": ... }`
+  JSON on stdout (exit `3` for credential rejection) whenever output is JSON,
+  including piped stdout. Usage and local validation errors stay on stderr.
+  See [Errors in JSON output](/docs/reference/cli-reference#json-errors).
+- Takes the credential store lock on every `login`, `logout`, and rejected
+  credential cleanup so concurrent runs cannot overwrite another account's
+  session.
+
+### Other changes
+
+- `deployment timeseries` prints when recent provisional days were last
+  computed (`refreshed_at`) and formats a `503` metrics read timeout as a
+  single line. Requires server 0.12.0.
+- Passing `--release-notes ""` clears release notes on `release patch` and
+  `release promote` instead of sending an empty string.
+- Updates bundled dependencies (including `fflate`) to patched versions.
+
+See the [CLI reference](/docs/reference/cli-reference#cmpatch-capacitor) and
+[CLI release](https://github.com/codemagic-ci-cd/codemagic-patch/releases/tag/%40codemagic/capacitor-patch-cli%400.5.0).
+
 ## 0.4.0 {#v0-4-0}
 
 *19th November 2026*

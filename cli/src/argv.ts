@@ -115,6 +115,7 @@ export function renderCommand(args: readonly string[]): string {
 }
 
 const REDACTED_VALUE = "<redacted>";
+const SECRET_FLAGS: readonly string[] = ["--token", "--signing-secret", "--config-token"];
 
 /**
  * The same command line with credential values blanked. Anything the CLI
@@ -127,24 +128,27 @@ export function redactSecretFlags(args: readonly string[]): string[] {
 
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
+    const flag = SECRET_FLAGS.find(
+      (secretFlag) => arg === secretFlag || arg.startsWith(`${secretFlag}=`),
+    );
 
-    if (arg === "--token") {
+    if (flag === undefined) {
       redacted.push(arg);
-      const value = args[index + 1];
-      // Mirrors readOptionValue: a following `--…` is the next flag, not a value.
-      if (value !== undefined && !value.startsWith("--")) {
-        redacted.push(REDACTED_VALUE);
-        index += 1;
-      }
       continue;
     }
 
-    if (arg.startsWith("--token=")) {
-      redacted.push(`--token=${REDACTED_VALUE}`);
+    if (arg !== flag) {
+      redacted.push(`${flag}=${REDACTED_VALUE}`);
       continue;
     }
 
     redacted.push(arg);
+    const value = args[index + 1];
+    // Mirrors readOptionValue: a following `--…` is the next flag, not a value.
+    if (value !== undefined && !value.startsWith("--")) {
+      redacted.push(REDACTED_VALUE);
+      index += 1;
+    }
   }
 
   return redacted;

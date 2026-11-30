@@ -18,6 +18,8 @@ import type { PromptFn, SelectChoice } from "./prompt";
 export type NamedResource = {
   id: string;
   name: string;
+  /** Listed for an app: `null` when none is recorded, absent from an older server. */
+  platform?: "android" | "ios" | null;
 };
 
 export type ResourceLabel = "app" | "deployment" | "team";
@@ -399,6 +401,17 @@ export async function listNamedResources(
       throw new UsageError(`Malformed ${wrapperKey} response`);
     }
 
-    return { id: resource.id, name: resource.name };
+    return {
+      id: resource.id,
+      name: resource.name,
+      ...(wrapperKey === "apps" && "platform" in resource
+        ? {
+            platform:
+              resource.platform === "ios" || resource.platform === "android"
+                ? resource.platform
+                : null,
+          }
+        : {}),
+    };
   });
 }

@@ -21,7 +21,8 @@ cmpatch init
 ```
 
 It finds or asks for the server, signs you in if needed, creates or selects an
-app per platform with a default deployment, writes
+app per platform (recording the platform on apps it creates so releases for the
+other platform are refused) with a default deployment, writes
 `codemagic-patch.config.json` so later commands can omit `--server-url` and
 `--app`, and then wires the SDK into the app (see
 [Native setup](/docs/setup/native-setup)). Every question has a flag for
@@ -53,7 +54,7 @@ cmpatch release-react --platform ios     --deployment Staging --release-notes "F
 cmpatch release-react --platform android --deployment Staging --release-notes "Fix onboarding crash" --yes
 ```
 
-`release-react` analyzes the project, auto-detects the bundler (Metro or Expo), resolves the target binary version, builds the bundle, and uploads it. If auto-detection can't determine a value, pass it explicitly:
+`release-react` analyzes the project, auto-detects the bundler (Metro or Expo), resolves the target binary version, builds the bundle, and uploads it. Until you [register a store build](/docs/using-patch/fingerprinting#register-each-store-build) for that binary version, it prints an `embedded_bundle_not_registered` warning and the first update to a freshly installed build ships as a full bundle. If auto-detection can't determine a value, pass it explicitly:
 
 ```bash
 cmpatch release-react \
@@ -105,7 +106,7 @@ cmpatch-capacitor release create --bundle-path www \
 
 - `--bundle-path` is the `webDir` directory or a ZIP of its contents. `index.html` must be at the top level; otherwise the update installs but the app shows a blank screen. `release create` checks this before uploading.
 - `--target-binary-version` is required and must exactly match the installed app version (`CFBundleShortVersionString` on iOS, `versionName` on Android). The CLI does not detect it. See [Binary version compatibility](/docs/using-patch/binary-version-capacitor).
-- `release create` asks for confirmation in a terminal. Pass `--yes` to skip the prompt.
+- `release create` asks for confirmation in a terminal. Pass `--yes` to skip the prompt. Until you [register the store build](/docs/using-patch/binary-version-capacitor#register-the-store-build) for that binary version, it prints an `embedded_bundle_not_registered` warning and the first update to a freshly installed build ships as a full bundle.
 
 Wait for the server to finish processing. Devices receive the release only after processing completes:
 

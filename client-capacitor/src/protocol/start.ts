@@ -39,7 +39,8 @@ let resumeSyncOptions: SyncOptions | undefined;
  *
  * `ON_APP_RESUME` also syncs whenever the app returns to the foreground. Install
  * options pass through to `sync()`, whose defaults apply: ordinary updates install
- * `ON_NEXT_RESTART`, mandatory updates install `IMMEDIATE`.
+ * `ON_NEXT_RESTART`, mandatory updates install `IMMEDIATE`. When `deploymentKey` is set,
+ * it applies to every `sync()` started by this call, including foreground checks.
  *
  * Safe to call more than once: each call starts a `sync()` (overlapping calls resolve
  * to `sync-in-progress` rather than a second update cycle), and the latest call's

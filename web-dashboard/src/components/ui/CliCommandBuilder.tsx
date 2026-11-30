@@ -13,6 +13,7 @@ import {
   type ReleaseReactPlatform,
 } from "../../cli/buildReleaseReactCommand";
 import type { KnownFramework } from "../../model/framework";
+import { platformLabel, type AppPlatform } from "../../model/platform";
 import {
   CODEBLOCK,
   CODEBLOCK_COPY_BTN,
@@ -101,6 +102,8 @@ export interface CliCommandBuilderProps {
   /** Prefill from the newest release on this deployment, when available. */
   suggestedTargetBinaryVersion?: string;
   codeSigningRequired?: boolean;
+  /** Set: no platform choice. The command still names it, for a CLI that predates the field. */
+  appPlatform?: AppPlatform | null;
 }
 
 export function CliCommandBuilder({
@@ -110,6 +113,7 @@ export function CliCommandBuilder({
   deploymentName,
   suggestedTargetBinaryVersion = "",
   codeSigningRequired = false,
+  appPlatform = null,
 }: CliCommandBuilderProps) {
   const capacitor = framework === "capacitor";
   const [platform, setPlatform] = useState<ReleaseReactPlatform>("ios");
@@ -157,9 +161,10 @@ export function CliCommandBuilder({
     };
     return capacitor
       ? buildCapacitorReleaseCommand({ ...shared, bundlePath })
-      : buildReleaseReactCommand({ ...shared, platform });
+      : buildReleaseReactCommand({ ...shared, platform: appPlatform ?? platform });
   }, [
     capacitor,
+    appPlatform,
     serverUrl,
     appName,
     deploymentName,
@@ -215,6 +220,16 @@ export function CliCommandBuilder({
               />
             </div>
           </label>
+        ) : appPlatform !== null ? (
+          <div className={BUILDER_FIELD}>
+            <span className={BUILDER_LABEL}>Platform</span>
+            <div
+              className={`${BUILDER_CONTROL} min-h-[38px] text-[13px] font-semibold text-fg-2`}
+              title="Set in the app's settings"
+            >
+              {platformLabel(appPlatform)}
+            </div>
+          </div>
         ) : (
           <div className={BUILDER_FIELD}>
             <span className={BUILDER_LABEL}>Platform</span>

@@ -3,7 +3,9 @@ title: FAQs
 description: >-
   Answers to common questions about Patch, licensing, Expo, CodePush,
   self-hosting, and Codemagic-hosted Patch.
-llmsDescription: 'FAQ — licensing, Expo, CodePush, self-host, hosted Patch, what can ship OTA, where to debug.'
+llmsDescription: >-
+  FAQ — licensing, Expo, CodePush, self-host, hosted Patch, what can ship OTA,
+  MCP vs Patch skill, where to debug.
 ---
 
 import SdkTabs from '@site/src/components/SdkTabs';
@@ -109,6 +111,10 @@ The SDK reads manifests and downloads bundles from your **storage domain** (or a
 ## Can Staging and Production use different sync behavior?
 
 Yes, but only on the **client**, not from the server. `installMode` and related options are set in your app code. The usual approach is separate native builds (Staging key vs Production key) and branch `sync()` options by build flavor. See [Preparing for production](/docs/using-patch/preparing-for-production#3-tune-client-sync-by-build).
+
+## Is there an MCP?
+
+No. The CLI is built for agents (`--format json`, non-interactive flags), so a coding agent only needs the [Patch skill](/docs/#install-the-patch-skill). That skill knows when to run which commands and when to read these docs.
 
 ## Something isn't working. Where do I start?
 

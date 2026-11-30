@@ -29,6 +29,7 @@ export async function startupSweep(
   const {
     createdQueuedJobIds,
     expiredRunningJobIds,
+    orphanedQueuedJobIds,
     revivedQueuedJobIds,
   } = await withTransaction(pool, async (client) => {
     const expiredRunningJobIds = await selectExpiredRunningJobIds(client, now);
@@ -125,9 +126,16 @@ export async function startupSweep(
       createdQueuedJobIds.push(createdJobId);
     }
 
+    // Also recover committed `queued` jobs attached to non-processing releases
+    // (such as `binary_version_registered`, `release_patched`, `release_disabled`,
+    // or `release_enabled`) if the process crashed between DB commit and queue
+    // dispatch.
+    const orphanedQueuedJobIds = await selectOrphanedQueuedJobIds(client);
+
     return {
       createdQueuedJobIds,
       expiredRunningJobIds,
+      orphanedQueuedJobIds,
       revivedQueuedJobIds,
     };
   });
@@ -137,6 +145,7 @@ export async function startupSweep(
       ...expiredRunningJobIds,
       ...revivedQueuedJobIds,
       ...createdQueuedJobIds,
+      ...orphanedQueuedJobIds,
     ]),
   ].map((jobId) => jobId as ReleaseJobId);
 
@@ -225,6 +234,17 @@ async function selectRecoverableProcessingReleases(
     latestJobStatus: row.latest_job_status,
     releaseId: row.release_id,
   }));
+}
+
+// A deployment has at most one queued or running job
+// (`idx_release_job_deployment_active`), so a queued job never has a live
+// running job beside it to wait for.
+async function selectOrphanedQueuedJobIds(client: PoolClient): Promise<string[]> {
+  const result = await client.query<{ id: string }>(
+    "SELECT id FROM release_job WHERE status = 'queued' FOR UPDATE",
+  );
+
+  return result.rows.map((row) => row.id);
 }
 
 function createReleaseJobId(): string {

@@ -9,7 +9,7 @@ import TabItem from '@theme/TabItem';
 
 # CLI command reference
 
-Install with `npm install -g @codemagic/patch-cli` (Node.js `>=20`), then run `cmpatch help` for grouped topics, or `cmpatch <command> --help` for full flags.
+Install with `npm install -g @codemagic/patch-cli` (Node.js `20.19+` or `22.12+`), then run `cmpatch help` for grouped topics, or `cmpatch <command> --help` for full flags.
 
 <SdkTabs>
   <TabItem value="react-native" label="React Native">
@@ -30,15 +30,18 @@ On a terminal, both CLIs print one line after a command when a newer version is 
 
 | Command | Description |
 | --- | --- |
-| `cmpatch login` / `logout` / `whoami` | Browser sign-in via the dashboard (or `--token`) / sign out / identity |
+| `cmpatch login` / `logout` / `whoami` | Browser sign-in via the dashboard (or `--token`) / sign out / identity; `logout --all` signs the account out everywhere |
 | `cmpatch token create \| list \| revoke` | Manage personal access tokens (`cm_pat_…`); revoke by `--token-id` or by the exact `--name` given at creation (confirms unless `--yes`). `token create` needs a browser login, not `--token` |
 | `cmpatch config list \| get \| set \| unset` | Store defaults: `server-url`, `team`, `team-id` |
 | `cmpatch team list \| show` | List the teams you can see / show one (`--team`, `--team-id`, or the stored default) |
-| `cmpatch init` | Link a project to a server and write `codemagic-patch.config.json`; interactively install a server or enter an existing URL, sign in after a new install, create or select an app for each platform, then wire the SDK (`--skip-wire` for the link only) |
+| `cmpatch team access` | Your own roles and permissions on a team, as the server grants them (`--team`, `--team-id`, or the stored default) |
+| `cmpatch init` | Link a project to a server and write `codemagic-patch.config.json`; interactively install a server or enter an existing URL, sign in after a new install, create or select an app for each platform (recording the platform on apps it creates), then wire the SDK (`--skip-wire` for the link only) |
 | `cmpatch wire` | Wire the SDK into the linked app: install the package, write each platform's deployment key and URLs, hook native bundle selection, add the build metadata step, export the root through `Patch.wrap`; shows the plan first (`--dry-run --diff` to only look) and exits `2` when steps remain for you |
 | `cmpatch context` | Show the effective resolved context; add `--remote` to include server SDK configuration (`downloadBaseUrl`) |
 
-A `--token` login (or `CODEMAGIC_PATCH_TOKEN`) cannot run `token create`, `member add`, `member invite`, `member update`, `member provision`, `member rotate-token`, or `app transfer`; sign in with `cmpatch login` without `--token` for those.
+A `--token` login (or `CODEMAGIC_PATCH_TOKEN`) cannot run `token create`, `member add`, `member invite`, `member update`, `member provision`, `member rotate-token`, `app transfer`, `logout --all`, `webhook create`, `webhook update`, `webhook rotate-secret`, or `slack connect`; sign in with `cmpatch login` without `--token` for those. `cmpatch team access` lists what your roles grant and does not change this: under a token it can show `iam.manage` while those commands still need a browser sign-in.
+
+`cmpatch logout --all` revokes every session of your account, this one included, and every API token, then removes this machine's stored sign-in. It asks first, so pass `--yes` in CI. `--format json` prints `revoked_session_count` and `revoked_api_token_count`. Every other sign-in to the account, including `cmpatch-capacitor`'s, stops working and asks you to sign in again on its next command.
 
 `init` now returns the SDK wiring result, so it can exit `2` with the connection
 saved but setup incomplete. Existing scripts that only need to link the project
@@ -208,10 +211,12 @@ Replacing storage keys later is a manual edit of `.env.selfhost`. See
 
 | Command | Description |
 | --- | --- |
-| `cmpatch app create \| list \| show \| rename \| remove \| setting \| transfer` | Manage apps; `app setting` shows whether an app requires code signing and changes it with `--require-code-signing=<true\|false>`; move an app to another team with `--dest-team` (confirms unless `--yes`) |
-| `cmpatch deployment create \| list \| rename \| remove \| clear` | Manage deployments |
+| `cmpatch app create \| list \| show \| rename \| remove \| setting \| transfer` | Manage apps; `app create --platform ios\|android` optionally records a platform; `app list` shows React Native apps (`--platform ios\|android` filters by platform, `--all-frameworks` lists every app in the team); `app setting` shows or updates `--platform ios\|android` (`--platform ""` clears it) and `--require-code-signing=<true\|false>`; move an app to another team with `--dest-team` (confirms unless `--yes`) |
+| `cmpatch deployment create \| list \| rename \| setting \| remove \| clear` | Manage deployments; `deployment setting` shows or updates [auto-disable](/docs/using-patch/production-control#auto-disable-a-bad-release) (`--auto-disable=<true\|false>`, `--auto-disable-warning-threshold=<0-1\|none>`, `--auto-disable-disable-threshold=<0-1\|none>`, `--auto-disable-min-reports=<n>`, `--auto-disable-min-age=<minutes>`) |
 
-`cmpatch-capacitor` has no transfer command. To move a Capacitor app, find its ID with `cmpatch-capacitor app list`, then run `cmpatch app transfer --app-id <id> --dest-team-id <id> --yes`.
+An app's recorded platform is optional (`ios`, `android`, or not recorded), can be set, changed, or cleared at any time, and is shown by `app list`, `app show`, and `app setting` (`platform` in `--format json`, `null` when not recorded). When an app records a platform, the server refuses a release upload, binary registration, or promote for the other platform with `409 platform-mismatch`. Linking an existing app in `cmpatch init` never changes its platform: an app with no platform recorded prints an `app setting` hint, and an app recorded for the other platform is refused. Against an older server that does not record platforms, `app create --platform` succeeds with a warning and `app setting --platform` fails saying the server is too old.
+
+`cmpatch-capacitor` has no transfer command. To move a Capacitor app, find its ID with `cmpatch-capacitor app list`, then run `cmpatch app transfer --app-id <id> --dest-team-id <id> --yes`. `cmpatch` does not use `cmpatch-capacitor`'s sign-in, so run `cmpatch login --server-url <url>` first.
 
 ## Releases
 
@@ -223,9 +228,32 @@ Replacing storage keys later is a manual edit of `.env.selfhost`. See
 | `cmpatch release list \| show \| inspect` | Browse releases; `list --binary-version <version>` or `--binary-version-prefix <prefix>` keeps releases that target that version; `inspect --wait` to poll |
 | `cmpatch release patch \| enable \| disable` | Edit metadata / toggle availability |
 | `cmpatch release promote` | Copy a release to another deployment |
-| `cmpatch release rollback` | Revert to the previous release |
+| `cmpatch release rollback` | Preview with `--dry-run`, or publish the previous release for the same explicit binary version. Use `--label` to choose a target |
+
+Both CLIs accept `release rollback --dry-run --limit 50 --offset 0 --format json` to page through candidate labels. Preview a specific label with `--label`. To execute only while the same target is selected, pass the preview’s `target.id` with `--expected-target-release-id`.
 
 `release-react` bundles JS, resolves a target binary version, and uploads in one step. For iOS, `release-react` and `bundle` detect the binary version from the Xcode application target, excluding extensions. If the project has multiple apps, select one with `--xcode-project-file` and/or `--xcode-target-name`. Use `--build-configuration-name` when configurations have different versions. `--plist-file` selects a plist directly; `--plist-file-prefix` selects a prefixed plist in the chosen app's directory. If SDK/architecture conditions affect the detected version, or the project or build settings cannot be resolved, pass `--target-binary-version` with the installed app's version. `cmpatch doctor --platform ios` accepts the same selection flags.
+
+On `release-react`, `release create`, and `binary register`, `--platform` can be left out when the app is named (`--app` / `--app-id`, or the single app selected by `codemagic-patch.config.json`) and that app records a platform. The CLI resolves the platform in order: `--platform`, the app's recorded platform, the project config, then a prompt. A `--platform` or project-config value that disagrees with the app's recorded platform fails before anything is built (exit `3`). A call that names only `--deployment-id`, or a project linked to both an iOS and an Android app, still needs `--platform`. For an app with no platform recorded, these commands work as usual and print one hint line showing the `app setting` command.
+
+With Hermes, `release-react` and `bundle` build the bundle as the store build does: unminified, and compiled with `hermesc -O`. If your app changed React Native's native defaults (its own `hermesFlags`, packager options, or source map settings), pass the same settings with `--bundler-args`, `--extra-hermes-flag` and `--sourcemap-output`, so that releases stay close to the bundle in the store build. A relative path in `--extra-hermes-flag` resolves against the bundle's directory, not the project root.
+
+`release-react` aligns a release's Hermes bytecode with the previous release, or, for the first release of a version, with the embedded bundle registered through `binary register --artifact`. `bundle` makes no API call, so it never aligns with a registered embedded bundle: a first release built with `bundle` and uploaded later gets a larger patch from the embedded bundle than one built with `release-react`.
+
+`--release-notes ""` (or a value of only spaces) means no notes, as an emptied notes field does on the dashboard. On `release patch` it removes the notes, on `release promote` the new release gets none instead of the source's, and on `release create` with a `.cmpatch` it drops the notes the artifact carries. Leave the flag out to keep, inherit, or use those notes. `cmpatch-capacitor` reads the flag the same way.
+
+After a release is created, `release-react` and `release create` add the warning `embedded_bundle_not_registered` when the target binary version has no registered store build: devices on it then download their first update as a full bundle. The warning names `binary register --artifact <path>`; it is printed on stderr, kept in `warnings` with `--format json`, and never changes the exit code. It shows on every release of such a version, and stops once a store artifact is registered for the version, also when that artifact has no embedded bundle to give.
+
+`release create --dry-run` with a `.cmpatch` checks the artifact and uploads nothing. Its JSON reports `artifact.bundleSize` (the bundle that is uploaded) next to `artifact.fileSize` (the `.cmpatch` file), the `bundler` and `hermes` the artifact was built with, and `uploadSettings`: the rollout, mandatory, disabled, and notes values the upload would send once the artifact's defaults and your flags are applied.
+
+Releases name their author as a user ID, `created_by`. To show a name, look the ID up in `cmpatch member list --format json`, which needs permission to manage the team's members; without it, show the ID, as the dashboard does:
+
+```bash
+cmpatch member list --format json > members.json
+cmpatch release list --app MyApp-iOS --deployment Production --format json \
+  | jq --slurpfile m members.json \
+      '.releases[].release | {label: .release_label, author: (.created_by as $id | ($m[0].role_bindings[] | select(.user.id == $id) | .user.email) // $id)}'
+```
 
 Android auto-detection supports a static `defaultConfig.versionName` and a literal common `versionNameSuffix`. Simple properties are read from the selected module and its Gradle root. Flavor/build-type version overrides and dynamic expressions require `--target-binary-version`; the CLI does not evaluate Gradle or CI overrides. For those projects, [extract the version from the published APK/AAB](/docs/using-patch/ci-integration#target-the-version-from-a-published-android-binary).
 
@@ -236,15 +264,26 @@ Android auto-detection supports a static `defaultConfig.versionName` and a liter
 | Command | Description |
 | --- | --- |
 | `cmpatch deployment metrics` | Per-release counters for a deployment, with a total row and success rate for the returned page, each package counted once; the total says whether it covers this page or all releases. `--format json` adds each release's `success_rate` and that `summary`, whose `coverage` is `deployment` only when the page holds every release |
-| `cmpatch deployment timeseries` | Daily counters for a deployment, one row per UTC day; `--range 7d\|30d\|90d\|1y` or `--from` / `--to`, `--binary-version` / `--binary-version-prefix`; under the table, the range totals with success rate and the last complete day's active devices; `--format json` adds the per-release series with cumulative Applied counts |
+| `cmpatch deployment timeseries` | Daily counters for a deployment, one row per UTC day; `--range 7d\|30d\|90d\|1y` or `--from` / `--to`, `--binary-version` / `--binary-version-prefix`; under the table, the range totals with success rate, the last complete day's active devices, and when recent precomputed days were refreshed; `--format json` adds `refreshed_at` and the per-release series with cumulative Applied counts. A `503 metrics_read_timeout` prints one retry line in text |
+| `cmpatch deployment monthly-active-devices` | Estimated active devices per UTC month for a deployment, the current month and the eleven before it, with a `COVERAGE` column for months counted in part. Codemagic-hosted Patch only; a self-hosted server says it does not publish the figure |
 | `cmpatch deployment failures` | The codes under one failure reason (`--reason`); add `--code <code>` for that code's top exit reasons and messages, or `--no-code` for the failures that reported no code |
 | `cmpatch deployment failure-events` | Single failure events for one reason and code (`--reason`, `--code` or `--no-code`); `--limit`, and `--cursor` for the next page |
 | `cmpatch deployment history` | Release history with per-release metrics, most recent 50 |
-| `cmpatch release metrics` | Metrics for one release, with diff and full download counts and sizes, the split by binary version, and failure reasons; `--format json` includes `success_rate`, overall and per binary version |
+| `cmpatch release metrics` | Metrics for one release, with download counts and sizes of the diff from the previous release, the diff from the embedded bundle, and the full bundle, the split by binary version, failure reasons, and a per-reason failure subtype table; `--format json` includes `success_rate` (overall and per binary version) and `failure_subtypes` |
 | `cmpatch release failures` | `deployment failures` for one release |
 | `cmpatch release failure-events` | `deployment failure-events` for one release |
 
-The failure drill-down starts from a failure reason: one listed by `cmpatch release metrics`, or a key of `failure_reasons` in `cmpatch deployment metrics --format json`. For a Capacitor app, pass the IDs from `cmpatch-capacitor deployment list` or `release list` as `--deployment-id` / `--release-id`.
+To see each deployment's latest release and its counters, list the deployments and ask each for one metrics row:
+
+```bash
+for id in $(cmpatch deployment list --app MyApp-iOS --format json | jq -r '.deployments[].id'); do
+  cmpatch deployment metrics --deployment-id "$id" --limit 1 --format json
+done
+```
+
+That row is the deployment's newest release, whatever its status. Counters belong to a release's package, not to the release: a rollback release shows the counters of the release it rolled back to, and a release without a package shows zeros. One row is not the deployment's total; the `summary` of a page that holds every release is.
+
+The failure drill-down starts from a failure reason: one listed by `cmpatch release metrics`, or a key of `failure_reasons` in `cmpatch deployment metrics --format json`. For a Capacitor app, use `cmpatch-capacitor deployment failures | failure-events` and `cmpatch-capacitor release failures | failure-events`.
 
 ## Webhooks
 
@@ -253,27 +292,65 @@ The failure drill-down starts from a failure reason: one listed by `cmpatch rele
 | Command | Description |
 | --- | --- |
 | `cmpatch webhook create` | Register `--url` for the team and print its signing secret once; `--event <type>` repeats to limit the events, `--description` adds a note |
-| `cmpatch webhook list \| show` | List the team's webhooks with each one's latest delivery, or show one by `--webhook-id` |
+| `cmpatch webhook list \| show` | List the team's webhooks with each one's latest delivery and overdue unattempted count, or show one by `--webhook-id` (including oldest overdue delivery) |
 | `cmpatch webhook update` | Change `--url`, the events (`--event`, or `--all-events`), `--description`, or `--status active\|disabled` |
 | `cmpatch webhook remove` | Delete a webhook and its delivery history |
 | `cmpatch webhook rotate-secret` | Replace the signing secret and print the new one once; the old one stops verifying at once |
 | `cmpatch webhook test` | Send a `ping` event to check the receiver |
-| `cmpatch webhook deliveries \| delivery` | List deliveries (`--status pending\|succeeded\|failed`, `--limit`, `--offset`), or show one with the body that was sent |
+| `cmpatch webhook deliveries \| delivery` | List deliveries (`--status pending\|succeeded\|failed`, `--limit`, `--offset`, marking overdue pending deliveries), or show one with the body that was sent |
 | `cmpatch webhook redeliver` | Send a finished delivery again |
 
 `webhook create`, `webhook update`, and `webhook rotate-secret` need a browser sign-in. `webhook remove` and `webhook rotate-secret` ask before they act; pass `--yes` in CI.
+
+## Slack {#slack}
+
+`/patch` in Slack shows the team's latest releases. `cmpatch slack connect` creates a Slack app for the team, installs it in your workspace from the browser, and registers it with the server. The server must be reachable from the internet at an `https://` address, because Slack sends `/patch` there. It needs a Slack App Configuration token: on [api.slack.com/apps](https://api.slack.com/apps), under Your App Configuration Tokens, choose **Generate Token** and copy the Access Token. A terminal run asks for it; in a script, pass `--config-token` or set `SLACK_CONFIG_TOKEN`. The command prints the install URL and waits for you to approve it in the browser, also in a script; if the install is denied or times out, it deletes the app it created.
+
+| Command | Description |
+| --- | --- |
+| `cmpatch slack connect` | Create and install the team's Slack app and register it; `--recreate` replaces an app already connected |
+| `SLACK_SIGNING_SECRET=<secret> cmpatch slack connect --slack-app-id <id>` | Register a Slack app you already have instead of creating one; run it again with a new secret to rotate it (`--signing-secret` works too, but puts the secret in your shell history) |
+| `cmpatch slack status` | Show whether the team has a Slack app connected, with its app id and workspace |
+| `cmpatch slack disconnect` | Remove the team's Slack app from the server; delete the app itself at [api.slack.com/apps](https://api.slack.com/apps) |
+| `cmpatch slack manifest` | Print the app manifest and `/patch` Request URL for this server, to create the app by hand |
+
+`slack connect` needs a browser sign-in and the Admin or Owner role. Two teams connected to the same Slack workspace would both register `/patch`, so connect one team per workspace. `slack disconnect` asks before it acts; pass `--yes` in CI.
 
 ## Members and diagnostics
 
 | Command | Description |
 | --- | --- |
-| `cmpatch member add \| invite \| provision \| rotate-token \| list \| remove …` | Team membership and invitations; `member rotate-token` replaces the token of a service account the team provisioned. `member remove`, `member update`, `member rotate-token`, and `member invite-revoke` confirm unless `--yes` |
+| `cmpatch member add \| invite \| provision \| rotate-token \| list \| remove …` | Team membership and invitations; `member rotate-token` replaces the token of a service account the team provisioned. `member remove`, `member update`, `member rotate-token`, and `member invite-revoke` confirm unless `--yes`. `member add` and `member invite` print `created`: whether the call granted a role or created an invitation, or found it already in place. `member list` prints each member's `restriction`, `last_owner` on the team's only owner, whom you can neither remove nor give another role until there is another owner |
+| `cmpatch role list` | The roles a member can hold and the permissions each grants; the keys are the `--role` values of the `member` commands |
 | `cmpatch doctor` | Diagnose React Native / Expo setup on configured platforms; optionally verify delivery with `--verify-delivery` |
-| `cmpatch server status` | Show the server's own health checks (database, storage, disk, download URL, version), as on the dashboard's Status page |
+| `cmpatch server status` | Show the server verdict, disk warnings and health checks (database, storage, disk, download URL, version), as on the dashboard's Status page |
+| `cmpatch server auth` | Show the server's sign-in providers, its mode, and its warnings, including the local evaluation warning; needs no sign-in |
 | `cmpatch fingerprint --platform ios\|android` | Compute the project's native fingerprint; `--format json` adds `fingerprintEngine`, what computed it; `--verbose` lists the files that fed it |
-| `cmpatch fingerprint --artifact <path>` | Read the fingerprint, embedded bundle hash and binary version a built `.xcarchive`, `.ipa`, `.apk` or `.aab` recorded |
+| `cmpatch fingerprint --artifact <path>` | Read the fingerprint, embedded bundle hash, build number, build time and binary version a built `.xcarchive`, `.ipa`, `.apk` or `.aab` recorded |
+| `cmpatch binary register (--artifact <path> \| --platform <ios\|android>) …` | Register a binary version's native fingerprint from a store artifact, project, or explicit flags, and, from `--artifact`, the bundle the store build embedded (`--embedded-bundle off` to skip it; `--force`, `--dry-run`, `--yes`) |
+| `cmpatch binary list (--platform <ios\|android> \| --app <name> --deployment <name>)` | List registered and inferred binary versions with platform, source, engine, build number, build time, embedded bundle, and current release |
+| `cmpatch binary remove (--platform <ios\|android> \| --app <name> --deployment <name>) --target-binary-version <v>` | Remove a binary version entry from the deployment (`--dry-run`, `--yes`) |
 
 List/metrics commands accept `--format table|json`.
+
+### Errors in JSON output {#json-errors}
+
+When output is JSON, because you passed `--format json` or because output is piped, both CLIs print a failure the server reported as an `error` object on stdout, with the server's details and a `hint` naming what to run next. A saved sign-in the server no longer accepts is reported the same way, with `reason` `stored_session_rejected` or `stored_token_rejected` and the `login` command to run, and exits `3`. A mistake in the command line, a missing sign-in, or a network failure still prints text on stderr and leaves stdout empty. Exit codes are the same in either format. A piped `cmpatch` run used to print server errors on stderr unless `--format json` was given.
+
+```json
+{
+  "error": {
+    "type": "https://codemagic.io/patch/errors/forbidden",
+    "title": "Forbidden",
+    "status": 403,
+    "detail": "This action needs a browser sign-in or a CLI session approved in the browser; API tokens cannot perform it.",
+    "reason": "session_required",
+    "hint": "This command needs a browser sign-in. Remove --token and unset CODEMAGIC_PATCH_TOKEN, then run `cmpatch login` (without --token)."
+  }
+}
+```
+
+A command the server is too old for reports that in the `error` too, with `reason` `route_not_found`.
 
 ### `cmpatch fingerprint --artifact` {#fingerprint}
 
@@ -285,15 +362,22 @@ place of a missing record. It cannot be combined with `--platform`,
 
 `--format text` and `table` print one labeled line per field. `--format json`,
 the default when output is piped, prints `platform`, `binaryVersion`,
-`metadataPresent`, `fingerprint`, `fingerprintEngine`, `embeddedPackageHash`,
-`embeddedFileCount`, `embeddedFiles` and `sha256` (of the file you passed;
-`null` for an `.xcarchive` directory):
+`buildNumber`, `metadataPresent`, `buildTime`, `fingerprint`,
+`fingerprintEngine`, `embeddedPackageHash`, `embeddedFileCount`,
+`embeddedFiles` and `sha256` (of
+the file you passed; `null` for an `.xcarchive` directory). `buildTime` is when
+the build wrote the record, as an ISO 8601 UTC string, or `null` when the
+record has none (a binary built with an SDK that did not record it). Compare
+it with a release's `created_at` from `cmpatch release show`: the React Native
+SDK skips a release created before the build.
 
 ```json
 {
   "platform": "android",
   "binaryVersion": "1.0.0",
+  "buildNumber": "42",
   "metadataPresent": true,
+  "buildTime": "2026-11-19T08:30:00.123Z",
   "fingerprint": "f31360ba2b065d9b83b09e32075b7d783f330413",
   "fingerprintEngine": "@expo/fingerprint@0.21.9 codemagic-patch-rules@1 version-normalization@1",
   "embeddedPackageHash": "34f5d7cf3077…eeeae61b",
@@ -318,6 +402,25 @@ and `token revoke` show what they change and ask before changing access, as `app
 CI, when stdin or stderr is not a terminal, with `--non-interactive`, or with
 `--format json`, they exit `2` unless you pass `--yes`.
 
+### `cmpatch binary` {#binary}
+
+Manage the binary versions registered on a React Native deployment: their native fingerprints and, optionally, their embedded bundles:
+
+- `cmpatch binary register (--artifact <path> | --platform <ios|android>) [--app <name> --deployment <name>] [--target-binary-version <v>] [--fingerprint <hash>] [--embedded-bundle <on|off>] [--allow-dirty] [--force] [--dry-run] [--yes] [--format json]`
+  - `--artifact` reads binary version, build number, build time, SHA-256, fingerprint, and engine from an `.xcarchive`, `.ipa`, `.apk`, or `.aab` (cannot be combined with `--platform`), and fails (exit `3`) before uploading if the named app records the other platform.
+  - Without `--artifact`, pass both `--target-binary-version` and `--fingerprint` to skip project inspection, or read missing values from the project using `--platform` or the named app's recorded platform (guarded against a dirty git worktree unless `--allow-dirty` is set).
+  - `--embedded-bundle <on|off>` (default `on`): with `--artifact`, also registers the JS bundle the store build embedded, so the server can build each later release of that version as a patch from it. Devices on a build made with `@codemagic/react-native-patch` 0.9.0 or newer then get their first update as a patch; the summary names that version. The CLI reads the bundle from the artifact, checks it against the build record, and uploads it with the registration. Without `--artifact` nothing is sent for it, and an explicit `on` without `--artifact` is a usage error (exit `2`).
+  - An artifact whose build record names no embedded bundle registers the fingerprint alone, with the warning `embedded_bundle_not_in_record`.
+  - An artifact without a build record has no fingerprint to read, and the command fails (exit `3`) instead of computing one from your checkout, which may not be the commit that build came from. Add `--fingerprint <hash>` to register that value for the artifact's version (warning `embedded_bundle_no_build_record`), or register from the commit the build was made from with `--platform` and `--target-binary-version` in place of `--artifact`.
+  - Against a server that does not support embedded bundles, the default registers the fingerprint alone with the warning `embedded_bundle_not_supported` (exit `0`); an explicit `--embedded-bundle on` fails with an upgrade message (exit `1`) instead. Warnings print on stderr and are in `warnings` with `--format json`.
+  - Registering a different embedded bundle for a version that has one, or none for a version that has one, needs `--force`, as a different fingerprint does. Another build of the same version has another embedded bundle even when only its JavaScript changed, so a pipeline that registers every build gets a `409` on the second one: register only the build you upload to the store, or pass `--force` where each build is meant to replace the last.
+  - A deployment holds the builds of one platform. An artifact of the other platform is refused (`409`, `reason: "platform_differs"`); `--force` replaces only the entry of the same binary version. The hint names the `binary remove` command for the stored entry. An `--app` that the project config assigns to the other platform is refused before any request (exit `3`).
+  - Without `--yes` in a terminal, previews delivery changes via a dry run and asks before mutating. Non-interactive runs (including piped stdout and `--format json`) require `--yes` unless `--dry-run` is set.
+- `cmpatch binary list (--platform <ios|android> | --app <name> --deployment <name>) [--format table|json]`
+- `cmpatch binary remove (--platform <ios|android> | --app <name> --deployment <name>) --target-binary-version <v> [--dry-run] [--yes [--preview-token <token>]] [--format json]` (removes the registered embedded bundle too)
+  - To remove without a prompt only what you reviewed, run `--dry-run` first and pass its `preview_token` with `--yes --preview-token <token>`. If delivery changed since the dry run, nothing is removed, the command exits `1` with `reason: "preview_changed"`, and you run the dry run again.
+- In a project set up with one app per platform, `binary list` and `binary remove` take `--platform`, which uses the app and deployment the project config holds for that platform, or `--app <name>` with `--deployment`. `binary register --artifact` takes the app from the artifact's platform.
+
 ## `cmpatch-capacitor` {#cmpatch-capacitor}
 
 CLI for Capacitor and Ionic apps. Install it with `npm install -g @codemagic/capacitor-patch-cli` (Node.js `20.19+` or `22.12+`). It is a 0.x release, so its flags may still change. Run `cmpatch-capacitor --help` for the command list, or `cmpatch-capacitor <command> --help` for a command's flags.
@@ -328,39 +431,61 @@ CLI for Capacitor and Ionic apps. Install it with `npm install -g @codemagic/cap
 | `cmpatch-capacitor token create \| list \| revoke` | Manage personal access tokens. `token create` needs a browser login, not `--token`. `token revoke` takes `--token-id` or `--name` and confirms unless `--yes` |
 | `cmpatch-capacitor team list \| show` | List the teams you can see and show one, to find what to pass as `--team` |
 | `cmpatch-capacitor config list \| set \| unset` | Manage the default server URL |
-| `cmpatch-capacitor app create \| list \| show \| rename \| setting \| remove` | Manage apps (one per platform). `app create` adds `Staging` and `Production` deployments; `app setting` without a flag shows the current settings |
+| `cmpatch-capacitor app create \| list \| show \| rename \| setting \| remove` | Manage apps (one per platform). `app create --platform ios\|android` optionally records a platform and adds `Staging` and `Production` deployments; `app list --platform ios\|android` filters by platform; `app setting` shows the current settings or updates `--platform ios\|android` (`--platform ""` clears it) and `--require-code-signing` |
 | `cmpatch-capacitor deployment create \| list \| rename \| remove \| clear \| metrics \| history` | Manage deployments and view deployment keys and metrics |
 | `cmpatch-capacitor release create` | Publish built web assets. `release` with no subcommand is the same |
 | `cmpatch-capacitor deployment timeseries` | A deployment's counters per day, as the dashboard's chart shows them |
+| `cmpatch-capacitor deployment monthly-active-devices` | A deployment's estimated active devices per UTC month. Codemagic-hosted Patch only |
 | `cmpatch-capacitor deployment failures \| failure-events`, `release failures \| failure-events` | Break failures down by reason and code, and list single failure events, as the dashboard's failure dialog does |
 | `cmpatch-capacitor release list \| show \| inspect \| metrics` | View releases and metrics. `release list --binary-version` / `--binary-version-prefix` narrows the list; `inspect --wait` waits for processing to finish |
-| `cmpatch-capacitor release patch \| disable \| enable \| promote \| rollback` | Change rollout, availability, or metadata, promote, or roll back |
-| `cmpatch-capacitor doctor` | Diagnose why the app may not receive updates; `--verify-delivery` also checks what is published. Exits 1 when a check fails |
+| `cmpatch-capacitor release patch \| disable \| enable \| promote \| rollback` | Change rollout, availability, or metadata, promote, or roll back. Add `--dry-run` to preview a rollback |
+| `cmpatch-capacitor binary register \| list \| remove` | Register the web bundle a store build embeds, list a deployment's binary versions, remove one. See [below](#cmpatch-capacitor-binary) |
+| `cmpatch-capacitor doctor` | Diagnose why the app may not receive updates; `--verify-delivery` also checks what is published. Exits 1 when a check fails. Its `server-sdk-config` check reads the server's SDK configuration |
 
 ### Differences from `cmpatch`
 
 | | `cmpatch-capacitor` |
 | --- | --- |
 | Project config | None. There is no `init`, `context`, or `codemagic-patch.config.json`. Select the app and deployment with `--app` and `--deployment` (or `--deployment-id`), and the server with `--server-url`, `CODEMAGIC_PATCH_SERVER_URL`, or `config set` |
-| Platform | No `--platform` flag, except on `doctor`. Each app is a single platform |
+| Platform | `app create`, `app list`, `app setting`, and `doctor` accept `--platform ios\|android`. `release create` takes no `--platform`: a Capacitor release is web assets |
 | Publishing | `release create --bundle-path <dir\|zip>` uploads a built `webDir` (or a ZIP of its contents) with `index.html` at the top level. No build step |
 | Binary version | `--target-binary-version` is required and must be exact. No native fingerprint. See [Binary version compatibility](/docs/using-patch/binary-version-capacitor) |
 | App lookup | Names resolve only to Capacitor apps. IDs (`--app-id`, `--deployment-id`, `--release-id`) skip the lookup and are recommended in CI |
-| Output | `--format text` or `--format json` (raw server response); without `--format`, text on a terminal and JSON when output is piped. `table` is not accepted |
-| Not included | Server management (`cmpatch selfhost`), team members (dashboard **Members** page). `doctor` has no `--fix` |
+| Output | `--format text` or `--format json` (raw server response); without `--format`, text on a terminal and JSON when output is piped. `table` is not accepted. Errors follow the same format, as [above](#json-errors); `login` and `logout` print text |
+| Not included | Server management (`cmpatch selfhost`, `server status`/`auth`), team and access commands (`member`, `role list`, `team access`, `logout --all`), `webhook`, `slack`, `deployment setting` (auto-disable — use the dashboard or `cmpatch deployment setting --deployment-id <id>`), `app transfer`, `app list --all-frameworks`, and `wire`/`demo`. `doctor` has no `--fix` |
 
 Credentials are resolved in this order: `--token`, `CODEMAGIC_PATCH_TOKEN`, then the stored sign-in in `~/.codemagic-patch/credentials-capacitor.json`.
 
+There is no `context --remote` here. To read the download URL the server gives the SDK, run `doctor` with JSON output and take the evidence of its `server-sdk-config` check; it needs a sign-in:
+
+```bash
+cmpatch-capacitor doctor --platform ios --app MyApp-iOS --deployment Production --format json \
+  | jq -r '.groups[].checks[] | select(.id == "server-sdk-config") | .evidence.downloadBaseUrl'
+```
+
+### `cmpatch-capacitor binary` {#cmpatch-capacitor-binary}
+
+- `cmpatch-capacitor binary register --artifact <path> (--deployment-id <id> | --app <name> --deployment <name>) [--force] [--dry-run] [--yes] [--format json]`
+  - Reads the web bundle the store build packaged, along with its platform, binary version, and build number, from an `.ipa`, `.apk` or `.aab` file or an `.xcarchive` directory, checks it against the build record, and uploads it. If the named app records the other platform, the command fails before uploading; with `--deployment-id` alone, the server refuses a mismatch with `409 platform-mismatch`. The server then builds each later release of that version as a patch from it.
+  - Needs a build made with `@codemagic/capacitor-patch` 0.2.0 or newer, whose `npx cap sync` writes the build record. A build without one exits `3`; if the app already uses that SDK, run `cmpatch-capacitor doctor` to see why the record was not included.
+  - Asks the server what would change first, also with `--yes`. A server that does not support embedded bundles gets an upgrade message (exit `1`) and nothing is uploaded.
+  - A different embedded bundle for a version that has one needs `--force`.
+  - A deployment holds the builds of one platform. An artifact of the other platform is refused; `--force` replaces only the entry of the same binary version. The hint names the `binary remove` command for the stored entry.
+- `cmpatch-capacitor binary list (--deployment-id <id> | --app <name> --deployment <name>) [--format json]` lists each binary version with its platform and embedded bundle; a version releases named but no build was registered for shows as not registered.
+- `cmpatch-capacitor binary remove --target-binary-version <v> (--deployment-id <id> | --app <name> --deployment <name>) [--dry-run] [--yes [--preview-token <token>]] [--format json]` removes the version's entry and its embedded bundle. `--preview-token` works as for `cmpatch binary remove`.
+
+A device on a registered store build made with `@codemagic/capacitor-patch` 0.2.0 or newer gets its first update as a patch from that bundle. `release create` adds the warning `embedded_bundle_not_registered` when the target binary version has no registered store build; in text it is a `warning:` line of the result, with `--format json` it is in `warnings`, and it never changes the exit code.
+
 ### Confirmation
 
-Commands that change what devices receive or delete data (`release create`, `patch`, `disable`, `enable`, `promote`, `rollback`, `app remove`, `deployment remove`, `deployment clear`) show a summary and ask for confirmation. The prompt appears only in an interactive terminal. In CI (when `CI` is set), when stdin or stderr is not a terminal, or with `--format json`, these commands fail unless you pass `-y` / `--yes`. There is no `--non-interactive` flag.
+Commands that change what devices receive or delete data (`release create`, `patch`, `disable`, `enable`, `promote`, `rollback`, `app remove`, `deployment remove`, `deployment clear`, `binary register`, `binary remove`, `token revoke`) show a summary and ask for confirmation. The prompt appears only in an interactive terminal. In CI (when `CI` is set), when stdin or stderr is not a terminal, or with `--format json`, these commands fail unless you pass `-y` / `--yes`. There is no `--non-interactive` flag.
 
 ### Exit codes
 
 | Code | Meaning |
 | --- | --- |
 | 0 | Success |
-| 1 | Server or runtime error (not found, duplicate release, network failure, …), or confirmation declined |
+| 1 | Server or runtime error (not found, duplicate release, network failure, …), confirmation declined, or a `doctor` check failed |
 | 2 | Usage error, missing `--yes`, not signed in, or token rejected by the server |
 | 3 | Validation error, release processing failed or timed out (`inspect --wait`), stored sign-in expired or revoked, or browser sign-in denied or timed out |
 | 4 | Account disabled |

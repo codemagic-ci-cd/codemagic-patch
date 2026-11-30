@@ -7,3 +7,7 @@ export function createReleaseId(): string {
 export function createReleaseJobId(): string {
   return `rj_${randomUUID().replace(/-/g, "")}`;
 }
+
+export function createEmbeddedBundleId(): string {
+  return `ebd_${randomUUID().replace(/-/g, "")}`;
+}

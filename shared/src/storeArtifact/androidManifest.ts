@@ -1,13 +1,16 @@
-// `android:versionName` from the two compiled manifest encodings: Android
-// binary XML (APK `AndroidManifest.xml`) and aapt2's protobuf XmlNode (AAB
-// `base/manifest/AndroidManifest.xml`). Only the root <manifest> element's
-// attributes are read. Minimal bounded readers instead of dependencies: the
-// formats are stable, the subset is small, and every offset is checked before
-// use. Resource tables are never decoded (specs/build-metadata.md §7.1).
+// `android:versionName` and `android:versionCode` from the two compiled
+// manifest encodings: Android binary XML (APK `AndroidManifest.xml`) and
+// aapt2's protobuf XmlNode (AAB `base/manifest/AndroidManifest.xml`). Only the
+// root <manifest> element's attributes are read. Minimal bounded readers
+// instead of dependencies: the formats are stable, the subset is small, and
+// every offset is checked before use. Resource tables are never decoded
+// (specs/build-metadata.md §7.1).
 
 import { ArtifactDecodeError } from "./errors";
 
 export const ANDROID_NAMESPACE = "http://schemas.android.com/apk/res/android";
+/** `android:versionCode` in the framework's public attribute ids. */
+export const VERSION_CODE_RESOURCE_ID = 0x0101021b;
 /** `android:versionName` in the framework's public attribute ids. */
 export const VERSION_NAME_RESOURCE_ID = 0x0101021c;
 
@@ -18,6 +21,19 @@ export type ManifestVersionName =
   | { kind: "reference" }
   /** Compiled to something other than a string (an integer, a boolean...). */
   | { kind: "not-a-string" };
+
+export type ManifestVersionCode =
+  | { kind: "integer"; value: string }
+  | { kind: "missing" }
+  /** A resource reference (`@integer/...`), or a theme attribute reference. */
+  | { kind: "reference" }
+  /** Compiled to something other than an integer (a string, a boolean...). */
+  | { kind: "not-an-integer" };
+
+export type ManifestInfo = {
+  versionName: ManifestVersionName;
+  versionCode: ManifestVersionCode;
+};
 
 // ------------------------------------------------------------ binary XML ---
 
@@ -33,10 +49,12 @@ const TYPE_ATTRIBUTE = 0x02;
 const TYPE_STRING = 0x03;
 const TYPE_DYNAMIC_REFERENCE = 0x07;
 const TYPE_DYNAMIC_ATTRIBUTE = 0x08;
+const TYPE_INT_DEC = 0x10;
+const TYPE_INT_HEX = 0x11;
 
 const MAX_CHUNKS = 100_000;
 
-export function readBinaryXmlVersionName(bytes: Uint8Array): ManifestVersionName {
+export function readBinaryXmlManifest(bytes: Uint8Array): ManifestInfo {
   const data = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const fail = (message: string): never => {
     throw new ArtifactDecodeError(`AndroidManifest.xml: ${message}`);
@@ -167,7 +185,7 @@ function readManifestElement(
   strings: StringPool,
   resourceIds: readonly number[],
   fail: (message: string) => never,
-): ManifestVersionName {
+): ManifestInfo {
   const end = chunk + size;
   const ext = chunk + headerSize;
   if (headerSize < 16 || ext + 20 > end) fail("start element is out of range");
@@ -183,39 +201,56 @@ function readManifestElement(
     fail("attributes are out of range");
   }
 
+  let versionName: ManifestVersionName = { kind: "missing" };
+  let versionCode: ManifestVersionCode = { kind: "missing" };
+
   for (let index = 0; index < attributeCount; index += 1) {
     const attribute = ext + attributeStart + index * attributeSize;
     const namespaceIndex = data.getUint32(attribute, true);
     const attributeName = data.getUint32(attribute + 4, true);
     const resourceId = attributeName < resourceIds.length ? resourceIds[attributeName] : undefined;
-    const isVersionName =
+    const isAndroidAttr = (expectedId: number, expectedName: string): boolean =>
       resourceId !== undefined && resourceId !== 0
-        ? resourceId === VERSION_NAME_RESOURCE_ID
+        ? resourceId === expectedId
         : namespaceIndex !== NO_INDEX &&
           strings.get(namespaceIndex) === ANDROID_NAMESPACE &&
-          strings.get(attributeName) === "versionName";
-    if (!isVersionName) continue;
+          strings.get(attributeName) === expectedName;
 
     // Res_value: size (2), res0 (1), dataType (1), data (4) after rawValue.
     const dataType = data.getUint8(attribute + 15);
-    const value = data.getUint32(attribute + 16, true);
-    if (
+    const isReference =
       dataType === TYPE_REFERENCE ||
       dataType === TYPE_ATTRIBUTE ||
       dataType === TYPE_DYNAMIC_REFERENCE ||
-      dataType === TYPE_DYNAMIC_ATTRIBUTE
-    ) {
-      return { kind: "reference" };
+      dataType === TYPE_DYNAMIC_ATTRIBUTE;
+
+    if (versionName.kind === "missing" && isAndroidAttr(VERSION_NAME_RESOURCE_ID, "versionName")) {
+      if (isReference) {
+        versionName = { kind: "reference" };
+      } else if (dataType === TYPE_STRING) {
+        versionName = { kind: "literal", value: strings.get(data.getUint32(attribute + 16, true)) };
+      } else {
+        // aapt2 may keep a raw string next to a typed value, but a value compiled
+        // to an integer or boolean is not a literal version string.
+        versionName = { kind: "not-a-string" };
+      }
+      continue;
     }
-    if (dataType === TYPE_STRING) {
-      return { kind: "literal", value: strings.get(value) };
+
+    if (versionCode.kind === "missing" && isAndroidAttr(VERSION_CODE_RESOURCE_ID, "versionCode")) {
+      if (isReference) {
+        versionCode = { kind: "reference" };
+      } else if (dataType === TYPE_INT_DEC) {
+        versionCode = { kind: "integer", value: String(data.getInt32(attribute + 16, true)) };
+      } else if (dataType === TYPE_INT_HEX) {
+        versionCode = { kind: "integer", value: String(data.getUint32(attribute + 16, true)) };
+      } else {
+        versionCode = { kind: "not-an-integer" };
+      }
     }
-    // aapt2 may keep a raw string next to a typed value, but a value compiled
-    // to an integer or boolean is not a literal version string.
-    return { kind: "not-a-string" };
   }
 
-  return { kind: "missing" };
+  return { versionCode, versionName };
 }
 
 // -------------------------------------------------------------- protobuf ---
@@ -233,11 +268,14 @@ const XML_ATTRIBUTE_COMPILED_ITEM = 6;
 const ITEM_REF = 1;
 const ITEM_STR = 2;
 const ITEM_RAW_STR = 3;
+const ITEM_PRIM = 7;
+const PRIMITIVE_INT_DECIMAL = 6;
+const PRIMITIVE_INT_HEXADECIMAL = 7;
 const STRING_VALUE = 1;
 
-type ProtoField = { bytes?: Uint8Array; number: number; varint?: number };
+type ProtoField = { bytes?: Uint8Array; number: number; varint?: bigint };
 
-export function readProtoXmlVersionName(bytes: Uint8Array): ManifestVersionName {
+export function readProtoXmlManifest(bytes: Uint8Array): ManifestInfo {
   const node = decodeMessage(bytes, "XmlNode");
   const elementBytes = lastBytes(node, XML_NODE_ELEMENT);
   if (elementBytes === undefined) {
@@ -252,35 +290,74 @@ export function readProtoXmlVersionName(bytes: Uint8Array): ManifestVersionName 
     );
   }
 
+  let versionName: ManifestVersionName = { kind: "missing" };
+  let versionCode: ManifestVersionCode = { kind: "missing" };
+
   for (const field of element) {
     if (field.number !== XML_ELEMENT_ATTRIBUTE || field.bytes === undefined) continue;
     const attribute = decodeMessage(field.bytes, "XmlAttribute");
-    const resourceId = lastVarint(attribute, XML_ATTRIBUTE_RESOURCE_ID) ?? 0;
-    const isVersionName =
+    const resourceId = Number(lastVarint(attribute, XML_ATTRIBUTE_RESOURCE_ID) ?? 0n);
+    const isAndroidAttr = (expectedId: number, expectedName: string): boolean =>
       resourceId !== 0
-        ? resourceId === VERSION_NAME_RESOURCE_ID
+        ? resourceId === expectedId
         : text(lastBytes(attribute, XML_ATTRIBUTE_NAMESPACE_URI)) === ANDROID_NAMESPACE &&
-          text(lastBytes(attribute, XML_ATTRIBUTE_NAME)) === "versionName";
-    if (!isVersionName) continue;
+          text(lastBytes(attribute, XML_ATTRIBUTE_NAME)) === expectedName;
 
-    const compiled = lastBytes(attribute, XML_ATTRIBUTE_COMPILED_ITEM);
-    if (compiled !== undefined) {
+    if (versionName.kind === "missing" && isAndroidAttr(VERSION_NAME_RESOURCE_ID, "versionName")) {
+      const compiled = lastBytes(attribute, XML_ATTRIBUTE_COMPILED_ITEM);
+      if (compiled !== undefined) {
+        const item = decodeMessage(compiled, "Item");
+        if (lastBytes(item, ITEM_REF) !== undefined) {
+          versionName = { kind: "reference" };
+          continue;
+        }
+        const stringItem = lastBytes(item, ITEM_STR) ?? lastBytes(item, ITEM_RAW_STR);
+        if (stringItem !== undefined) {
+          versionName = {
+            kind: "literal",
+            value: text(lastBytes(decodeMessage(stringItem, "String"), STRING_VALUE)),
+          };
+          continue;
+        }
+        if (item.length > 0) {
+          versionName = { kind: "not-a-string" };
+          continue;
+        }
+      }
+      versionName = { kind: "literal", value: text(lastBytes(attribute, XML_ATTRIBUTE_VALUE)) };
+      continue;
+    }
+
+    if (versionCode.kind === "missing" && isAndroidAttr(VERSION_CODE_RESOURCE_ID, "versionCode")) {
+      const compiled = lastBytes(attribute, XML_ATTRIBUTE_COMPILED_ITEM);
+      if (compiled === undefined) {
+        versionCode = { kind: "not-an-integer" };
+        continue;
+      }
       const item = decodeMessage(compiled, "Item");
       if (lastBytes(item, ITEM_REF) !== undefined) {
-        return { kind: "reference" };
+        versionCode = { kind: "reference" };
+        continue;
       }
-      const stringItem = lastBytes(item, ITEM_STR) ?? lastBytes(item, ITEM_RAW_STR);
-      if (stringItem !== undefined) {
-        return { kind: "literal", value: text(lastBytes(decodeMessage(stringItem, "String"), STRING_VALUE)) };
+      const primBytes = lastBytes(item, ITEM_PRIM);
+      if (primBytes !== undefined) {
+        const prim = decodeMessage(primBytes, "Primitive");
+        const dec = lastVarint(prim, PRIMITIVE_INT_DECIMAL);
+        if (dec !== undefined) {
+          versionCode = { kind: "integer", value: String(Number(BigInt.asIntN(32, dec))) };
+          continue;
+        }
+        const hex = lastVarint(prim, PRIMITIVE_INT_HEXADECIMAL);
+        if (hex !== undefined) {
+          versionCode = { kind: "integer", value: String(Number(BigInt.asUintN(32, hex))) };
+          continue;
+        }
       }
-      if (item.length > 0) {
-        return { kind: "not-a-string" };
-      }
+      versionCode = { kind: "not-an-integer" };
     }
-    return { kind: "literal", value: text(lastBytes(attribute, XML_ATTRIBUTE_VALUE)) };
   }
 
-  return { kind: "missing" };
+  return { versionCode, versionName };
 }
 
 function decodeMessage(bytes: Uint8Array, label: string): ProtoField[] {
@@ -290,37 +367,43 @@ function decodeMessage(bytes: Uint8Array, label: string): ProtoField[] {
     throw new ArtifactDecodeError(`base/manifest/AndroidManifest.xml: ${label} ${message}`);
   };
 
-  const readVarint = (): number => {
-    let value = 0;
-    let scale = 1;
+  const readVarintBig = (): bigint => {
+    let value = 0n;
+    let shift = 0n;
     for (let index = 0; index < 10; index += 1) {
       if (offset >= bytes.length) fail("is truncated");
       const byte = bytes[offset];
       offset += 1;
-      value += (byte & 0x7f) * scale;
+      value |= BigInt(byte & 0x7f) << shift;
       if ((byte & 0x80) === 0) {
         return value;
       }
-      scale *= 128;
+      shift += 7n;
     }
     return fail("has an overlong varint");
   };
 
+  const readSafeInt = (): number => {
+    const value = readVarintBig();
+    if (value > BigInt(Number.MAX_SAFE_INTEGER)) fail("has a varint out of range");
+    return Number(value);
+  };
+
   while (offset < bytes.length) {
-    const key = readVarint();
+    const key = readSafeInt();
     const number = Math.floor(key / 8);
     const wireType = key % 8;
     if (number === 0) fail("has field number 0");
     switch (wireType) {
       case 0:
-        fields.push({ number, varint: readVarint() });
+        fields.push({ number, varint: readVarintBig() });
         break;
       case 1:
         if (offset + 8 > bytes.length) fail("is truncated");
         offset += 8;
         break;
       case 2: {
-        const length = readVarint();
+        const length = readSafeInt();
         if (length > bytes.length - offset) fail("has a field longer than its message");
         fields.push({ bytes: bytes.subarray(offset, offset + length), number });
         offset += length;
@@ -345,8 +428,8 @@ function lastBytes(fields: readonly ProtoField[], number: number): Uint8Array | 
   return found;
 }
 
-function lastVarint(fields: readonly ProtoField[], number: number): number | undefined {
-  let found: number | undefined;
+function lastVarint(fields: readonly ProtoField[], number: number): bigint | undefined {
+  let found: bigint | undefined;
   for (const field of fields) {
     if (field.number === number && field.varint !== undefined) found = field.varint;
   }

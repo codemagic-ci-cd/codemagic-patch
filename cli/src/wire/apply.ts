@@ -10,6 +10,7 @@ import path from "node:path";
 import type { CommandDeps } from "../commands/shared";
 import type { Progress } from "../progress";
 import { inspectBuildStep } from "./buildStep";
+import { commandLine } from "./destination";
 import { readExpoPluginEntry } from "./expoConfig";
 import { readTextFile } from "./fs";
 import { transformJsRoot } from "./jsRoot";
@@ -57,7 +58,7 @@ export async function applyPlan(
       Object.assign(step, commandFailure(action.command, result.output));
       step.manual = [
         "Fix the error above, then run `cmpatch wire` again. Or install the SDK yourself first:",
-        `  ${action.command.join(" ")}`,
+        `  ${commandLine(action.command)}`,
       ];
     }
   }
@@ -155,7 +156,7 @@ export async function applyPlan(
 
 /** A failed command's detail is one line; what it printed is kept apart, line by line. */
 function commandFailure(command: string[], output: string[]): Pick<WireStep, "detail" | "output"> {
-  return { detail: `${command.join(" ")} failed`, output };
+  return { detail: `${commandLine(command)} failed`, output };
 }
 
 async function run(

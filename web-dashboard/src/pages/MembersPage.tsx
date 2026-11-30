@@ -1,8 +1,9 @@
 // Members screen (through the single Add-member modal). The ENTIRE screen is
-// `iam.manage`-gated: while useTeamRole resolves → skeleton; non-managers
-// (exact viewer/developer binding, or the bindings 403 inference) get a
-// FULL-PAGE permission notice instead of a broken table; non-403 bindings
-// failures render the problem-mapped ErrorState with retry. Invitations are
+// `iam.manage`-gated: while useTeamRole resolves → skeleton; a caller the
+// server does not grant `iam.manage` gets a FULL-PAGE permission notice
+// instead of a broken table (the bindings list is not even requested); a
+// failed access read or bindings read renders the problem-mapped ErrorState
+// with retry. Invitations are
 // merged into the members table (Status column): pending rows sit on top,
 // expired rows sit greyed-out below the members as history; revoked and
 // accepted invitations are hidden (accepted ones exist as member rows). Only
@@ -14,7 +15,8 @@
 // instead of a toast. Role changes are NOT optimistic: the confirm dialog
 // stays open until the PATCH lands, so both 409s (last-owner, the member
 // already holds the role) surface in its inline error slot where the user can
-// pick a different role. The sole owner's kebab disables both actions.
+// pick a different role. A row the server lists with a restriction (the last
+// owner) disables the actions it blocks and shows the server's reason.
 // Service-account rows (an account this team
 // provisioned, `user.ownerTeamId`) carry a badge and a Rotate token action:
 // a type-to-confirm dialog with the provision form's optional token name and
@@ -26,10 +28,9 @@
 // handles (the only handle kind the server can resolve; gated on a configured
 // GitHub provider via web-config), and uses provisioning when "Provision with
 // an API token" is checked (new accounts only — 409 user-exists renders the
-// add-without-token callout). 201-created vs 200-already_exists is discriminated by
-// comparing the returned binding id against the pre-mutation cache (the hook
-// envelope carries no status), and a fresh-vs-already-pending invitation the
-// same way against the cached invitation list. Provision success swaps to the
+// add-without-token callout). Whether an add or an invitation created
+// anything is the server's `created`, never a guess from the cached lists; when
+// the server does not send it the message claims neither. Provision success swaps to the
 // show-once PAT modal (`disableEscapeClose`, Copyable full token — bindings
 // refresh is already handled by useProvisionMember's invalidation). Helpers
 // (Glyph icons, gate, dates) are file-local — promote to components/ui if a
@@ -114,7 +115,6 @@ import {
 } from "../components/ui/menu";
 import { DropdownPanel } from "../components/ui/DropdownPanel";
 import { SUMMARY_ARROW } from "../components/ui/summary";
-
 export function MembersPage() {
   const { teamId } = useParams();
   if (teamId === undefined) {
@@ -129,10 +129,10 @@ export function MembersPage() {
 // ---------------------------------------------------------------------------
 
 function MembersScreen({ teamId }: { teamId: string }) {
-  const { isLoading, can } = useTeamRole(teamId);
-  // Same query key as the one useTeamRole reads — a single fetch serves both
-  // the gate and the table.
-  const bindingsQuery = useRoleBindings(teamId);
+  const { isLoading, error: accessError, retry, can } = useTeamRole(teamId);
+  const canManage = !isLoading && can("iam.manage");
+  // Only a manager may read the list; for anyone else it would answer 403.
+  const bindingsQuery = useRoleBindings(teamId, { enabled: canManage });
   const removeBinding = useRemoveRoleBinding();
   const queryClient = useQueryClient();
   const toast = useToast();
@@ -151,8 +151,6 @@ function MembersScreen({ teamId }: { teamId: string }) {
   );
   const [lastOwnerBlocked, setLastOwnerBlocked] = useState(false);
   const [issuedToken, setIssuedToken] = useState<IssuedToken | null>(null);
-
-  const canManage = !isLoading && can("iam.manage");
 
   // `?new=1` deep-links this dialog for the command palette; see AppsPage. The
   // modal stays behind the `canManage` gate below, so a denied role sees
@@ -240,6 +238,14 @@ function MembersScreen({ teamId }: { teamId: string }) {
   let body: ReactNode;
   if (isLoading) {
     body = <LoadingCard label="Loading members" />;
+  } else if (accessError !== null) {
+    // The access read failed: what the caller may do is unknown, which is
+    // not the same as "not allowed".
+    body = (
+      <div className="rounded-lg border border-border bg-surface p-[22px] shadow-sm">
+        <ErrorState error={accessError} onRetry={retry} />
+      </div>
+    );
   } else if (canManage) {
     body = (
       <>
@@ -272,22 +278,6 @@ function MembersScreen({ teamId }: { teamId: string }) {
           }}
         />
       </>
-    );
-  } else if (
-    bindingsQuery.isError &&
-    !isForbiddenProblem(bindingsQuery.error)
-  ) {
-    // Non-403 failure: the role could not be resolved at all — surface the
-    // problem instead of pretending it is a permissions issue.
-    body = (
-      <div className="rounded-lg border border-border bg-surface p-[22px] shadow-sm">
-        <ErrorState
-          error={bindingsQuery.error}
-          onRetry={() => {
-            void bindingsQuery.refetch();
-          }}
-        />
-      </div>
     );
   } else {
     body = <PermissionNotice />;
@@ -434,9 +424,19 @@ function ManagedMembersTable({
     return <LoadingCard label="Loading members" />;
   }
 
-  // No bindings error branch: this table only mounts behind `iam.manage`,
-  // and useTeamRole reads the same bindings query — a bindings error would
-  // have kept the gate closed (MembersScreen handles it).
+  if (bindingsQuery.isError && bindingsQuery.data === undefined) {
+    return (
+      <div className="rounded-lg border border-border bg-surface p-[22px] shadow-sm">
+        <ErrorState
+          error={bindingsQuery.error}
+          onRetry={() => {
+            void bindingsQuery.refetch();
+          }}
+        />
+      </div>
+    );
+  }
+
   if (
     invitationsQuery.isError &&
     invitationsQuery.data === undefined &&
@@ -544,10 +544,6 @@ function MemberTable({
   onRotateToken: (binding: RoleBinding) => void;
   onRevokeInvitation: (invitation: TeamInvitation) => void;
 }) {
-  const ownerCount = useMemo(
-    () => bindings.filter((entry) => entry.role.key === "owner").length,
-    [bindings],
-  );
   // `createdBy` is a user id — resolvable when the granter is still a member.
   const emailById = useMemo(
     () => new Map(bindings.map((entry) => [entry.user.id, entry.user.email])),
@@ -651,13 +647,6 @@ function MemberTable({
                     <td className={`${TBL_TD} ${TBL_RIGHT}`}>
                       <RowKebab
                         binding={row.binding}
-                        // Proactive last-owner guard; the 409
-                        // remains the server-authoritative fallback. It blocks
-                        // Change role too — every role change away from owner
-                        // demotes the sole owner.
-                        lastOwner={
-                          row.binding.role.key === "owner" && ownerCount === 1
-                        }
                         onRemove={onRemove}
                         onChangeRole={onChangeRole}
                         // Only the owning team can rotate (the server answers
@@ -748,17 +737,21 @@ function InvitationRow({
  */
 function RowKebab({
   binding,
-  lastOwner,
   onRemove,
   onChangeRole,
   onRotateToken,
 }: {
   binding: RoleBinding;
-  lastOwner: boolean;
   onRemove: (binding: RoleBinding) => void;
   onChangeRole: (binding: RoleBinding) => void;
   onRotateToken?: (binding: RoleBinding) => void;
 }) {
+  // The server's judgment of what cannot be done to this binding now (the
+  // last owner). Absent or null blocks nothing; the 409 stays the fallback.
+  const restriction = binding.restriction ?? null;
+  const changeRoleBlocked =
+    restriction?.blocked.includes("change_role") ?? false;
+  const removeBlocked = restriction?.blocked.includes("remove") ?? false;
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
@@ -836,62 +829,65 @@ function RowKebab({
             <div className={MENU_SEP} />
           </>
         ) : null}
-        {lastOwner ? (
-            // aria-disabled (not `disabled`) keeps the items focusable so the
-            // reason is discoverable by keyboard/screen-reader users.
-            <>
-              <button
-                type="button"
-                className={`${MENU_ITEM} cursor-not-allowed opacity-50`}
-                role="menuitem"
-                aria-disabled="true"
-                title="Can't change the last owner's role"
-                onClick={(event) => event.preventDefault()}
-              >
-                <ShieldIcon /> Change role
-              </button>
-              <button
-                type="button"
-                className={`${MENU_ITEM} ${MENU_ITEM_TONE.danger} cursor-not-allowed opacity-50`}
-                role="menuitem"
-                aria-disabled="true"
-                title="Can't remove the last owner"
-                onClick={(event) => event.preventDefault()}
-              >
-                <TrashIcon /> Remove
-              </button>
-              <div className={MENU_SEP} />
-              <div className="text-fg-3 pt-1 px-[11px] pb-2 text-[12px]">
-                Assign another owner first.
-              </div>
-            </>
-          ) : (
-            <>
-              <button
-                type="button"
-                className={MENU_ITEM}
-                role="menuitem"
-                onClick={() => {
-                  setOpen(false);
-                  onChangeRole(binding);
-                }}
-              >
-                <ShieldIcon /> Change role
-              </button>
-              <div className={MENU_SEP} />
-              <button
-                type="button"
-                className={`${MENU_ITEM} ${MENU_ITEM_TONE.danger}`}
-                role="menuitem"
-                onClick={() => {
-                  setOpen(false);
-                  onRemove(binding);
-                }}
-              >
-                <TrashIcon /> Remove
-              </button>
-            </>
-          )}
+        {/* aria-disabled (not `disabled`) keeps a blocked item focusable so
+            the reason is discoverable by keyboard/screen-reader users. */}
+        {changeRoleBlocked ? (
+          <button
+            type="button"
+            className={`${MENU_ITEM} cursor-not-allowed opacity-50`}
+            role="menuitem"
+            aria-disabled="true"
+            title={restriction?.detail}
+            onClick={(event) => event.preventDefault()}
+          >
+            <ShieldIcon /> Change role
+          </button>
+        ) : (
+          <button
+            type="button"
+            className={MENU_ITEM}
+            role="menuitem"
+            onClick={() => {
+              setOpen(false);
+              onChangeRole(binding);
+            }}
+          >
+            <ShieldIcon /> Change role
+          </button>
+        )}
+        <div className={MENU_SEP} />
+        {removeBlocked ? (
+          <button
+            type="button"
+            className={`${MENU_ITEM} ${MENU_ITEM_TONE.danger} cursor-not-allowed opacity-50`}
+            role="menuitem"
+            aria-disabled="true"
+            title={restriction?.detail}
+            onClick={(event) => event.preventDefault()}
+          >
+            <TrashIcon /> Remove
+          </button>
+        ) : (
+          <button
+            type="button"
+            className={`${MENU_ITEM} ${MENU_ITEM_TONE.danger}`}
+            role="menuitem"
+            onClick={() => {
+              setOpen(false);
+              onRemove(binding);
+            }}
+          >
+            <TrashIcon /> Remove
+          </button>
+        )}
+        {restriction ? (
+          <>
+            <div className={MENU_SEP} />
+            <div className="text-fg-3 pt-1 px-[11px] pb-2 text-[12px]">
+              {restriction.detail}
+            </div>
+          </>
+        ) : null}
       </DropdownPanel>
     </div>
   );
@@ -1047,7 +1043,6 @@ function AddMemberModalContent({
   onProvisioned,
 }: AddMemberModalProps) {
   const toast = useToast();
-  const queryClient = useQueryClient();
   const rolesQuery = useRoles();
   // Provider list, fetched only once the modal opens (session-cached after) —
   // gates the GitHub-handle target on an actually-configured GitHub provider.
@@ -1146,9 +1141,7 @@ function AddMemberModalContent({
    * is ever emailed. A fresh pending row stays on the "tell them to sign in"
    * step; access materializes on the invitee's next sign-in.
    * `outcome: "pending"` covers both a fresh invitation and an already-pending
-   * one (the envelope doesn't distinguish), so fresh-vs-duplicate is decided
-   * against the pre-mutation invitation cache — same pattern as the binding
-   * 201-vs-200 discrimination below.
+   * one; `created: false` is the already-pending one.
    */
   const submitInvitation = (
     invitationTarget: { email: string } | { githubHandle: string },
@@ -1159,19 +1152,6 @@ function AddMemberModalContent({
     if (expires === "invalid") {
       return; // unreachable: formValid gates submit
     }
-    const cached = queryClient.getQueryData<TeamInvitation[]>(
-      iamKeys.invitationList(teamId, "all"),
-    );
-    const alreadyPending =
-      cached?.some(
-        (invitation) =>
-          invitation.status === "pending" &&
-          ("email" in invitationTarget
-            ? invitation.email?.toLowerCase() ===
-              invitationTarget.email.toLowerCase()
-            : invitation.githubHandle?.toLowerCase() ===
-              invitationTarget.githubHandle.toLowerCase()),
-      ) ?? false;
     const body: IamInvitationCreateBody = {
       ...invitationTarget,
       roleId: roleIdValue,
@@ -1183,12 +1163,14 @@ function AddMemberModalContent({
     createInvitation.mutate(body, {
       onSuccess: (result) => {
         if (result.outcome === "pending") {
-          if (alreadyPending) {
+          if (result.created === false) {
             toast.info("Already added", {
               description: `${subject} already has a pending spot in this team.`,
             });
           } else {
             setTellThem({
+              // Absent on a server that does not say: claim neither.
+              isNew: result.created === true,
               subject,
               provider:
                 "githubHandle" in invitationTarget
@@ -1197,9 +1179,20 @@ function AddMemberModalContent({
             });
             return;
           }
-        } else if (result.outcome === "accepted_existing_user") {
+        } else if (
+          result.outcome === "accepted_existing_user" &&
+          result.created === true
+        ) {
           toast.success("Member added", {
             description: `${subject} already has an account — access was granted immediately.`,
+          });
+        } else if (
+          result.outcome === "accepted_existing_user" &&
+          result.created === undefined
+        ) {
+          // The server did not say whether this call granted the role.
+          toast.success("Role saved", {
+            description: `${subject} has an account and holds this role in the team.`,
           });
         } else {
           toast.info("Already a member", {
@@ -1221,22 +1214,20 @@ function AddMemberModalContent({
     const body: IamRoleBindingCreateBody = isEmail
       ? { teamId, roleId: roleIdValue, email: trimmed }
       : { teamId, roleId: roleIdValue, userId: trimmed };
-    // 201-created vs 200-already_exists is not surfaced by the hook (the
-    // envelope is identical) — compare against the pre-mutation cache.
-    const before = queryClient.getQueryData<RoleBinding[]>(
-      iamKeys.roleBindingList(teamId),
-    );
     addBinding.mutate(body, {
-      onSuccess: (binding) => {
-        const alreadyExisted =
-          before?.some((entry) => entry.id === binding.id) ?? false;
-        if (alreadyExisted) {
+      onSuccess: ({ created, roleBinding: binding }) => {
+        if (created === true) {
+          toast.success("Member added", {
+            description: `${binding.user.email} is now ${binding.role.key} in this team.`,
+          });
+        } else if (created === false) {
           toast.info("Already a member", {
             description: `${binding.user.email} already holds the ${binding.role.key} role.`,
           });
         } else {
-          toast.success("Member added", {
-            description: `${binding.user.email} is now ${binding.role.key} in this team.`,
+          // The server did not say whether this call added the role.
+          toast.success("Role saved", {
+            description: `${binding.user.email} holds the ${binding.role.key} role in this team.`,
           });
         }
         onClose();
@@ -1335,7 +1326,7 @@ function AddMemberModalContent({
         open={open}
         onClose={requestClose}
         wide
-        title="They can now sign in"
+        title={tellThem.isNew ? "They can now sign in" : "They can sign in"}
         footer={
           <button
             type="button"
@@ -1587,6 +1578,8 @@ function AddMemberModalContent({
 }
 
 interface TellThemNotice {
+  /** Whether the server said this call created the invitation. */
+  isNew: boolean;
   subject: string;
   /** "GitHub", "GitHub or Bitbucket", or "" when no OAuth provider is configured. */
   provider: string;
@@ -1594,11 +1587,14 @@ interface TellThemNotice {
 
 function TellThemBody({ notice }: { notice: TellThemNotice }) {
   const provider = notice.provider;
+  const signIn = `sign in${provider === "" ? "" : ` with ${provider}`}`;
   return (
     <>
       <p className="text-[14px] leading-[1.6] text-fg">
-        <span className="font-semibold">{notice.subject}</span> is now
-        authorized to sign in{provider === "" ? "" : ` with ${provider}`}.
+        <span className="font-semibold">{notice.subject}</span>{" "}
+        {notice.isNew
+          ? `is now authorized to ${signIn}.`
+          : `has a pending spot in this team and can ${signIn}.`}
       </p>
       <p className="mt-3 text-[14px] leading-[1.6] text-fg">
         Note that no email is sent, you will have to notify them.

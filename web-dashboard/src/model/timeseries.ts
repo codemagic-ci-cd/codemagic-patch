@@ -6,6 +6,8 @@
 // appears once per series but once in totals. Range totals, the success rate
 // and cumulative Applied come from the server, not from these helpers.
 
+import { formatRelativeTime } from "./format";
+
 export interface TimeseriesPoint {
   activeDevices: number;
   /** UTC day start, ISO 8601. */
@@ -33,6 +35,11 @@ export interface DeploymentTimeseries {
   binaryVersions: string[];
   bucket: "day";
   from: string;
+  /**
+   * When the server computed the newest precomputed day in the range; null
+   * when the response used none, and from older servers.
+   */
+  refreshedAt: string | null;
   /** Volume-ranked by the server; capped at its 50 busiest hashes. */
   series: TimeseriesSeriesEntry[];
   seriesTruncated: boolean;
@@ -56,6 +63,17 @@ export interface DeploymentTimeseries {
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** "Updated 4m ago" beside the range selector; null when nothing was precomputed. */
+export function timeseriesUpdatedLabel(
+  refreshedAt: string | null,
+  now: number = Date.now(),
+): string | null {
+  if (refreshedAt === null || Number.isNaN(Date.parse(refreshedAt))) {
+    return null;
+  }
+  return `Updated ${formatRelativeTime(refreshedAt, now)}`;
+}
 
 /** UTC day starts covering [from, to); `from` is bucket-aligned by contract. */
 export function dayBucketStarts(from: string, to: string): string[] {

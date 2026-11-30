@@ -8,12 +8,20 @@ import Foundation
 import CodemagicPatchObjCBridge
 #endif
 
+/// The download record does not name the install's key: a later download of the hash under
+/// another key replaced it, or an SDK that recorded no key wrote it. Download again.
+struct CodemagicPatchDownloadSupersededError: LocalizedError {
+  let errorDescription: String?
+}
+
 final class CodemagicPatchPackageInstaller {
   struct InstallContext {
     let packageHash: String
     let binaryVersion: String
     let deploymentKey: String
     let runningPackageHash: String?
+    /// Where the embedded files the build record lists are read from.
+    let embeddedFilesDirectory: URL
   }
 
   private let storage: CodemagicPatchStorage
@@ -31,6 +39,13 @@ final class CodemagicPatchPackageInstaller {
     guard record["package_hash"] as? String == context.packageHash else {
       throw makeError("download record package hash mismatch")
     }
+    guard let recordKey = record["deployment_key"] as? String,
+          !recordKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+      throw CodemagicPatchDownloadSupersededError(errorDescription: "download record names no deployment key")
+    }
+    guard recordKey == context.deploymentKey else {
+      throw CodemagicPatchDownloadSupersededError(errorDescription: "download record belongs to another deployment key")
+    }
     guard let artifactType = record["artifact_type"] as? String,
           artifactType == "patch" || artifactType == "full_bundle" else {
       throw makeError("download record artifact type is invalid")
@@ -43,6 +58,7 @@ final class CodemagicPatchPackageInstaller {
     let tmpRoot = storage.url("tmp/\(context.packageHash)")
     let tmpContents = tmpRoot.appendingPathComponent("contents", isDirectory: true)
     try? FileManager.default.removeItem(at: tmpRoot)
+    defer { try? FileManager.default.removeItem(at: tmpRoot) }
     try FileManager.default.createDirectory(at: tmpRoot, withIntermediateDirectories: true)
 
     let payload = storage.url("downloads/\(context.packageHash)/\(expectedPayload)")
@@ -50,15 +66,10 @@ final class CodemagicPatchPackageInstaller {
       throw makeError("download payload missing")
     }
     if artifactType == "patch" {
-      guard let base = record["base_package_hash"] as? String,
-            base == context.runningPackageHash,
-            storage.metadataMatchesBinary(packageHash: base, binaryVersion: context.binaryVersion),
-            FileManager.default.fileExists(atPath: storage.packageContentsDir(base).path) else {
-        throw makeError("patch base package missing")
-      }
+      let baseDir = try patchBaseDirectory(record["base_package_hash"] as? String, context: context, tmpRoot: tmpRoot)
       try runArtifactOperation("patch application failed") {
         CodemagicPatchBundleOps.applyDirectoryPatch(
-          withBaseDir: storage.packageContentsDir(base).path,
+          withBaseDir: baseDir.path,
           patchPath: payload.path,
           outDir: tmpContents.path
         )
@@ -74,15 +85,13 @@ final class CodemagicPatchPackageInstaller {
     }
 
     guard CodemagicPatchHashing.packageHash(atPath: tmpContents.path) == context.packageHash else {
-      try? FileManager.default.removeItem(at: tmpRoot)
       throw makeError("package hash mismatch")
     }
 
     let packageRoot = storage.url("packages/\(context.packageHash)")
     try promotePackageContents(hash: context.packageHash, tmpContents: tmpContents, packageRoot: packageRoot)
-    try? FileManager.default.removeItem(at: tmpRoot)
 
-    try storage.writeJson("packages/\(context.packageHash)/update.json", [
+    var updateJson: [String: Any] = [
       "package_hash": context.packageHash,
       "binary_version": context.binaryVersion,
       "deployment_key": context.deploymentKey,
@@ -92,7 +101,14 @@ final class CodemagicPatchPackageInstaller {
       "installed_at": CodemagicPatchUtil.currentIsoTimestamp(),
       "source": artifactType,
       "signature_verified": metadata["signatureVerified"] as? Bool ?? false
-    ])
+    ]
+    if let releasedAt = CodemagicPatchUtil.positiveMillis(metadata["releasedAt"]) {
+      updateJson["released_at_ms"] = NSNumber(value: releasedAt)
+    }
+    if let buildTime = CodemagicPatchBuildRecord.buildTime {
+      updateJson["installed_by_build_time_ms"] = NSNumber(value: buildTime)
+    }
+    try storage.writeJson("packages/\(context.packageHash)/update.json", updateJson)
     let current = storage.readState().current?.packageHash
     try storage.mutateState { state in
       if let current = current, current != context.packageHash {
@@ -123,6 +139,7 @@ final class CodemagicPatchPackageInstaller {
   }
 
   func clearForTests() {
+    storage.advanceClearGeneration()
     ["packages", "downloads", "tmp", "state"].forEach {
       storage.removeRelative($0)
     }
@@ -150,6 +167,28 @@ final class CodemagicPatchPackageInstaller {
     storage.fsyncTree(tmpContents)
     try FileManager.default.moveItem(at: tmpContents, to: contents)
     storage.fsyncDirectory(packageRoot)
+  }
+
+  /// The old tree of a patch: the running package, or with none running a staged
+  /// copy of the embedded files when the recorded base is the embedded hash.
+  private func patchBaseDirectory(_ base: String?, context: InstallContext, tmpRoot: URL) throws -> URL {
+    guard let base = base else {
+      throw makeError("patch base package missing")
+    }
+    if let running = context.runningPackageHash {
+      guard base == running,
+            storage.metadataMatchesBinary(packageHash: base, binaryVersion: context.binaryVersion),
+            FileManager.default.fileExists(atPath: storage.packageContentsDir(base).path) else {
+        throw makeError("patch base package missing")
+      }
+      return storage.packageContentsDir(base)
+    }
+    guard let pair = CodemagicPatchBuildRecord.embeddedPair, pair.packageHash == base else {
+      throw makeError("patch base package missing")
+    }
+    let staged = tmpRoot.appendingPathComponent("embedded/contents", isDirectory: true)
+    try CodemagicPatchEmbeddedStaging.stage(pair.files, from: context.embeddedFilesDirectory, to: staged)
+    return staged
   }
 
   private func runArtifactOperation(_ message: String, _ operation: () -> Bool) throws {

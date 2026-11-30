@@ -76,6 +76,7 @@ Capacitor's own release cadence rather than a fixed calendar window.
 
 ```sh
 npm install @codemagic/capacitor-patch
+npm run build   # build your webDir before syncing (npx cap sync writes the build record from it)
 npx cap sync
 ```
 
@@ -89,6 +90,7 @@ yarn workspace @codemagic/capacitor-patch build
 
 # in your Capacitor app
 npm install /path/to/codemagic-patch/client-capacitor
+npm run build
 npx cap sync
 ```
 
@@ -129,7 +131,7 @@ const config: CapacitorConfig = {
 export default config;
 ```
 
-Then run `npx cap sync` so both native projects pick up the change. See
+Then build your web app and run `npx cap sync` so both native projects pick up the change and the updated build record. See
 [Configuration](#configuration) for where each value comes from and what each one means.
 
 Call `start()` once your app has rendered its first screen:
@@ -144,7 +146,8 @@ start({ checkFrequency: CheckFrequency.ON_APP_RESUME });
 the running bundle as healthy so a bad package can roll back. With
 `CheckFrequency.ON_APP_RESUME` it checks again each time the app returns to the
 foreground; the default, `ON_APP_START`, checks once. It is this SDK's counterpart of
-the React Native SDK's `Patch.wrap(App)`, and takes the same options. It never throws,
+the React Native SDK's `Patch.wrap(App)`, taking the same sync and check-frequency
+options (without React Native's `onSyncComplete`). It never throws,
 and resolves to the first check's status (`'up-to-date'`, `'update-installed'`,
 `'embedded-revert-applied'`, `'sync-in-progress'` or `'error'`).
 
@@ -158,7 +161,7 @@ the step-by-step APIs when you need more control.
 
 | Key | Required | Meaning |
 | --- | --- | --- |
-| `deploymentKey` | yes | Deployment key for this app/platform/track. **Use a separate key per platform** — the manifest path carries no platform segment, so a shared key lets releases overwrite each other |
+| `deploymentKey` | yes | Default deployment key for this app, platform, and track. **Use a separate key per platform** — the manifest path carries no platform segment, so a shared key lets releases overwrite each other. To check another deployment for a call, pass `deploymentKey` to `start()`, `sync()`, or `checkForUpdate()`. See [Test a release in production with selected users](https://patch.codemagic.io/docs/using-patch/preparing-for-production#test-with-selected-users) |
 | `apiUrl` | yes | API server origin (the server's `SERVER_URL`), e.g. `https://updates.example.com`. The SDK appends `/v1/...` |
 | `downloadBaseUrl` | yes | Artifact origin (the server's `PUBLIC_BASE_URL`), e.g. `https://storage.example.com/codemagic-patch`. May include a bucket/path prefix; the SDK appends manifest/artifact paths |
 | `publicKey` | no | PEM public key (SPKI, `-----BEGIN PUBLIC KEY-----`); required only when enforcing client-side signature verification |
@@ -190,6 +193,36 @@ cautions against), or if a `maxLaunchAttempts` is not a positive integer, which 
 itself would only warn about at runtime. It reads JSON only: with a `capacitor.config.ts`, run it after
 `npx cap sync` and point it at the resolved copy that writes, such as
 `android/app/src/main/assets/capacitor.config.json`.
+
+### The build record
+
+`npx cap sync` and `npx cap copy` write `CodemagicPatchBuild.json` into each platform's
+web directory (`ios/App/App/public`, `android/app/src/main/assets/public`), next to your
+`index.html`, and the native build packages it with the web assets. It records a hash of
+the web build the binary embeds, the list of its files, and when it was written. The
+running app reads that time and skips a release made before the binary was built, because
+the binary already contains a newer web build. The time changes only when the web build
+does: syncing the same web build again keeps the earlier time, and a changed file gives a
+new one. On a fresh checkout, such as a CI build, the first sync stamps the current time.
+While it runs the web build it shipped
+with, it also asks for its manifest by that hash: once the store build is registered
+(`cmpatch-capacitor binary register`, see [its README](../cli-capacitor/README.md#register-a-store-build)),
+the first update is a patch from the web build the app shipped with. Without a
+registration it is a full bundle.
+
+There is nothing to set up: the SDK registers the step as its own Capacitor hook. Four
+things to know:
+
+- `CodemagicPatchBuild.json` is a reserved name at the root of your `webDir`.
+- Capacitor empties the web directory on every copy, so the SDK keeps a copy of the last
+  record in `node_modules/.cache/codemagic-patch/` (the workspace root's, where
+  `node_modules` is hoisted) to find the earlier time. It is not
+  part of the app; deleting it only makes the next sync stamp a new time.
+- If the file cannot be written, `npx cap sync` fails with the cause. Set
+  `CODEMAGIC_PATCH_SKIP_BUILD_FINGERPRINT=1` to build without the record.
+- In an Nx workspace Capacitor reads hooks from the workspace root's `package.json`, so
+  add `"capacitor:copy:after"` and `"capacitor:sync:after"` scripts there that run
+  `npx codemagic-patch-build-metadata`.
 
 ## Usage
 

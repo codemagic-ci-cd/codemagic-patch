@@ -5,7 +5,7 @@
 # `# syntax=` frontend pin) so it builds on both BuildKit and the legacy
 # builder without pulling a frontend image from Docker Hub.
 # ---------------------------------------------------------------------------
-FROM node:22.20.0-alpine AS builder
+FROM node:22.23.5-alpine AS builder
 
 WORKDIR /workspace
 
@@ -50,7 +50,7 @@ RUN yarn workspaces focus --production @codemagic/patch-server
 # Runtime — minimal image carrying compiled JS + production deps + vendored
 # hdiffpatch binaries the worker shells out to.
 # ---------------------------------------------------------------------------
-FROM node:22.20.0-alpine AS runtime
+FROM node:22.23.5-alpine AS runtime
 
 WORKDIR /app
 

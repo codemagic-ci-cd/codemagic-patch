@@ -13,6 +13,17 @@ export interface RoleRef {
   displayName: string;
 }
 
+/**
+ * The caller's own access to one team (`GET /v1/teams/:teamId/access`).
+ * `permissions` are what the server grants on that team, which can come from
+ * outside `roles` (an instance admin has full permissions and no team role).
+ */
+export interface TeamAccess {
+  teamId: string;
+  roles: RoleRef[];
+  permissions: ControlPlaneAction[];
+}
+
 /** Wire shape of `GET /v1/iam/roles` elements (server `IamRoleRouteModel`). */
 export interface RoleDefinition {
   id: string;
@@ -20,6 +31,16 @@ export interface RoleDefinition {
   displayName: string;
   isSystem: boolean;
   permissions: ControlPlaneAction[];
+}
+
+/**
+ * What cannot be done to a listed binding now, as the server judged it:
+ * `last_owner` blocks removing the team's only owner and changing its role.
+ */
+export interface RoleBindingRestriction {
+  code: "last_owner";
+  blocked: Array<"remove" | "change_role">;
+  detail: string;
 }
 
 /** Wire shape of `GET /v1/iam/role-bindings` elements (server `IamRoleBindingRouteModel`). */
@@ -40,6 +61,11 @@ export interface RoleBinding {
   };
   createdAt: string;
   createdBy: string | null;
+  /**
+   * Only on the member list: what the server blocks on this binding now.
+   * `null` blocks nothing; absent means the server did not say.
+   */
+  restriction?: RoleBindingRestriction | null;
 }
 
 export type TeamInvitationStatus =
@@ -59,7 +85,8 @@ export interface TeamInvitation {
   status: TeamInvitationStatus;
   createdAt: string;
   expiresAt: string;
-  createdBy: string;
+  /** Null for a system-created invitation. */
+  createdBy: string | null;
   acceptedAt: string | null;
   acceptedBy: string | null;
   roleBindingId: string | null;

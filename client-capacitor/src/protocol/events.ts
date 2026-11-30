@@ -13,7 +13,12 @@ import type { MetricsEvent, RuntimePackage } from './types';
 
 const ACTIVE_DEDUPE_WINDOW_MS = 24 * 60 * 60 * 1000;
 
-function createMetricEvent(name: string, fields: Omit<MetricsEvent, 'name' | 'at'>): MetricsEvent {
+/** Every event names its deployment: the check's key, or the package's. */
+type MetricEventFields = Omit<MetricsEvent, 'name' | 'at' | 'deploymentKey'> & {
+  deploymentKey: string;
+};
+
+function createMetricEvent(name: string, fields: MetricEventFields): MetricsEvent {
   return {
     name,
     at: nowIso(),
@@ -23,7 +28,6 @@ function createMetricEvent(name: string, fields: Omit<MetricsEvent, 'name' | 'at
 
 function serializeMetricEvent(event: MetricsEvent): string {
   const attributes: Record<string, string> = {};
-  const deploymentKey = event.deploymentKey !== undefined ? event.deploymentKey : state.deploymentKey;
   const binaryVersion = event.binaryVersion !== undefined ? event.binaryVersion : state.binaryVersion;
   const runningPackageHash =
     event.runningPackageHash !== undefined ? event.runningPackageHash : (state.runningPackage?.packageHash ?? null);
@@ -41,7 +45,7 @@ function serializeMetricEvent(event: MetricsEvent): string {
     event_name: event.name,
     emitted_at: event.at,
     device_id: state.deviceId,
-    deployment_key: deploymentKey,
+    deployment_key: event.deploymentKey ?? '',
     binary_version: binaryVersion,
     running_package_hash: runningPackageHash,
     target_package_hash: event.packageHash ?? null,
@@ -58,7 +62,7 @@ export async function enqueueMetricEvent(event: MetricsEvent): Promise<void> {
   }
 }
 
-export async function recordEvent(name: string, fields: Omit<MetricsEvent, 'name' | 'at'> = {}): Promise<MetricsEvent> {
+export async function recordEvent(name: string, fields: MetricEventFields): Promise<MetricsEvent> {
   const event = createMetricEvent(name, fields);
 
   await enqueueMetricEvent(event);
@@ -68,7 +72,7 @@ export async function recordEvent(name: string, fields: Omit<MetricsEvent, 'name
 
 export function packageMetricFields(
   runtimePackage: RuntimePackage,
-): Pick<MetricsEvent, 'binaryVersion' | 'deploymentKey' | 'packageHash' | 'runningPackageHash'> {
+): Pick<MetricEventFields, 'binaryVersion' | 'deploymentKey' | 'packageHash' | 'runningPackageHash'> {
   return {
     packageHash: runtimePackage.packageHash,
     deploymentKey: runtimePackage.deploymentKey,

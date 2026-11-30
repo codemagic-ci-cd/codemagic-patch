@@ -15,7 +15,7 @@ import {
   type ExpoPluginUpdates,
 } from "./expoConfig";
 import { BUILD_STEP_EDIT_NOTE, BUILD_STEP_NAME, BUNDLE_PHASE_NAME, describeSandboxedTargets, inspectBuildStep, type BuildIntegration } from "./buildStep";
-import type { DestinationFailure } from "./destination";
+import { commandLine, type DestinationFailure } from "./destination";
 import { readTextFile } from "./fs";
 import { inspectPlanFacts, type BuildStepFacts, type PlanFacts, type NativeHookFacts } from "./inspect";
 import type { JsRegistrationSite } from "./jsRoot";
@@ -330,7 +330,7 @@ function planInstall(shape: ProjectShape, iosDependencyManager?: IosDependencyMa
   if (packageManager.pnp) {
     return {
       step: planStep("sdk-install", undefined, "manual", `${detail} (Yarn Plug'n'Play installs are not run by wire)`, [
-        `Run: ${command.command.join(" ")}`,
+        `Run: ${commandLine(command.command)}`,
         "then run `cmpatch wire` again.",
       ]),
       supportsWrapAfter: false,

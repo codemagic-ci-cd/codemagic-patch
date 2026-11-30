@@ -1,7 +1,17 @@
 import type { PoolClient } from "pg";
 
-import { withTransaction, type DatabasePool } from "../db";
+import {
+  QUERY_TIMEOUT_MS,
+  queryWithTimeout,
+  withTransaction,
+  type DatabasePool,
+} from "../db";
 import { addUtcDays, foldCutoff, utcDay } from "../domain";
+import {
+  METRIC_DAY_SOURCE,
+  METRIC_DAY_SOURCE_COLUMNS_SQL,
+  metricDayAggregationCtes,
+} from "./metricDayAggregationSql";
 
 export interface FoldExpiredMetricDaysOptions {
   now: Date;
@@ -28,8 +38,8 @@ export interface MetricFoldDayResult {
 
 /**
  * Keeps the fold's scan to the days not yet folded, reading the watermark on
- * the statement's own snapshot. Metric reads leave it out and read every raw
- * row (`listDeploymentTimeseries` in `metricsRepository.ts` says why).
+ * the statement's own snapshot. Metric reads leave it out of their raw
+ * predicates (`listDeploymentTimeseries` in `metricsRepository.ts` says why).
  */
 const UNFOLDED_METRIC_EVENT_SQL = `emitted_at >= COALESCE(
   (SELECT folded_before::timestamp AT TIME ZONE 'UTC' FROM metric_event_fold_state),
@@ -76,7 +86,12 @@ async function foldNextMetricDay(
   // (`waitForMetricFold`). Ingest never reaches a day being folded, so it
   // does not take it. Every query after it runs on a fresh snapshot, so a
   // fold that waited here sees the days the other one already moved.
-  await client.query("SELECT 1 FROM metric_event_fold_state FOR UPDATE");
+  await client.query(
+    queryWithTimeout(
+      "SELECT 1 FROM metric_event_fold_state FOR UPDATE",
+      QUERY_TIMEOUT_MS.fold,
+    ),
+  );
   // A stop requested while this waited for the lock should not start a day
   // that shutdown then has to wait out.
   if (shouldStop?.()) {
@@ -103,8 +118,7 @@ async function foldNextMetricDay(
 
   const nextDay = addUtcDays(day, 1);
   const deleted = await client.query<{ deleted_count: number; event_name: string }>(
-    FOLD_DAY_SQL,
-    [day, nextDay],
+    queryWithTimeout(FOLD_DAY_SQL, QUERY_TIMEOUT_MS.fold, [day, nextDay]),
   );
   await advanceFoldWatermark(client, nextDay);
 
@@ -139,154 +153,22 @@ async function advanceFoldWatermark(
  * same day's `Failed` at the same moment (failure supersession) decides only
  * whether that failure is counted, never whether it is counted twice.
  * PostgreSQL runs each data-modifying CTE to completion exactly once even
- * though the final SELECT reads only `moved`.
- *
- * Historical `Installed`/`Success` are stored under `Ready`/`Applied`, so the
- * aggregate side of every read can ignore the old names. The failure reason,
- * code, message, and exit-reason expressions match the raw reads in
- * `metricsRepository.ts`; message and exit reason are kept so the failure
- * distributions stay cumulative like the code counts they break down.
- *
- * Active devices are not additive, so each device is counted under every
- * key a timeseries filter can ask for: `all`, its `exact` version, and one
- * `prefix` per leading run of dot-separated components (`1`, `1.2`, `1.2.3`
- * for `1.2.3`). Those are exactly the prefixes `binaryVersionMatchSql`
- * matches the version against. GROUPING SETS yields the per-package and the
- * deployment-wide count in one pass, so a device active on several packages
- * that day, or seen under two versions, is still counted once per key. The
- * keys are compared in the C collation: these sorts are most of the fold's
- * time, byte comparison costs a fraction of the database locale's, and a
- * deterministic collation treats only identical bytes as equal, so the same
- * devices are counted.
+ * though the final SELECT reads only the deleted rows. What is aggregated and
+ * how is in `metricDayAggregationSql.ts`.
  */
 const FOLD_DAY_SQL = `
-  WITH moved AS (
+  WITH ${METRIC_DAY_SOURCE} AS (
     DELETE FROM metric_event
     WHERE emitted_at >= $1
       AND emitted_at < $2
-    RETURNING
-      deployment_id,
-      target_package_hash,
-      binary_version,
-      device_id,
-      emitted_at,
-      CASE event_name
-        WHEN 'Installed' THEN 'Ready'
-        WHEN 'Success' THEN 'Applied'
-        ELSE event_name
-      END AS event_name,
-      attributes,
-      failure_payload
+    RETURNING ${METRIC_DAY_SOURCE_COLUMNS_SQL}
   ),
-  counted AS (
-    INSERT INTO metric_event_daily_count (
-      deployment_id,
-      day,
-      target_package_hash,
-      binary_version,
-      event_name,
-      delivery_type,
-      event_count
-    )
-    SELECT
-      deployment_id,
-      ($1::timestamptz AT TIME ZONE 'UTC')::date,
-      target_package_hash,
-      binary_version,
-      event_name,
-      CASE WHEN event_name = 'Downloaded' THEN attributes ->> 'delivery_type' END AS delivery_type,
-      COUNT(*)
-    FROM moved
-    GROUP BY deployment_id, target_package_hash, binary_version, event_name, delivery_type
-  ),
-  counted_failures AS (
-    INSERT INTO metric_failure_daily_count (
-      deployment_id,
-      day,
-      target_package_hash,
-      reason,
-      code,
-      message,
-      exit_reason,
-      event_count,
-      first_seen_at,
-      last_seen_at
-    )
-    SELECT
-      deployment_id,
-      ($1::timestamptz AT TIME ZONE 'UTC')::date,
-      target_package_hash,
-      COALESCE(NULLIF(attributes ->> 'reason', ''), 'unknown') AS reason,
-      NULLIF(failure_payload ->> 'code', '') AS code,
-      NULLIF(failure_payload ->> 'message', '') AS message,
-      NULLIF(failure_payload ->> 'android_previous_process_exit', '') AS exit_reason,
-      COUNT(*),
-      MIN(emitted_at),
-      MAX(emitted_at)
-    FROM moved
-    WHERE event_name = 'Failed'
-    GROUP BY deployment_id, target_package_hash, reason, code, message, exit_reason
-  ),
-  active_devices AS (
-    SELECT DISTINCT
-      deployment_id COLLATE "C" AS deployment_id,
-      target_package_hash COLLATE "C" AS target_package_hash,
-      binary_version COLLATE "C" AS binary_version,
-      device_id COLLATE "C" AS device_id
-    FROM moved
-    WHERE event_name = 'Active'
-  ),
-  active_device_keys AS (
-    SELECT
-      deployment_id,
-      target_package_hash,
-      device_id,
-      'all' AS version_filter,
-      '' AS version_value
-    FROM active_devices
-    UNION ALL
-    SELECT deployment_id, target_package_hash, device_id, 'exact', binary_version
-    FROM active_devices
-    WHERE binary_version IS NOT NULL
-    UNION ALL
-    SELECT
-      deployment_id,
-      target_package_hash,
-      device_id,
-      'prefix',
-      array_to_string((string_to_array(binary_version, '.'))[1:depth], '.')
-    FROM active_devices
-    CROSS JOIN LATERAL generate_series(
-      1,
-      cardinality(string_to_array(binary_version, '.'))
-    ) AS depth
-    WHERE binary_version IS NOT NULL
-  ),
-  counted_active_devices AS (
-    INSERT INTO metric_active_device_daily_count (
-      deployment_id,
-      day,
-      scope,
-      target_package_hash,
-      version_filter,
-      version_value,
-      device_count
-    )
-    SELECT
-      deployment_id,
-      ($1::timestamptz AT TIME ZONE 'UTC')::date,
-      CASE WHEN GROUPING(target_package_hash) = 1 THEN 'deployment' ELSE 'package' END,
-      target_package_hash,
-      version_filter,
-      version_value,
-      COUNT(DISTINCT device_id)
-    FROM active_device_keys
-    GROUP BY GROUPING SETS (
-      (deployment_id, version_filter, version_value, target_package_hash),
-      (deployment_id, version_filter, version_value)
-    )
-  )
+  ${metricDayAggregationCtes({
+    activeDeviceCount: "metric_active_device_daily_count",
+    eventCount: "metric_event_daily_count",
+    failureCount: "metric_failure_daily_count",
+  })}
   SELECT event_name, COUNT(*)::integer AS deleted_count
-  FROM moved
+  FROM ${METRIC_DAY_SOURCE}
   GROUP BY event_name
 `;

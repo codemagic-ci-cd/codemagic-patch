@@ -1,9 +1,15 @@
 import type {
   App,
   ApiTokenMetadata,
+  BinaryVersionFingerprintSource,
+  BinaryVersionPlatform,
+  BinaryVersionRegistrationValueSource,
   Deployment,
   Release,
   ReleaseJob,
+  ReleaseStatus,
+  ReleaseTargetResolutionSource,
+  RoleBindingRestriction,
   Team,
   UserAccount,
 } from "../../domain";
@@ -12,6 +18,7 @@ import type {
   IamRoleBindingRouteModel,
   IamRoleRouteModel,
 } from "../../app/types";
+import type { TeamScopedAction } from "../../app/authorizationService";
 
 // These types describe the pre-JSON response objects. Date values are serialized
 // to ISO strings by JSON.stringify at the HTTP boundary.
@@ -28,13 +35,23 @@ export interface AppWire {
   framework: string;
   id: App["id"];
   name: string;
+  platform: App["platform"];
   require_code_signing: boolean;
   team_id: App["teamId"];
   updated_at: Date;
 }
 
+export interface AutoDisablePolicyWire {
+  disable_threshold: number | null;
+  enabled: boolean;
+  min_age_minutes: number;
+  min_reports: number;
+  warning_threshold: number | null;
+}
+
 export interface DeploymentWire {
   app_id: Deployment["appId"];
+  auto_disable: AutoDisablePolicyWire;
   created_at: Date;
   deployment_key: string;
   id: Deployment["id"];
@@ -45,12 +62,16 @@ export interface DeploymentWire {
 
 export interface ReleaseWire {
   app_id: Release["appId"];
+  auto_disabled_at: Release["autoDisabledAt"];
+  auto_disabled_reports: Release["autoDisabledReports"];
+  auto_disabled_rate: Release["autoDisabledRate"];
   created_at: Date;
   created_by: Release["createdBy"];
   deployment_id: Release["deploymentId"];
   failure_reason: Release["failureReason"];
   failure_stage: Release["failureStage"];
   fingerprint: Release["fingerprint"];
+  fingerprint_engine: Release["fingerprintEngine"];
   id: Release["id"];
   is_mandatory: boolean;
   processing_attempt_count: number;
@@ -79,8 +100,81 @@ export type ReleaseCreationWarningWire =
       detail: string;
       binary_version: string;
       stored_fingerprint: string;
+      stored_source: BinaryVersionFingerprintSource | null;
+      stored_engine: string | null;
       release_fingerprint: string;
+      release_engine: string | null;
     };
+
+export interface ReleaseTargetWire {
+  binary_version: string;
+  delivered: boolean;
+  resolution_source: ReleaseTargetResolutionSource;
+  stored_fingerprint_matches: boolean | null;
+  stored_source: BinaryVersionFingerprintSource | null;
+}
+
+export interface BinaryVersionDeliveryReleaseRefWire {
+  created_at: Date;
+  id: string;
+  is_mandatory: boolean;
+  release_label: string;
+  status: ReleaseStatus;
+  target_package_hash: string | null;
+}
+
+export interface BinaryVersionDeliveryChangeWire {
+  binary_version: string;
+  fallback: {
+    after: BinaryVersionDeliveryReleaseRefWire | null;
+    before: BinaryVersionDeliveryReleaseRefWire | null;
+  };
+  head: {
+    after: BinaryVersionDeliveryReleaseRefWire | null;
+    before: BinaryVersionDeliveryReleaseRefWire | null;
+  };
+}
+
+export interface BinaryVersionChainChangeWire {
+  added: BinaryVersionDeliveryReleaseRefWire[];
+  binary_version: string;
+  removed: BinaryVersionDeliveryReleaseRefWire[];
+}
+
+export interface BinaryVersionReconcileWire {
+  chain_changes: BinaryVersionChainChangeWire[];
+  release: BinaryVersionDeliveryReleaseRefWire;
+}
+
+export interface BinaryVersionWire {
+  artifact_sha256: string | null;
+  binary_version: string;
+  build_number: string | null;
+  build_time: Date | null;
+  checkout_commit: string | null;
+  checkout_dirty: boolean | null;
+  created_at: Date;
+  deployment_id: string;
+  embedded_bundle_size: number | null;
+  embedded_file_count: number | null;
+  embedded_package_hash: string | null;
+  engine: string | null;
+  expansion_floor: Date | null;
+  fingerprint: string | null;
+  fingerprint_source: BinaryVersionRegistrationValueSource | null;
+  id: string;
+  inferred_from_release_id: string | null;
+  platform: BinaryVersionPlatform | null;
+  registered_by: string | null;
+  registered_by_email: string | null;
+  source: BinaryVersionFingerprintSource;
+  updated_at: Date;
+  version_source: BinaryVersionRegistrationValueSource | null;
+}
+
+export interface BinaryVersionListEntryWire extends BinaryVersionWire {
+  current_release: BinaryVersionDeliveryReleaseRefWire | null;
+}
 
 export interface ReleaseJobWire {
   attempt_count: number;
@@ -166,6 +260,17 @@ export interface OAuthWebConfigWire {
   /** Optional; absent = normal mode. */
   mode?: string;
   providers: OAuthWebConfigProviderWire[];
+  /**
+   * Judgments about this sign-in configuration, empty when there are none. A
+   * client shows them as given; an older server omits the field.
+   */
+  warnings: OAuthWebConfigWarningWire[];
+}
+
+export interface OAuthWebConfigWarningWire {
+  /** `local-evaluation`: the server runs in local evaluation mode. */
+  code: "local-evaluation";
+  detail: string;
 }
 
 export interface OAuthCliAuthorizationWire {
@@ -188,6 +293,13 @@ export interface RoleRefWire {
   key: string;
 }
 
+/** The caller's own roles and effective permissions on one team. */
+export interface TeamAccessWire {
+  permissions: TeamScopedAction[];
+  roles: RoleRefWire[];
+  team_id: string;
+}
+
 export interface RoleBindingWire {
   created_at: Date;
   created_by: string | null;
@@ -206,11 +318,24 @@ export interface RoleBindingWire {
   };
 }
 
+/**
+ * A binding in the member list (`GET /v1/iam/role-bindings`). Only the list
+ * carries `restriction`; the add, update, provision and invite responses use
+ * RoleBindingWire. An absent field means the handler did not judge.
+ */
+export interface ListedRoleBindingWire extends RoleBindingWire {
+  restriction?: {
+    blocked: RoleBindingRestriction["blocked"];
+    code: RoleBindingRestriction["code"];
+    detail: string;
+  } | null;
+}
+
 export interface InvitationWire {
   accepted_at: Date | null;
   accepted_by: string | null;
   created_at: Date;
-  created_by: string;
+  created_by: string | null;
   email: string | null;
   expires_at: Date;
   github_handle: string | null;
@@ -231,6 +356,10 @@ export interface ReleaseMetricsWire {
   failure_reasons: Record<string, number>;
   /** Of those, how many carried a payload with a code, message, or exit reason; reasons with none are absent. */
   failure_reason_detail_counts: Record<string, number>;
+  /** Failed counts nested by reason → failure_subtype; failures without a valid subtype are omitted. */
+  failure_subtypes: Record<string, Record<string, number>>;
+  /** Per reason, failed counts without a valid subtype: failure_reasons minus the failure_subtypes sum; reasons with none are absent. */
+  failure_subtype_unspecified_counts: Record<string, number>;
   installed: number;
   success: number;
   /** success / (success + failed); null when both are 0. */
@@ -254,6 +383,7 @@ export interface ReleaseDeliveryLaneWire {
 }
 
 export interface ReleaseDeliveryWire {
+  embedded_patch: ReleaseDeliveryLaneWire;
   full_bundle: ReleaseDeliveryLaneWire;
   patch: ReleaseDeliveryLaneWire & {
     from_release_label: string | null;
@@ -340,6 +470,12 @@ export interface DeploymentTimeseriesWire {
   binary_versions: string[];
   bucket: "day";
   from: string;
+  /**
+   * When the newest precomputed day inside the requested range was computed;
+   * every precomputed day in the response was computed within the last 3
+   * hours. Null when the response used no precomputed day.
+   */
+  refreshed_at: string | null;
   series: TimeseriesSeriesWire[];
   series_truncated: boolean;
   summary: DeploymentTimeseriesSummaryWire;
@@ -377,5 +513,7 @@ export interface MonthlyActiveDevicesWire {
 
 /** Public client download origin (`CodemagicPatchDownloadBaseUrl`). */
 export interface SdkConfigWire {
+  /** `PUBLIC_API_URL`; null when the API is reached at the dashboard's origin. */
+  api_url: string | null;
   download_base_url: string;
 }

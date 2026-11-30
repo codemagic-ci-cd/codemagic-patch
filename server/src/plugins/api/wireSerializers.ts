@@ -12,17 +12,30 @@ import type {
   UserAccount,
 } from "../../domain";
 import type {
+  BinaryVersionDeliveryChange,
+  BinaryVersionListEntry,
+  BinaryVersionReconcilePlan,
+  BinaryVersionRecord,
   DeploymentTimeseriesHandlerInput,
   IamInvitationRouteModel,
+  IamListedRoleBindingRouteModel,
   IamRoleBindingRouteModel,
   IamRoleRouteModel,
   MonthlyActiveDevices,
   OAuthWebConfig,
   OAuthSessionCreatedHandlerResult,
   ReleaseCreationWarning,
+  ReleaseTargetView,
   TimeseriesBucket,
   TimeseriesSeries,
 } from "../../app/types";
+import type {
+  TeamAccessRole,
+  TeamScopedAction,
+} from "../../app/authorizationService";
+import {
+  autoDisablePolicyToJson,
+} from "../../app/autoDisablePolicy";
 import {
   cumulativeSuccess,
   type DeploymentTimeseriesSummary,
@@ -35,6 +48,11 @@ import type {
   ActiveJobWire,
   ApiTokenWire,
   AppWire,
+  BinaryVersionDeliveryChangeWire,
+  BinaryVersionDeliveryReleaseRefWire,
+  BinaryVersionListEntryWire,
+  BinaryVersionReconcileWire,
+  BinaryVersionWire,
   DeploymentMetricsSummaryWire,
   DeploymentWire,
   FailureCodesWireResponse,
@@ -54,11 +72,14 @@ import type {
   ReleaseJobWire,
   ReleaseMetricsRowWire,
   ReleaseMetricsWire,
+  ReleaseTargetWire,
   ReleaseWire,
   TimeseriesBucketWire,
   RoleBindingWire,
   RoleRefWire,
+  ListedRoleBindingWire,
   RoleWire,
+  TeamAccessWire,
   SdkConfigWire,
   TeamWire,
   UserWire,
@@ -80,6 +101,7 @@ export function toAppWire(app: App): AppWire {
     framework: app.framework,
     id: app.id,
     name: app.name,
+    platform: app.platform,
     require_code_signing: app.requireCodeSigning,
     team_id: app.teamId,
     updated_at: app.updatedAt,
@@ -89,6 +111,7 @@ export function toAppWire(app: App): AppWire {
 export function toDeploymentWire(deployment: Deployment): DeploymentWire {
   return {
     app_id: deployment.appId,
+    auto_disable: autoDisablePolicyToJson(deployment.autoDisable),
     created_at: deployment.createdAt,
     deployment_key: deployment.deploymentKey,
     id: deployment.id,
@@ -101,12 +124,16 @@ export function toDeploymentWire(deployment: Deployment): DeploymentWire {
 export function toReleaseWire(release: Release): ReleaseWire {
   return {
     app_id: release.appId,
+    auto_disabled_at: release.autoDisabledAt,
+    auto_disabled_reports: release.autoDisabledReports,
+    auto_disabled_rate: release.autoDisabledRate,
     created_at: release.createdAt,
     created_by: release.createdBy,
     deployment_id: release.deploymentId,
     failure_reason: release.failureReason,
     failure_stage: release.failureStage,
     fingerprint: release.fingerprint,
+    fingerprint_engine: release.fingerprintEngine,
     id: release.id,
     is_mandatory: release.isMandatory,
     processing_attempt_count: release.processingAttemptCount,
@@ -134,14 +161,127 @@ export function toReleaseCreationWarningWire(
       binary_version: warning.binaryVersion,
       code: warning.code,
       detail: warning.detail,
+      release_engine: warning.releaseEngine ?? null,
       release_fingerprint: warning.releaseFingerprint,
+      stored_engine: warning.storedEngine ?? null,
       stored_fingerprint: warning.storedFingerprint,
+      stored_source: warning.storedSource ?? null,
     };
   }
 
   return {
     code: warning.code,
     detail: warning.detail,
+  };
+}
+
+export function toReleaseTargetWire(target: ReleaseTargetView): ReleaseTargetWire {
+  return {
+    binary_version: target.binaryVersion,
+    delivered: target.delivered,
+    resolution_source: target.resolutionSource,
+    stored_fingerprint_matches: target.storedFingerprintMatches,
+    stored_source: target.storedSource,
+  };
+}
+
+export function toBinaryVersionDeliveryReleaseRefWire(
+  release: {
+    createdAt: Date;
+    id: string;
+    isMandatory: boolean;
+    releaseLabel: string;
+    status: Release["status"];
+    targetPackageHash: string | null;
+  } | null,
+): BinaryVersionDeliveryReleaseRefWire | null {
+  if (!release) {
+    return null;
+  }
+
+  return {
+    created_at: release.createdAt,
+    id: release.id,
+    is_mandatory: release.isMandatory,
+    release_label: release.releaseLabel,
+    status: release.status,
+    target_package_hash: release.targetPackageHash,
+  };
+}
+
+export function toBinaryVersionDeliveryChangeWire(
+  change: BinaryVersionDeliveryChange,
+): BinaryVersionDeliveryChangeWire {
+  return {
+    binary_version: change.binaryVersion,
+    fallback: {
+      after: toBinaryVersionDeliveryReleaseRefWire(change.fallback.after),
+      before: toBinaryVersionDeliveryReleaseRefWire(change.fallback.before),
+    },
+    head: {
+      after: toBinaryVersionDeliveryReleaseRefWire(change.head.after),
+      before: toBinaryVersionDeliveryReleaseRefWire(change.head.before),
+    },
+  };
+}
+
+export function toBinaryVersionReconcileWire(
+  reconcile: BinaryVersionReconcilePlan | null,
+): BinaryVersionReconcileWire | null {
+  if (!reconcile) {
+    return null;
+  }
+
+  return {
+    chain_changes: reconcile.chainChanges.map((change) => ({
+      added: change.added.map(
+        (release) => toBinaryVersionDeliveryReleaseRefWire(release)!,
+      ),
+      binary_version: change.binaryVersion,
+      removed: change.removed.map(
+        (release) => toBinaryVersionDeliveryReleaseRefWire(release)!,
+      ),
+    })),
+    release: toBinaryVersionDeliveryReleaseRefWire(reconcile.release)!,
+  };
+}
+
+export function toBinaryVersionWire(
+  record: BinaryVersionRecord,
+): BinaryVersionWire {
+  return {
+    artifact_sha256: record.artifactSha256,
+    binary_version: record.binaryVersion,
+    build_number: record.buildNumber,
+    build_time: record.buildTime,
+    checkout_commit: record.checkoutCommit,
+    checkout_dirty: record.checkoutDirty,
+    created_at: record.createdAt,
+    deployment_id: record.deploymentId,
+    embedded_bundle_size: record.embeddedBundleSize,
+    embedded_file_count: record.embeddedFileCount,
+    embedded_package_hash: record.embeddedPackageHash,
+    engine: record.engine,
+    expansion_floor: record.expansionFloor,
+    fingerprint: record.fingerprint,
+    fingerprint_source: record.fingerprintSource,
+    id: record.id,
+    inferred_from_release_id: record.inferredFromReleaseId,
+    platform: record.platform,
+    registered_by: record.registeredBy,
+    registered_by_email: record.registeredByEmail,
+    source: record.source,
+    updated_at: record.updatedAt,
+    version_source: record.versionSource,
+  };
+}
+
+export function toBinaryVersionListEntryWire(
+  entry: BinaryVersionListEntry,
+): BinaryVersionListEntryWire {
+  return {
+    ...toBinaryVersionWire(entry),
+    current_release: toBinaryVersionDeliveryReleaseRefWire(entry.currentRelease),
   };
 }
 
@@ -247,8 +387,18 @@ export function toOAuthWebConfigWire(
       provider: provider.provider,
       scopes: provider.scopes,
     })),
+    // Keyed on the server's mode, not on whether a caller's account came from
+    // the local identity provider: that account marker outlives the mode.
+    warnings:
+      config.mode === LOCAL_EVALUATION_MODE
+        ? [{ code: "local-evaluation", detail: LOCAL_EVALUATION_WARNING }]
+        : [],
   };
 }
+
+const LOCAL_EVALUATION_MODE = "local-dev";
+const LOCAL_EVALUATION_WARNING =
+  "Local evaluation mode: authentication is disabled. Do not expose this deployment.";
 
 export function toOAuthCliAuthorizationWire(result: {
   code: string;
@@ -282,6 +432,18 @@ function toRoleRefWire(role: {
   };
 }
 
+export function toTeamAccessWire(access: {
+  permissions: TeamScopedAction[];
+  roles: TeamAccessRole[];
+  teamId: string;
+}): TeamAccessWire {
+  return {
+    permissions: access.permissions,
+    roles: access.roles.map(toRoleRefWire),
+    team_id: access.teamId,
+  };
+}
+
 export function toRoleBindingWire(
   roleBinding: IamRoleBindingRouteModel,
 ): RoleBindingWire {
@@ -301,6 +463,29 @@ export function toRoleBindingWire(
       id: roleBinding.user.id,
       owner_team_id: roleBinding.user.ownerTeamId,
     },
+  };
+}
+
+/** The member list's binding: `toRoleBindingWire` plus the restriction. */
+export function toListedRoleBindingWire(
+  roleBinding: IamListedRoleBindingRouteModel,
+): ListedRoleBindingWire {
+  const { restriction } = roleBinding;
+
+  return {
+    ...toRoleBindingWire(roleBinding),
+    ...(restriction === undefined
+      ? {}
+      : {
+          restriction:
+            restriction === null
+              ? null
+              : {
+                  blocked: [...restriction.blocked],
+                  code: restriction.code,
+                  detail: restriction.detail,
+                },
+        }),
   };
 }
 
@@ -333,6 +518,7 @@ export function toReleaseMetricsWire(metrics: {
   failed: number;
   failureReasonDetailCounts: Record<string, number>;
   failureReasons: Record<string, number>;
+  failureSubtypes: Record<string, Record<string, number>>;
   installed: number;
   success: number;
 }): ReleaseMetricsWire {
@@ -342,10 +528,42 @@ export function toReleaseMetricsWire(metrics: {
     failed: metrics.failed,
     failure_reason_detail_counts: { ...metrics.failureReasonDetailCounts },
     failure_reasons: { ...metrics.failureReasons },
+    failure_subtypes: Object.fromEntries(
+      Object.entries(metrics.failureSubtypes).map(([reason, subtypes]) => [
+        reason,
+        { ...subtypes },
+      ]),
+    ),
+    failure_subtype_unspecified_counts: failureSubtypeUnspecifiedCounts(
+      metrics.failureReasons,
+      metrics.failureSubtypes,
+    ),
     installed: metrics.installed,
     success: metrics.success,
     success_rate: successRate(metrics),
   };
+}
+
+// Per reason, the failures without a valid subtype (no subtype, an invalid one,
+// or a row folded before subtype tracking); reasons with none are absent.
+function failureSubtypeUnspecifiedCounts(
+  failureReasons: Record<string, number>,
+  failureSubtypes: Record<string, Record<string, number>>,
+): Record<string, number> {
+  const entries: Array<[string, number]> = [];
+  for (const [reason, count] of Object.entries(failureReasons)) {
+    const subtypes = Object.hasOwn(failureSubtypes, reason)
+      ? failureSubtypes[reason]
+      : {};
+    let subtypeSum = 0;
+    for (const subtypeCount of Object.values(subtypes)) {
+      subtypeSum += subtypeCount;
+    }
+    if (count > subtypeSum) {
+      entries.push([reason, count - subtypeSum]);
+    }
+  }
+  return Object.fromEntries(entries);
 }
 
 export function toDeploymentMetricsSummaryWire(
@@ -365,6 +583,7 @@ export function toReleaseMetricsRowWire(row: {
     failed: number;
     failureReasonDetailCounts: Record<string, number>;
     failureReasons: Record<string, number>;
+    failureSubtypes: Record<string, Record<string, number>>;
     installed: number;
     success: number;
   };
@@ -404,6 +623,10 @@ function toReleaseDeliveryWire(
   delivery: ReleaseDeliveryBreakdown,
 ): ReleaseDeliveryWire {
   return {
+    embedded_patch: {
+      downloads: delivery.embeddedPatch.downloads,
+      size_bytes: delivery.embeddedPatch.sizeBytes,
+    },
     full_bundle: {
       downloads: delivery.fullBundle.downloads,
       size_bytes: delivery.fullBundle.sizeBytes,
@@ -467,6 +690,7 @@ export function toDeploymentTimeseriesWire(
   input: DeploymentTimeseriesHandlerInput,
   result: {
     binaryVersions: string[];
+    refreshedAt: Date | null;
     series: TimeseriesSeries[];
     seriesTruncated: boolean;
     totals: TimeseriesBucket[];
@@ -477,6 +701,7 @@ export function toDeploymentTimeseriesWire(
     binary_versions: result.binaryVersions,
     bucket: "day",
     from: input.from.toISOString(),
+    refreshed_at: result.refreshedAt?.toISOString() ?? null,
     series: result.series.map((series) => ({
       cumulative_success: cumulativeSuccess(input, series),
       points: series.points.map(toTimeseriesBucketWire),
@@ -523,9 +748,11 @@ function toTimeseriesBucketWire(bucket: TimeseriesBucket): TimeseriesBucketWire 
 }
 
 export function toSdkConfigWire(config: {
+  apiUrl?: string | null;
   downloadBaseUrl: string;
 }): SdkConfigWire {
   return {
+    api_url: config.apiUrl ?? null,
     download_base_url: config.downloadBaseUrl,
   };
 }

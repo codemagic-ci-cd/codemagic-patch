@@ -1,7 +1,7 @@
 import { Buffer } from "node:buffer";
 
 import type { StorageAdapter } from "../adapters";
-import { makeBundleInternalKey } from "./artifactKeys";
+import { makeBundleInternalKey, makeEmbeddedBundleInternalKey } from "./artifactKeys";
 import {
   readBundleTreeFromCanonicalArchiveBuffer,
   readBundleTreeFromZipBuffer,
@@ -271,6 +271,18 @@ async function readPatchTreeForPackageHash(
     );
   }
 
+  const baseline = context.binaryVersionRegistry.get(binaryVersion);
+  if (
+    baseline?.embeddedPackageHash === packageHash &&
+    baseline.embeddedBundleId !== null &&
+    context.embeddedBundlesPresent.has(binaryVersion)
+  ) {
+    return readEmbeddedBundleTree(
+      storage,
+      makeEmbeddedBundleInternalKey(context.deployment.id, baseline.embeddedBundleId),
+    );
+  }
+
   throw new WorkerPhaseError(
     "ensure_patches",
     "patch_source_missing",
@@ -304,6 +316,25 @@ async function readBundleTreeFromSource(
   return normalizeBundleParseOperation(() =>
     readBundleTreeFromCanonicalArchiveBuffer(bundleArchive),
   );
+}
+
+// The bundle was there at this attempt's check. Gone now, it is retried, and
+// the next attempt's check finds it missing and plans no patch from it.
+async function readEmbeddedBundleTree(
+  storage: StorageAdapter,
+  storageKey: string,
+): Promise<BundleTree> {
+  const zipBuffer = await storage.getBuffer(storageKey);
+  if (!zipBuffer) {
+    throw new WorkerPhaseError(
+      "ensure_patches",
+      "embedded_bundle_missing",
+      true,
+      `Embedded bundle disappeared after its check: ${storageKey}`,
+    );
+  }
+
+  return normalizeBundleParseOperation(() => readBundleTreeFromZipBuffer(zipBuffer));
 }
 
 async function requireStorageBuffer(

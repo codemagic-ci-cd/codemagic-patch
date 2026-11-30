@@ -2,15 +2,19 @@
 // Conventions as established in teams.ts: single-field envelopes
 // unwrap (`{ roles }` → roles); multi-field ones (invitation outcomes,
 // provision) return as-is. Role bindings and invitations are `iam.manage`-
-// gated server-side: a 403 `forbidden` from useRoleBindings is EXPECTED for
-// viewer/developer members and propagates untouched — useTeamRole
-// catches it and falls back to non-IAM role inference. Nothing is caught or
-// remapped here. Provisioning and service-account token rotation return the
+// gated server-side, so callers enable useRoleBindings only for a caller the
+// server grants `iam.manage` (useTeamRole). Nothing is caught or remapped
+// here. Provisioning and service-account token rotation return the
 // show-once plaintext PAT in `token` as mutation data. Both mutations set
 // `gcTime: 0`, so the result leaves the mutation cache as soon as the dialog
 // that ran it unmounts instead of lingering for the default five minutes.
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type QueryClient,
+} from "@tanstack/react-query";
 
 import type { TeamInvitationStatus } from "../../model/iam";
 import { authenticatedRequest } from "../client";
@@ -26,6 +30,7 @@ import {
   fromIamUserTokenRotateWireResponse,
   fromInvitationCreateWireResponse,
   fromInvitationWire,
+  fromRoleBindingCreateWireResponse,
   fromRoleBindingWire,
   fromRoleWire,
   toIamInvitationWireBody,
@@ -41,6 +46,7 @@ import {
   type RoleBindingsListWireResponse,
   type RolesListWireResponse,
 } from "../wire";
+import { teamKeys, type TeamAccessRead } from "./teams";
 import { isSessionEnded } from "./tokens";
 
 /** `status` filter accepted by `GET /v1/iam/invitations`. */
@@ -59,6 +65,33 @@ export const iamKeys = {
     [...iamKeys.invitationLists(teamId), status] as const,
 };
 
+/**
+ * After a change to the team's role bindings: the caller's own access first,
+ * since the binding changed may be the caller's (an admin who demotes or
+ * removes themselves must stop being offered what they lost), then the member
+ * list. The list is marked stale and read again only while the fresh access
+ * still grants `iam.manage`, so a caller who just lost it sends no request the
+ * server would refuse.
+ */
+async function invalidateTeamMembership(
+  queryClient: QueryClient,
+  teamId: string,
+): Promise<void> {
+  await queryClient.invalidateQueries({ queryKey: teamKeys.access(teamId) });
+  await queryClient.invalidateQueries({
+    queryKey: iamKeys.roleBindingList(teamId),
+    refetchType: "none",
+  });
+
+  const read = queryClient.getQueryData<TeamAccessRead>(teamKeys.access(teamId));
+  if (read?.kind === "granted" && read.access.permissions.includes("iam.manage")) {
+    await queryClient.refetchQueries({
+      queryKey: iamKeys.roleBindingList(teamId),
+      type: "active",
+    });
+  }
+}
+
 /** `GET /v1/iam/roles` (authenticated) — populates role pickers. */
 export function useRoles() {
   return useQuery({
@@ -75,12 +108,15 @@ export function useRoles() {
 }
 
 /**
- * `GET /v1/iam/role-bindings?team_id=` (`iam.manage`). 403 `forbidden` is
- * the EXPECTED outcome for non-`iam.manage` members — let it surface; the
- * RBAC hook handles the fallback.
+ * `GET /v1/iam/role-bindings?team_id=` (`iam.manage`). Pass `enabled` from
+ * `can("iam.manage")`: anyone else is answered 403, so the read is not sent.
  */
-export function useRoleBindings(teamId: string) {
+export function useRoleBindings(
+  teamId: string,
+  { enabled = true }: { enabled?: boolean } = {},
+) {
   return useQuery({
+    enabled,
     queryKey: iamKeys.roleBindingList(teamId),
     queryFn: async ({ signal }) => {
       const { role_bindings: roleBindings } =
@@ -96,25 +132,23 @@ export function useRoleBindings(teamId: string) {
 
 /**
  * `POST /v1/iam/role-bindings` — exactly one of `userId` | `email`
- * (`iam.manage`; 201 created / 200 already existed). A 404 `user_not_found`
- * propagates so the modal can offer Invite or Provision.
+ * (`iam.manage`). Returns the binding with the server's `created`: whether
+ * this call inserted it. A 404 `user_not_found` propagates so the modal can
+ * offer Invite or Provision.
  */
 export function useAddRoleBinding() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: async (body: IamRoleBindingCreateBody) => {
-      const { role_binding: roleBinding } =
+    mutationFn: async (body: IamRoleBindingCreateBody) =>
+      fromRoleBindingCreateWireResponse(
         await authenticatedRequest<RoleBindingCreateWireResponse>({
-        method: "POST",
-        path: "/iam/role-bindings",
-        body: toIamRoleBindingWireBody(body),
-      });
-      return fromRoleBindingWire(roleBinding);
-    },
+          method: "POST",
+          path: "/iam/role-bindings",
+          body: toIamRoleBindingWireBody(body),
+        }),
+      ),
     onSuccess: async (_data, { teamId }) => {
-      await queryClient.invalidateQueries({
-        queryKey: iamKeys.roleBindingList(teamId),
-      });
+      await invalidateTeamMembership(queryClient, teamId);
     },
   });
 }
@@ -137,9 +171,7 @@ export function useUpdateRoleBinding() {
       return fromRoleBindingWire(roleBinding);
     },
     onSuccess: async (_data, { teamId }) => {
-      await queryClient.invalidateQueries({
-        queryKey: iamKeys.roleBindingList(teamId),
-      });
+      await invalidateTeamMembership(queryClient, teamId);
     },
   });
 }
@@ -160,9 +192,7 @@ export function useRemoveRoleBinding() {
         path: `/iam/role-bindings/${encodeURIComponent(bindingId)}`,
       }),
     onSuccess: async (_data, { teamId }) => {
-      await queryClient.invalidateQueries({
-        queryKey: iamKeys.roleBindingList(teamId),
-      });
+      await invalidateTeamMembership(queryClient, teamId);
     },
   });
 }
@@ -205,9 +235,7 @@ export function useCreateInvitation() {
         queryClient.invalidateQueries({
           queryKey: iamKeys.invitationLists(teamId),
         }),
-        queryClient.invalidateQueries({
-          queryKey: iamKeys.roleBindingList(teamId),
-        }),
+        invalidateTeamMembership(queryClient, teamId),
       ]);
     },
   });
@@ -253,9 +281,7 @@ export function useProvisionMember() {
       }).then(fromIamUserProvisionWireResponse),
     gcTime: 0,
     onSuccess: async (_data, { teamId }) => {
-      await queryClient.invalidateQueries({
-        queryKey: iamKeys.roleBindingList(teamId),
-      });
+      await invalidateTeamMembership(queryClient, teamId);
     },
   });
 }

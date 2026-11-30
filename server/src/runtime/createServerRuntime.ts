@@ -20,6 +20,8 @@ import {
   createDatabasePool,
   dbMigrations,
   migrateDatabase,
+  QUERY_TIMEOUT_MS,
+  queryWithTimeout,
   type DatabasePool,
   type SqlMigration,
 } from "../db";
@@ -38,9 +40,12 @@ import type {
   UserId,
 } from "../domain";
 import {
+  autoDisableJudgment,
   createPostgresAuditRepository,
+  createPostgresBinaryVersionRepository,
   createPostgresIamInvitationRepository,
   createPostgresIamRepository,
+  createPostgresSlackConnectionRepository,
   createPostgresWebhookRepository,
   createPostgresIdempotencyRepository,
   createPostgresAuthRepository,
@@ -73,6 +78,7 @@ import type {
   AppTransferRouteHandler,
   AppUpdateRouteHandler,
   AuditEventWriteRouteHandler,
+  BinaryVersionRouteHandlers,
   DeploymentClearRouteHandler,
   DeploymentCreateRouteHandler,
   DeploymentDeleteRouteHandler,
@@ -82,6 +88,7 @@ import type {
   DeploymentMetricsRouteHandler,
   DeploymentMonthlyActiveDevicesRouteHandler,
   DeploymentRollbackRouteHandler,
+  RollbackPreviewRouteHandler,
   DeploymentTimeseriesRouteHandler,
   DeploymentUpdateRouteHandler,
   IamRoleBindingCreateRouteHandler,
@@ -123,6 +130,7 @@ import type {
   TeamReadRouteHandler,
   UserProfileRouteHandler,
 } from "../app/types";
+import { createSlackConnectionHandlers, type SlackConnectionHandlers } from "../slack/handlers";
 import { createWebhookDeliverer } from "../webhooks/deliver";
 import { createWebhookHandlers, type WebhookRouteHandlers } from "../webhooks/handlers";
 import { createReleaseWebhookRecorder } from "../webhooks/recordReleaseEvent";
@@ -184,10 +192,15 @@ import { createTelemetryReporter } from "../app/telemetryReport";
 import { getServerVersion, readServerVersion } from "../version";
 import type { RuntimeConfig } from "./config";
 import { createNoopLogger, type RuntimeLogger } from "./logger";
+import { AUTO_DISABLE_INTERVAL_MS, createAutoDisableTimer } from "./autoDisableTimer";
 import { createMetricFoldTimer } from "./metricFoldTimer";
+import { createMetricProvisionalTimer } from "./metricProvisionalTimer";
+import { createMetricIngestStatsTimer } from "./metricIngestStatsTimer";
 import { createTelemetryReportTimer } from "./telemetryReportTimer";
 import { createWebhookDeliveryTimer } from "./webhookDeliveryTimer";
 import { createTrackedReconcileExecutor } from "./trackedReconcileExecutor";
+import { recordAutoDisableHealthAlert } from "../webhooks/recordHealthAlert";
+import { createReleaseJobId } from "../plugins/api/releaseIds";
 
 // Self-host runs a single fixed team. The name is intentionally hard-coded
 // (not configurable) so every deployment, CLI, and dashboard agree on it.
@@ -217,6 +230,7 @@ export interface ServerRuntime {
   deploymentMetricsHandler?: DeploymentMetricsRouteHandler;
   /** Set only by an embedder; absent means the route answers 501. */
   deploymentMonthlyActiveDevicesHandler?: DeploymentMonthlyActiveDevicesRouteHandler;
+  rollbackPreviewHandler?: RollbackPreviewRouteHandler;
   deploymentRollbackHandler?: DeploymentRollbackRouteHandler;
   deploymentTimeseriesHandler?: DeploymentTimeseriesRouteHandler;
   deploymentUpdateHandler?: DeploymentUpdateRouteHandler;
@@ -253,12 +267,14 @@ export interface ServerRuntime {
   releaseReadHandler?: ReleaseReadRouteHandler;
   releaseUploadStorage?: StorageAdapter;
   serverStatusHandler?: ServerStatusRouteHandler;
+  slackConnectionHandlers?: SlackConnectionHandlers;
   start(): Promise<void>;
   teamAppsListHandler?: TeamAppsListRouteHandler;
   teamCreateHandler?: TeamCreateRouteHandler;
   teamListHandler?: TeamListRouteHandler;
   teamReadHandler?: TeamReadRouteHandler;
   userProfileHandler?: UserProfileRouteHandler;
+  binaryVersionHandlers?: BinaryVersionRouteHandlers;
   webhookHandlers?: WebhookRouteHandlers;
   workerReconcileHandler?: (jobId: string) => Promise<ReconcileResult>;
 }
@@ -315,6 +331,25 @@ export interface ServerRuntimeOptions {
    * since a day only expires at UTC midnight. 0 disables folding.
    */
   metricFoldIntervalMs?: number;
+  /**
+   * Interval for refreshing the provisional daily aggregates of the days not
+   * folded yet, in modes `all` and `api`. The first run starts right after
+   * start. Default 5 minutes; 0 disables it.
+   */
+  metricProvisionalIntervalMs?: number;
+  /**
+   * Interval for judging the newest release of deployments with auto-disable
+   * on, in modes `all` and `api`. The first run starts right after start.
+   * Default 5 minutes; 0 disables it.
+   */
+  autoDisableIntervalMs?: number;
+  /**
+   * Statement timeout of the metric read pool, also the limit of a whole
+   * timeseries read. Default 30 seconds.
+   */
+  metricReadStatementTimeoutMs?: number;
+  /** How long a metric read waits for a read connection. Default 30 seconds. */
+  metricReadWaitTimeoutMs?: number;
   /** Webhook delivery tick; `<= 0` turns delivery off. Default 5 seconds. */
   webhookDeliveryIntervalMs?: number;
   oauthSessionIdGenerator?: OAuthSessionHandlerIdGenerator;
@@ -388,22 +423,34 @@ export async function createServerRuntime(
   }
 
   const logger = options.logger ?? createNoopLogger();
-  const pool = createRequiredPool(config);
+  const pool = createRequiredPool(config, logger);
+  const metricReadPool = createMetricReadPool(config, options, logger);
 
   try {
     if (config.runMigrations) {
-      await migrateDatabase(
-        pool,
-        options.extraMigrations?.length
-          ? [...dbMigrations, ...options.extraMigrations]
-          : undefined,
-      );
+      // Boot migrations can wait on the advisory lock or run long DDL, so they
+      // use a short-lived pool without the main pool's client-side query timeout.
+      const migrationPool = createBootMigrationPool(config, logger);
+      try {
+        await migrateDatabase(
+          migrationPool,
+          options.extraMigrations?.length
+            ? [...dbMigrations, ...options.extraMigrations]
+            : undefined,
+        );
+      } finally {
+        await migrationPool.end();
+      }
     }
 
     const releaseRepository = createPostgresReleaseRepository(pool);
     const auditRepository = createPostgresAuditRepository(pool);
     const idempotencyRepository = createPostgresIdempotencyRepository(pool);
-    const metricsRepository = createPostgresMetricsRepository(pool);
+    const metricsRepository = createPostgresMetricsRepository(
+      pool,
+      metricReadPool,
+      { readTimeLimitMs: metricReadStatementTimeoutMs(options) },
+    );
     const authRepository = needsControlPlaneAuth
       ? createPostgresAuthRepository(pool)
       : null;
@@ -584,6 +631,10 @@ export async function createServerRuntime(
                     logger,
                     storage,
                   }),
+                deleteEmbeddedBundles: createEmbeddedBundleDeleter({
+                  logger,
+                  storage,
+                }),
                 deleteAppStaticState: createAppDeleteStaticStateCleaner({
                   deleteDeploymentStaticState:
                     createDeploymentDeleteStaticStateCleaner({
@@ -642,6 +693,7 @@ export async function createServerRuntime(
         );
       },
     });
+    const binaryVersionRepository = createPostgresBinaryVersionRepository(pool);
     const webhookHandlers =
       config.mode === "all" || config.mode === "api"
         ? createWebhookHandlers({
@@ -651,6 +703,13 @@ export async function createServerRuntime(
             onDeliveryQueued: () => webhookDeliveryTimer?.poke(),
             repository: webhookRepository,
             targetOptions: webhookTargetOptions,
+          })
+        : undefined;
+    const slackConnectionHandlers =
+      config.mode === "all" || config.mode === "api"
+        ? createSlackConnectionHandlers({
+            createConnectionId: () => createRandomPrefixedId("slk"),
+            repository: createPostgresSlackConnectionRepository(pool),
           })
         : undefined;
     const iamUserProvisionHandlers =
@@ -857,6 +916,86 @@ export async function createServerRuntime(
             pool,
           })
         : null;
+    const metricProvisionalTimer =
+      config.mode === "all" || config.mode === "api"
+        ? createMetricProvisionalTimer({
+            intervalMs: options.metricProvisionalIntervalMs ?? 300_000,
+            logger,
+            pool,
+          })
+        : null;
+
+    const auditEventWriteHandler = createAuditEventWriteHandler(auditRepository);
+
+    const autoDisableTimer =
+      config.mode === "all" || config.mode === "api"
+        ? createAutoDisableTimer({
+            actions: {
+              async disableRelease({ candidate, decision }) {
+                if (!decision.disable) {
+                  return false;
+                }
+                const now = new Date();
+                const patch = await releaseRepository.patchRelease({
+                  autoDisabled: {
+                    at: now,
+                    reports: decision.reports,
+                    rate: decision.rate,
+                  },
+                  createdAt: now,
+                  createdBy: null,
+                  jobId: createReleaseJobId() as ReleaseJobId,
+                  releaseId: candidate.releaseId,
+                  requireAutoDisable: autoDisableJudgment(candidate),
+                  status: "disabled",
+                });
+                if (patch.outcome !== "updated") {
+                  return false;
+                }
+                await queue?.enqueue(patch.job.id);
+                await auditEventWriteHandler({
+                  action: "release.auto_disabled",
+                  actorId: null,
+                  actorType: "system",
+                  afterState: patch.release as unknown as Record<string, unknown>,
+                  beforeState: null,
+                  ip: null,
+                  requestId: null,
+                  resourceId: patch.release.id,
+                  resourceType: "release",
+                  result: "success",
+                  teamId: patch.release.teamId,
+                  userAgent: null,
+                });
+                return true;
+              },
+              async emitHealthAlert(evaluation) {
+                const { inserted } = await recordAutoDisableHealthAlert({
+                  createDeliveryId: () => createRandomPrefixedId("whd"),
+                  createEventId: () => createRandomPrefixedId("whe"),
+                  evaluation,
+                  pool,
+                });
+                if (inserted) {
+                  webhookDeliveryTimer?.poke();
+                }
+                return inserted;
+              },
+            },
+            intervalMs: options.autoDisableIntervalMs ?? AUTO_DISABLE_INTERVAL_MS,
+            logger,
+            readPool: metricReadPool,
+          })
+        : null;
+
+    const metricIngestStatsTimer =
+      config.mode === "all" || config.mode === "api"
+        ? createMetricIngestStatsTimer({
+            intervalMs: 60_000,
+            logger,
+            takeStats: () => metricsRepository.takeMetricEventWriteStats(),
+          })
+        : null;
 
     if (config.mode === "all" && executor) {
       queue = new InProcessJobQueue({
@@ -938,8 +1077,13 @@ export async function createServerRuntime(
       ...iamHandlers,
       ...iamUserProvisionHandlers,
       ...iamInvitationHandlers,
+      binaryVersionHandlers:
+        config.mode === "all" || config.mode === "api"
+          ? createBinaryVersionHandlers(binaryVersionRepository, queue)
+          : undefined,
+      slackConnectionHandlers,
       webhookHandlers,
-      auditEventWriteHandler: createAuditEventWriteHandler(auditRepository),
+      auditEventWriteHandler,
       authorizationService,
       controlPlaneAuthHandler,
       deploymentFailureCodesHandler:
@@ -1025,6 +1169,9 @@ export async function createServerRuntime(
         config.mode === "all"
           ? createReleasePromoteHandler(releaseRepository, queue)
           : undefined,
+      rollbackPreviewHandler: config.mode === "all"
+        ? (id, label, page) => releaseRepository.previewRollback({ deploymentId: id as DeploymentId, targetReleaseLabel: label }, page)
+        : undefined,
       deploymentRollbackHandler:
         config.mode === "all"
           ? createDeploymentRollbackHandler(releaseRepository, queue)
@@ -1044,12 +1191,17 @@ export async function createServerRuntime(
         // Before the pool ends: a report in flight is reading from it.
         await telemetryReportTimer?.stop();
         await metricFoldTimer?.stop();
+        await metricProvisionalTimer?.stop();
+        await autoDisableTimer?.stop();
         await webhookDeliveryTimer?.stop();
         await queue?.stop();
         await executor?.waitForIdle();
+        await metricsRepository.drainMetricEvents();
+        metricIngestStatsTimer?.stop();
         if (storage instanceof S3StorageAdapter) {
           storage.dispose();
         }
+        await metricReadPool.end();
         await pool.end();
       },
 
@@ -1057,6 +1209,9 @@ export async function createServerRuntime(
         // The first fold runs in the background: on a large backlog it can
         // take a while, and serving traffic does not depend on it.
         metricFoldTimer?.start();
+        metricProvisionalTimer?.start();
+        autoDisableTimer?.start();
+        metricIngestStatsTimer?.start();
         telemetryReportTimer?.start();
         webhookDeliveryTimer?.start();
 
@@ -1113,6 +1268,7 @@ export async function createServerRuntime(
       },
     };
   } catch (error) {
+    await metricReadPool.end().catch(() => undefined);
     await pool.end().catch(() => undefined);
     throw error;
   }
@@ -1228,15 +1384,69 @@ function createUserAuthHandlers(
   };
 }
 
-function createRequiredPool(config: RuntimeConfig): DatabasePool {
+function requireDatabaseUrl(config: RuntimeConfig): string {
   if (!config.databaseUrl) {
     throw new Error(`DATABASE_URL is required when MODE=${config.mode}`);
   }
 
+  return config.databaseUrl;
+}
+
+function createRequiredPool(
+  config: RuntimeConfig,
+  logger: RuntimeLogger,
+): DatabasePool {
   return createDatabasePool({
-    connectionString: config.databaseUrl,
+    connectionString: requireDatabaseUrl(config),
+    logger,
     max: config.databaseMaxConnections,
+    queryTimeoutMs: QUERY_TIMEOUT_MS.interactive,
     searchPath: config.databaseSearchPath,
+  });
+}
+
+function createBootMigrationPool(
+  config: RuntimeConfig,
+  logger: RuntimeLogger,
+): DatabasePool {
+  return createDatabasePool({
+    connectionString: requireDatabaseUrl(config),
+    logger,
+    max: 1,
+    searchPath: config.databaseSearchPath,
+  });
+}
+
+const METRIC_READ_POOL_SIZE = 2;
+const METRIC_READ_STATEMENT_TIMEOUT_MS = 30_000;
+const METRIC_READ_WAIT_TIMEOUT_MS = 30_000;
+const METRIC_READ_QUERY_TIMEOUT_MARGIN_MS = 10_000;
+
+function metricReadStatementTimeoutMs(options: ServerRuntimeOptions): number {
+  return options.metricReadStatementTimeoutMs ?? METRIC_READ_STATEMENT_TIMEOUT_MS;
+}
+
+/**
+ * Metric reads get their own small pool, so a slow one cannot take
+ * connections from ingest or the rest of the API.
+ */
+function createMetricReadPool(
+  config: RuntimeConfig,
+  options: ServerRuntimeOptions,
+  logger: RuntimeLogger,
+): DatabasePool {
+  const statementTimeoutMs = metricReadStatementTimeoutMs(options);
+  return createDatabasePool({
+    connectionString: requireDatabaseUrl(config),
+    connectionTimeoutMillis:
+      options.metricReadWaitTimeoutMs ?? METRIC_READ_WAIT_TIMEOUT_MS,
+    logger,
+    max: METRIC_READ_POOL_SIZE,
+    // Margin over statement_timeout so Postgres cancels slow reads cleanly
+    // while a silent TCP socket still fails instead of hanging indefinitely.
+    queryTimeoutMs: statementTimeoutMs + METRIC_READ_QUERY_TIMEOUT_MARGIN_MS,
+    searchPath: config.databaseSearchPath,
+    statementTimeoutMs,
   });
 }
 
@@ -1471,6 +1681,33 @@ function createDeploymentDeleteStaticStateCleaner(options: {
   };
 }
 
+// Runs after the clear or delete commits: a rollback must not leave registry
+// rows whose bundles are gone.
+function createEmbeddedBundleDeleter(options: {
+  logger: RuntimeLogger;
+  storage: StorageAdapter;
+}): (keys: string[]) => Promise<void> {
+  return async (keys) => {
+    const failures: Array<{ key: string; message: string }> = [];
+    await Promise.all(
+      keys.map((key) =>
+        options.storage.delete(key).catch((error) => {
+          failures.push({
+            key,
+            message: error instanceof Error ? error.message : String(error),
+          });
+        }),
+      ),
+    );
+    if (failures.length > 0) {
+      options.logger.warn(
+        { failures },
+        "embedded bundle cleanup completed with failures",
+      );
+    }
+  };
+}
+
 function createAppDeleteStaticStateCleaner(options: {
   deleteDeploymentStaticState: (
     state: DeploymentDeleteStaticState,
@@ -1522,6 +1759,12 @@ function buildDeploymentClearManifestKeys(
     }
   }
 
+  // Only recorded embedded hashes have a manifest; one written for any other
+  // would turn its 404 into a "no update" that nothing rewrites.
+  for (const { binaryVersion, packageHash } of state.embeddedPackageHashes) {
+    keys.add(makeManifestPublicKey(state.deploymentKey, binaryVersion, packageHash));
+  }
+
   return [...keys].sort();
 }
 
@@ -1543,6 +1786,7 @@ function createManagementHandlers(
     deleteDeploymentStaticState?: (
       state: DeploymentDeleteStaticState,
     ) => Promise<void>;
+    deleteEmbeddedBundles?: (keys: string[]) => Promise<void>;
   } = {},
 ): Pick<
   ServerRuntime,
@@ -1586,6 +1830,7 @@ function createManagementHandlers(
           },
           framework: input.framework,
           name: input.name,
+          platform: input.platform,
           requireCodeSigning: input.requireCodeSigning,
           teamId: input.teamId as TeamId,
         });
@@ -1670,6 +1915,7 @@ function createManagementHandlers(
       return repository.updateApp(input.appId as AppId, {
         ...(input.framework === undefined ? {} : { framework: input.framework }),
         ...(input.name === undefined ? {} : { name: input.name }),
+        ...(input.platform === undefined ? {} : { platform: input.platform }),
         ...(input.requireCodeSigning === undefined
           ? {}
           : { requireCodeSigning: input.requireCodeSigning }),
@@ -1686,7 +1932,10 @@ function createManagementHandlers(
 
     async deploymentUpdateHandler(input) {
       return repository.updateDeployment(input.deploymentId as DeploymentId, {
-        name: input.name,
+        ...(input.autoDisable === undefined
+          ? {}
+          : { autoDisable: input.autoDisable }),
+        ...(input.name === undefined ? {} : { name: input.name }),
         updatedAt: new Date(),
       });
     },
@@ -1694,9 +1943,15 @@ function createManagementHandlers(
     ...(options.clearDeploymentStaticState
       ? {
           async deploymentClearHandler(deploymentId) {
-            return repository.clearDeployment(deploymentId as DeploymentId, {
+            const result = await repository.clearDeployment(deploymentId as DeploymentId, {
               beforeDeleteStaticState: options.clearDeploymentStaticState,
             });
+            if (result.outcome === "cleared") {
+              await options.deleteEmbeddedBundles?.(
+                result.staticState.embeddedBundleStorageKeys,
+              );
+            }
+            return result;
           },
         }
       : {}),
@@ -1704,9 +1959,15 @@ function createManagementHandlers(
     ...(options.deleteDeploymentStaticState
       ? {
           async deploymentDeleteHandler(deploymentId) {
-            return repository.deleteDeployment(deploymentId as DeploymentId, {
+            const result = await repository.deleteDeployment(deploymentId as DeploymentId, {
               beforeDeleteStaticState: options.deleteDeploymentStaticState,
             });
+            if (result.outcome === "deleted") {
+              await options.deleteEmbeddedBundles?.(
+                result.staticState.embeddedBundleStorageKeys,
+              );
+            }
+            return result;
           },
         }
       : {}),
@@ -1714,9 +1975,17 @@ function createManagementHandlers(
     ...(options.deleteAppStaticState
       ? {
           async appDeleteHandler(appId) {
-            return repository.deleteApp(appId as AppId, {
+            const result = await repository.deleteApp(appId as AppId, {
               beforeDeleteStaticState: options.deleteAppStaticState,
             });
+            if (result.outcome === "deleted") {
+              await options.deleteEmbeddedBundles?.(
+                result.staticState.deployments.flatMap(
+                  (deployment) => deployment.embeddedBundleStorageKeys,
+                ),
+              );
+            }
+            return result;
           },
         }
       : {}),
@@ -1745,7 +2014,7 @@ function createManagementHandlers(
           await ownerInvitations.repository.createTeamWithOwnerInvitation({
             invitation: {
               createdAt,
-              createdBy: input.owner.createdBy as UserId,
+              createdBy: input.owner.createdBy as UserId | null,
               expiresAt: addDays(createdAt, ownerInvitations.invitationTtlDays),
               id: createRandomPrefixedId("inv") as TeamInvitationId,
               membershipId: createRandomPrefixedId("mem") as MembershipId,
@@ -2091,6 +2360,7 @@ function createIamInvitationFulfillmentService(
         roleBindingId: () => createRandomPrefixedId("rb") as RoleBindingId,
         userEmail: input.userEmail,
         userId: input.userId,
+        verifiedEmails: input.verifiedEmails,
       });
 
       for (const accepted of result.accepted) {
@@ -2226,7 +2496,7 @@ function toIamInvitationRouteModel(input: {
     acceptedAt: Date | null;
     acceptedBy: UserId | null;
     createdAt: Date;
-    createdBy: UserId;
+    createdBy: UserId | null;
     email: string | null;
     expiresAt: Date;
     githubHandle: string | null;
@@ -2412,9 +2682,11 @@ function createReleaseCreationHandler(
       createdBy: input.createdBy as UserId | null,
       deploymentId: input.deploymentId as DeploymentId,
       fingerprint: input.fingerprint,
+      fingerprintEngine: input.fingerprintEngine ?? null,
       isMandatory: input.isMandatory,
       jobId: input.jobId as ReleaseJobId,
       noDuplicateReleaseError: input.noDuplicateReleaseError,
+      platform: input.platform ?? null,
       releaseId: input.releaseId as ReleaseId,
       releaseNotes: input.releaseNotes,
       rolloutPercentage: input.rolloutPercentage,
@@ -2450,6 +2722,8 @@ function createReleaseCreationPreflightHandler(
     const result = await repository.preflightCreateRelease({
       deploymentId: input.deploymentId as DeploymentId,
       fingerprint: input.fingerprint,
+      fingerprintEngine: input.fingerprintEngine ?? null,
+      platform: input.platform ?? null,
       safetyPolicy: input.safetyPolicy,
       signature: input.signature,
       targetBinaryVersion: input.targetBinaryVersion,
@@ -2628,6 +2902,7 @@ function createDeploymentTimeseriesHandler(
     return {
       binaryVersions: sortBinaryVersionsDescending(buckets.binaryVersions),
       outcome: "found",
+      refreshedAt: buckets.refreshedAt,
       ...assembleDeploymentTimeseries({
         releases: identities.releases,
         series: buckets.series,
@@ -2865,8 +3140,84 @@ function createFailureEventsHandler(
 function createMetricEventIngestHandler(
   repository: ReturnType<typeof createPostgresMetricsRepository>,
 ): MetricEventIngestRouteHandler {
-  return async (input) => {
-    return repository.persistMetricEvent({ ...input, receivedAt: new Date() });
+  return async (inputs) => {
+    const receivedAt = new Date();
+    return repository.persistMetricEvents(
+      inputs.map((input) => ({ ...input, receivedAt })),
+    );
+  };
+}
+
+function createBinaryVersionHandlers(
+  repository: ReturnType<typeof createPostgresBinaryVersionRepository>,
+  queue: JobQueueAdapter | null,
+): BinaryVersionRouteHandlers {
+  return {
+    async get(deploymentId, binaryVersion) {
+      return repository.getBinaryVersion(deploymentId as DeploymentId, binaryVersion);
+    },
+
+    async list(deploymentId) {
+      return repository.listBinaryVersions(deploymentId as DeploymentId);
+    },
+
+    async register(input) {
+      const result = await repository.registerBinaryVersion({
+        artifactSha256: input.artifactSha256,
+        binaryVersion: input.binaryVersion,
+        platform: input.platform,
+        buildNumber: input.buildNumber,
+        buildTime: input.buildTime,
+        checkoutCommit: input.checkoutCommit,
+        checkoutDirty: input.checkoutDirty,
+        deploymentId: input.deploymentId as DeploymentId,
+        dryRun: input.dryRun,
+        embeddedBundle: input.embeddedBundle,
+        engine: input.engine,
+        fingerprint: input.fingerprint,
+        fingerprintSource: input.fingerprintSource,
+        force: input.force,
+        jobId: input.jobId as ReleaseJobId,
+        now: new Date(),
+        ...(input.previewToken !== undefined
+          ? { previewToken: input.previewToken }
+          : {}),
+        registeredBy: input.registeredBy as UserId | null,
+        storedBundleCheck: input.storedBundleCheck,
+        versionSource: input.versionSource,
+      });
+
+      if (
+        (result.outcome === "created" ||
+          result.outcome === "replaced" ||
+          result.outcome === "unchanged") &&
+        result.job
+      ) {
+        await queue?.enqueue(result.job.id);
+      }
+
+      return result;
+    },
+
+    async remove(input) {
+      const result = await repository.removeBinaryVersion({
+        binaryVersion: input.binaryVersion,
+        deploymentId: input.deploymentId as DeploymentId,
+        dryRun: input.dryRun,
+        jobId: input.jobId as ReleaseJobId,
+        now: new Date(),
+        ...(input.previewToken !== undefined
+          ? { previewToken: input.previewToken }
+          : {}),
+        requestedBy: input.requestedBy as UserId | null,
+      });
+
+      if (result.outcome === "removed" && result.job) {
+        await queue?.enqueue(result.job.id);
+      }
+
+      return result;
+    },
   };
 }
 
@@ -2934,6 +3285,7 @@ function createDeploymentRollbackHandler(
       deploymentId: input.deploymentId as DeploymentId,
       jobId: input.jobId as ReleaseJobId,
       releaseId: input.releaseId as ReleaseId,
+      expectedTargetReleaseId: input.expectedTargetReleaseId,
       targetReleaseLabel: input.targetReleaseLabel,
     });
 
@@ -2964,7 +3316,7 @@ async function checkDatabaseReady(
   });
 
   try {
-    const query = pool.query("SELECT 1");
+    const query = pool.query(queryWithTimeout("SELECT 1", READINESS_DB_CHECK_TIMEOUT_MS));
     // Keep a rejection handler on the query so a failure after the timeout
     // wins the race does not surface as an unhandled rejection.
     query.catch(() => undefined);

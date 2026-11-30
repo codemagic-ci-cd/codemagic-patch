@@ -30,8 +30,8 @@ import { CliAuthorizePage } from "./pages/CliAuthorizePage";
 import { DeploymentDetailPage } from "./pages/DeploymentDetailPage";
 import { LocalConsentPage } from "./pages/LocalConsentPage";
 import { LoginPage } from "./pages/LoginPage";
+import { ConnectorsPage } from "./pages/ConnectorsPage";
 import { MembersPage } from "./pages/MembersPage";
-import { WebhooksPage } from "./pages/WebhooksPage";
 import { NotFoundPage } from "./pages/NotFoundPage";
 import { ProfilePage } from "./pages/ProfilePage";
 import { ReleaseDetailPage } from "./pages/ReleaseDetailPage";
@@ -118,7 +118,8 @@ export const router = createBrowserRouter([
               { path: "apps/:appId/deployments/:depId", element: <DeploymentDetailPage /> },
               { path: "apps/:appId/deployments/:depId/releases/:releaseId", element: <ReleaseDetailPage /> },
               { path: "members", element: <MembersPage /> },
-              { path: "webhooks", element: <WebhooksPage /> },
+              { path: "connectors", element: <ConnectorsPage /> },
+              { path: "webhooks", element: <Navigate to="../connectors" replace /> },
             ],
           },
           { path: "account/tokens", element: <TokensPage /> },

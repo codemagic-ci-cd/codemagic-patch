@@ -4,7 +4,14 @@
 // `../definitions.ts`, merged with the plugin-boundary error codes from Phase 0.
 // See specs/adr/0008-unified-error-taxonomy.md. Otherwise unchanged except:
 // - Upstream's `WrapOptions` is named `StartOptions`, for `start()` (see ./start.ts).
-// - `RuntimeState.lastCheckFailureCode` is added (see checkForUpdate.ts, change 4).
+// - `RuntimeState.lastCheckFailureCode` and `lastCheckFailureDeploymentKey` are added
+//   (see checkForUpdate.ts, change 4).
+// `SyncOptions.deploymentKey` and the deployment-key fields of `RuntimeState` belong to
+// the per-call deployment key, implemented here independently of the React Native SDK's
+// same change and with the same names.
+// `released_at`, `RuntimeRemotePackage.releasedAt` and `RuntimeState.buildTime` are
+// ported from the same file at the internal monorepo's commit
+// a91334717c3e925095746946c6ce768bf36bb34a (CMP-176).
 
 // ---------------------------------------------------------------------------
 // Public API types
@@ -13,6 +20,7 @@
 export interface RemotePackage {
   packageHash: string;
   label: string;
+  /** Deployment key of the update check that returned this package. */
   deploymentKey: string;
   releaseNotes: string | null;
   isMandatory: boolean;
@@ -80,6 +88,11 @@ export interface SyncOptions {
   mandatoryInstallMode?: InstallMode;
   /** Minimum background duration in milliseconds for ON_NEXT_RESUME and ON_NEXT_SUSPEND. */
   minimumBackgroundDuration?: number;
+  /**
+   * Deployment key for this call. Omit to use the configured default key.
+   * Not stored between calls. An invalid value fails instead of falling back to the default key.
+   */
+  deploymentKey?: string;
 }
 
 export interface InstallOptions {
@@ -154,6 +167,8 @@ export interface PreviousPackageInfo {
   release_notes?: string;
   rollout_percentage: number;
   signature?: string;
+  /** ISO 8601 UTC; optional (older servers omit it). */
+  released_at?: string;
 }
 
 export interface ManifestResponse {
@@ -167,6 +182,8 @@ export interface ManifestResponse {
   release_notes?: string;
   rollout_percentage?: number;
   signature?: string;
+  /** ISO 8601 UTC; optional (older servers omit it). */
+  released_at?: string;
   previous_package_info?: PreviousPackageInfo;
 }
 
@@ -203,6 +220,8 @@ export interface EventEnvelope {
 
 export interface RuntimeRemotePackage extends Omit<RemotePackage, 'previouslyFailed'> {
   signature: string | null;
+  /** Release time in Unix ms; null when the manifest did not carry a usable one. */
+  releasedAt: number | null;
 }
 
 export interface RuntimePackage extends LocalPackage {
@@ -263,7 +282,11 @@ export interface RuntimeState {
    * not determine the binary version for the current process).
    */
   binaryVersion: string | null;
-  deploymentKey: string;
+  /**
+   * When this binary was built (Unix ms), from native `fetchManifest()`
+   * context. `null` until the first manifest fetch, or when unknown.
+   */
+  buildTime: number | null;
   deviceId: string;
   /**
    * Why the previous process ended (Android 11+; null elsewhere). Read once at
@@ -300,6 +323,7 @@ export interface RuntimeState {
   suspendActivationTimer: ReturnType<typeof setTimeout> | null;
   blockedActivation: boolean;
   failedInstall: FailedInstallState | null;
+  /** One entry per package hash, like native's download record: the download that owns it. */
   downloadedPackages: Map<string, RuntimeRemotePackage>;
   lastUpdateCheckResult: UpdateCheckResult | null;
   hydrated: boolean;
@@ -309,6 +333,8 @@ export interface RuntimeState {
    * `sync()`) await this same promise so Applied / Active are emitted once.
    */
   appReadyPromise: Promise<void> | null;
+  /** Tail of the reports about the running package, which run one at a time; never rejects. */
+  runningPackageReportQueue: Promise<void>;
   publicKeyConfigured: boolean;
   syncInProgress: boolean;
   downloadInProgress: boolean;
@@ -334,6 +360,11 @@ export interface RuntimeState {
    * copies of the same ongoing failure. See `checkForUpdate.ts`'s use.
    */
   lastCheckFailureCode: string | null;
+  /** Deployment key of that event: a failure under another key is recorded again. */
+  lastCheckFailureDeploymentKey: string | null;
+  /** Deployment key of the last update check, for the one-time key-change warning. */
+  lastCheckDeploymentKey: string | null;
+  deploymentKeySwitchWarned: boolean;
 }
 
 export type BootSource = 'embedded' | 'current' | 'pending';

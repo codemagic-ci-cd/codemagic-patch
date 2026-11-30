@@ -152,12 +152,20 @@ internal class CodemagicPatchStorage(
   fun packageContentsDir(packageHash: String): File =
       File(root, "packages/$packageHash/contents")
 
-  fun metadataMatchesBinary(packageHash: String, binaryVersion: String): Boolean {
-    if (!isSafePackageHash(packageHash)) return false
-    val metadata = readJson("packages/$packageHash/update.json") ?: return false
-    return metadata.optString("package_hash") == packageHash &&
-        metadata.optString("binary_version") == binaryVersion
+  fun buildTime(): Long? = CodemagicPatchBuildRecord.buildTime(context)
+
+  fun bootEligibility(packageHash: String, binaryVersion: String): CodemagicPatchBootEligibility {
+    if (!isSafePackageHash(packageHash)) return CodemagicPatchBootEligibility.IDENTITY_MISMATCH
+    return codemagicPatchBootEligibility(
+      readJson("packages/$packageHash/update.json"),
+      packageHash,
+      binaryVersion,
+      ::buildTime,
+    )
   }
+
+  fun metadataMatchesBinary(packageHash: String, binaryVersion: String): Boolean =
+      bootEligibility(packageHash, binaryVersion) == CodemagicPatchBootEligibility.ELIGIBLE
 
   /**
    * Committed event files, oldest first.
@@ -195,4 +203,69 @@ internal class CodemagicPatchStorage(
     return generated
   }
 
+}
+
+internal enum class CodemagicPatchBootEligibility {
+  ELIGIBLE,
+  /** `update.json` is missing or names another package hash or binary version. */
+  IDENTITY_MISMATCH,
+  /** Released before this build, or, with no release time, installed by another build. */
+  OLDER_THAN_BUILD,
+}
+
+/**
+ * Whether an installed package may still boot on this binary. [buildTime] is
+ * read once the package hash and binary version match.
+ */
+internal fun codemagicPatchBootEligibility(
+    metadata: JSONObject?,
+    packageHash: String,
+    binaryVersion: String,
+    buildTime: () -> Long?,
+): CodemagicPatchBootEligibility {
+  if (metadata == null ||
+      metadata.optString("package_hash") != packageHash ||
+      metadata.optString("binary_version") != binaryVersion) {
+    return CodemagicPatchBootEligibility.IDENTITY_MISMATCH
+  }
+  val builtAt = buildTime() ?: return CodemagicPatchBootEligibility.ELIGIBLE
+  val releasedAt = codemagicPatchPositiveMillis(metadata.opt("released_at_ms"))
+  val eligible = if (releasedAt != null) {
+    releasedAt >= builtAt
+  } else {
+    codemagicPatchPositiveMillis(metadata.opt("installed_by_build_time_ms")) == builtAt
+  }
+  return if (eligible) CodemagicPatchBootEligibility.ELIGIBLE else CodemagicPatchBootEligibility.OLDER_THAN_BUILD
+}
+
+/**
+ * The state left at boot once ineligible packages are dropped. An identity
+ * mismatch on any pointer empties it; an age failure drops that pointer only
+ * (`current` takes `previous` with it, `pending` its launch tracking).
+ */
+internal fun codemagicPatchPruneBootState(
+    state: CodemagicPatchState,
+    eligibility: (String) -> CodemagicPatchBootEligibility,
+): CodemagicPatchState {
+  val verdicts = state.packageHashes.distinct().associateWith(eligibility)
+  if (verdicts.values.any { it == CodemagicPatchBootEligibility.IDENTITY_MISMATCH }) {
+    return CodemagicPatchState()
+  }
+  val failing = verdicts.filterValues { it != CodemagicPatchBootEligibility.ELIGIBLE }.keys
+  val previousFails = state.previous?.packageHash in failing
+  val currentFails = state.current?.packageHash in failing
+  val pendingFails = state.pending?.packageHash in failing
+
+  val pruned = state.copy()
+  if (previousFails || currentFails) {
+    pruned.previous = null
+  }
+  if (currentFails) {
+    pruned.current = null
+  }
+  if (pendingFails) {
+    pruned.pending = null
+    pruned.clearPendingLaunchTracking()
+  }
+  return pruned
 }

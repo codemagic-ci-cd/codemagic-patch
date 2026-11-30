@@ -1,9 +1,11 @@
 // App list screen. Data-backed columns
-// only: the App DTO carries no deployment count / platform / per-app metrics,
-// so the "Deployments", "Active users" and "30-day success" columns
-// (and the platform filter) are omitted — columns are App
-// (name → detail link, with the app's framework underneath), Code signing
-// (`.pin.sign` / `.chip outline`), and Created. "Create app" is gated `app.create`: denied roles see the button
+// only: the App DTO carries no deployment count / per-app metrics, so the
+// "Deployments", "Active users" and "30-day success" columns are omitted —
+// columns are App (name → detail link, with the app's framework underneath),
+// Platform ("—" when not set), Code signing (`.pin.sign` / `.chip outline`),
+// and Created. The Platform filter (`?platform=`) narrows the list the page
+// already holds — no server query: the list is fetched whole, and "Not set"
+// has no server filter. "Create app" is gated `app.create`: denied roles see the button
 // DISABLED inside the `.tip` wrapper with a "Requires admin" tooltip
 // (RBAC matrix convention "Disabled = greyed with tooltip" — never hidden).
 // The create modal posts via useCreateApp (the Idempotency-Key is minted in
@@ -25,9 +27,20 @@ import { EmptyState } from "../components/ui/EmptyState";
 import { ErrorState } from "../components/ui/ErrorState";
 import { Skeleton } from "../components/ui/Skeleton";
 import { PageHeader } from "../components/ui/PageHeader";
+import { TeamAccessErrorNotice } from "../rbac/TeamAccessErrorNotice";
 import { useTeamRole } from "../rbac/useTeamRole";
 import { apiServerUrl } from "../lib/cliSnippet";
 import { formatDate } from "../model/format";
+import {
+  APP_PLATFORMS,
+  filterAppsByPlatform,
+  isAppPlatform,
+  parseAppPlatformFilter,
+  platformLabel,
+  type AppPlatform,
+  type AppPlatformFilter,
+} from "../model/platform";
+import { FILTER_SELECT } from "../components/ui/BinaryVersionSelect";
 import {
   connectGuideUrl,
   DEFAULT_FRAMEWORK,
@@ -57,6 +70,7 @@ import {
 } from "../components/ui/form";
 import { TBL, TBL_TD, TBL_TH, TBL_TR, TBL_WRAP } from "../components/ui/table";
 import { clickableRowProps } from "../components/ui/clickableRow";
+import { AppsEmptyOnboarding } from "./AppsEmptyOnboarding";
 
 export function AppsPage() {
   // :teamId is always bound on this route (router.tsx nests the page under
@@ -64,22 +78,40 @@ export function AppsPage() {
   const teamId = useParams().teamId as string;
   const [searchParams, setSearchParams] = useSearchParams();
   const appsQuery = useApps(teamId);
-  const {
-    can,
-    isLoading: roleLoading,
-    downgradeToViewer,
-  } = useTeamRole(teamId);
+  const { can, isLoading: roleLoading, resolved } = useTeamRole(teamId);
   const [createOpen, setCreateOpen] = useState(false);
 
   const canCreate = !roleLoading && can("app.create");
   // While the role still resolves the button is plain-disabled (no tooltip)
   // so the loading window never flashes "Requires admin" at admins/owners.
-  const showDeniedTip = !roleLoading && !canCreate;
+  // A failed access read is not a denial either: no tooltip then (the notice
+  // under the header says why).
+  const showDeniedTip = resolved && !canCreate;
 
   // `?new=1` lets the command palette open this dialog from any route. The
   // param IS the open state (derived, not an effect), so a refresh keeps the
   // dialog and closing strips it with a REPLACE navigation.
   const createRequestedByUrl = searchParams.get("new") === "1";
+  // Dev-only: force the zero-apps empty panel so it can be reviewed without
+  // deleting apps. Production builds ignore the param.
+  const forceEmptyOnboarding =
+    import.meta.env.DEV && searchParams.get("empty") === "1";
+  const platformFilter = parseAppPlatformFilter(searchParams.get("platform"));
+
+  const setPlatformFilter = (filter: AppPlatformFilter) => {
+    setSearchParams(
+      (current) => {
+        const next = new URLSearchParams(current);
+        if (filter === "all") {
+          next.delete("platform");
+        } else {
+          next.set("platform", filter);
+        }
+        return next;
+      },
+      { replace: true },
+    );
+  };
   const createModalOpen = createOpen || (createRequestedByUrl && canCreate);
 
   const openCreate = () => {
@@ -120,7 +152,7 @@ export function AppsPage() {
             <button
               type="button"
               className={buttonVariants({ intent: "primary" })}
-              disabled={roleLoading}
+              disabled={!canCreate}
               onClick={openCreate}
             >
               <PlusIcon /> Create app
@@ -128,6 +160,7 @@ export function AppsPage() {
           )
         }
       />
+      <TeamAccessErrorNotice teamId={teamId} />
 
       {appsQuery.isPending ? (
         <div
@@ -146,43 +179,111 @@ export function AppsPage() {
             }}
           />
         </div>
-      ) : appsQuery.data.length === 0 ? (
+      ) : appsQuery.data.length === 0 || forceEmptyOnboarding ? (
         <div className="rounded-lg border border-border bg-surface p-[22px] shadow-sm">
-          <EmptyState
-            icon={<PackageIcon />}
-            title="No apps yet"
-            description="Create your first app to get Staging and Production deployments, then publish releases from the CLI."
-            action={
-              canCreate ? (
-                <button
-                  type="button"
-                  className={buttonVariants({ intent: "primary" })}
-                  onClick={openCreate}
-                >
-                  <PlusIcon /> Create app
-                </button>
-              ) : undefined
-            }
+          <AppsEmptyOnboarding
+            canCreate={canCreate}
+            onCreate={openCreate}
+            createIcon={<PlusIcon />}
           />
         </div>
       ) : (
-        <div className="rounded-lg border border-border bg-surface shadow-sm">
-          <AppTable teamId={teamId} apps={appsQuery.data} />
-        </div>
+        <>
+          <div className="mb-[14px] flex items-center">
+            <PlatformFilterSelect
+              value={platformFilter}
+              onChange={setPlatformFilter}
+            />
+          </div>
+          <FilteredAppTable
+            teamId={teamId}
+            apps={appsQuery.data}
+            filter={platformFilter}
+            onShowAll={() => setPlatformFilter("all")}
+          />
+        </>
       )}
 
       {createModalOpen ? (
-        <CreateAppModal
-          teamId={teamId}
-          onClose={closeCreate}
-          onForbidden={downgradeToViewer}
-        />
+        <CreateAppModal teamId={teamId} onClose={closeCreate} />
       ) : null}
     </>
   );
 }
 
 // --- AppTable ---------------------------------------------------------------
+
+function PlatformFilterSelect({
+  value,
+  onChange,
+}: {
+  value: AppPlatformFilter;
+  onChange: (filter: AppPlatformFilter) => void;
+}) {
+  return (
+    <label className="flex items-center gap-2 text-[12px] font-semibold text-fg-2">
+      Platform
+      <select
+        className={FILTER_SELECT}
+        value={value}
+        onChange={(event) => {
+          onChange(parseAppPlatformFilter(event.target.value));
+        }}
+      >
+        <option value="all">All platforms</option>
+        {APP_PLATFORMS.map((platform) => (
+          <option key={platform} value={platform}>
+            {platformLabel(platform)}
+          </option>
+        ))}
+        <option value="none">Not set</option>
+      </select>
+    </label>
+  );
+}
+
+function FilteredAppTable({
+  teamId,
+  apps,
+  filter,
+  onShowAll,
+}: {
+  teamId: string;
+  apps: App[];
+  filter: AppPlatformFilter;
+  onShowAll: () => void;
+}) {
+  const shown = filterAppsByPlatform(apps, filter);
+  if (shown.length === 0) {
+    return (
+      <div className="rounded-lg border border-border bg-surface p-[22px] shadow-sm">
+        <EmptyState
+          icon={<PackageIcon />}
+          title="No apps for this platform"
+          description={
+            filter === "none"
+              ? "Every app in this team has a platform set."
+              : "No app in this team is set to this platform."
+          }
+          action={
+            <button
+              type="button"
+              className={buttonVariants({ intent: "subtle" })}
+              onClick={onShowAll}
+            >
+              Show all platforms
+            </button>
+          }
+        />
+      </div>
+    );
+  }
+  return (
+    <div className="rounded-lg border border-border bg-surface shadow-sm">
+      <AppTable teamId={teamId} apps={shown} />
+    </div>
+  );
+}
 
 function AppTable({ teamId, apps }: { teamId: string; apps: App[] }) {
   const navigate = useNavigate();
@@ -192,6 +293,7 @@ function AppTable({ teamId, apps }: { teamId: string; apps: App[] }) {
         <thead>
           <tr>
             <th className={TBL_TH}>App</th>
+            <th className={TBL_TH}>Platform</th>
             <th className={TBL_TH}>Code signing</th>
             <th className={`${TBL_TH} text-right`}>Created</th>
           </tr>
@@ -213,6 +315,9 @@ function AppTable({ teamId, apps }: { teamId: string; apps: App[] }) {
                   <div className={CELL_SUB}>
                     {frameworkLabel(app.framework)}
                   </div>
+                </td>
+                <td className={TBL_TD}>
+                  {app.platform === null ? "—" : platformLabel(app.platform)}
                 </td>
                 <td className={TBL_TD}>
                   {app.requireCodeSigning ? (
@@ -246,6 +351,7 @@ function AppTableSkeleton() {
         <thead>
           <tr>
             <th className={TBL_TH}>App</th>
+            <th className={TBL_TH}>Platform</th>
             <th className={TBL_TH}>Code signing</th>
             <th className={`${TBL_TH} text-right`}>Created</th>
           </tr>
@@ -258,6 +364,9 @@ function AppTableSkeleton() {
                 <div className="mt-0.5">
                   <Skeleton width={90} height={12} />
                 </div>
+              </td>
+              <td className={TBL_TD}>
+                <Skeleton width={56} height={13} />
               </td>
               <td className={TBL_TD}>
                 <Skeleton width={64} height={20} />
@@ -278,8 +387,6 @@ function AppTableSkeleton() {
 interface CreateAppModalProps {
   teamId: string;
   onClose: () => void;
-  /** RBAC inference: a server-denied create downgrades the team to viewer. */
-  onForbidden: () => void;
 }
 
 interface CreatedResult {
@@ -287,7 +394,7 @@ interface CreatedResult {
   deployments: Deployment[];
 }
 
-function CreateAppModal({ teamId, onClose, onForbidden }: CreateAppModalProps) {
+function CreateAppModal({ teamId, onClose }: CreateAppModalProps) {
   const navigate = useNavigate();
   const toast = useToast();
   const createApp = useCreateApp();
@@ -297,6 +404,7 @@ function CreateAppModal({ teamId, onClose, onForbidden }: CreateAppModalProps) {
 
   const [name, setName] = useState("");
   const [framework, setFramework] = useState<string>(DEFAULT_FRAMEWORK);
+  const [platform, setPlatform] = useState<AppPlatform | null>(null);
   const [requireCodeSigning, setRequireCodeSigning] = useState(false);
   const [nameError, setNameError] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -333,6 +441,7 @@ function CreateAppModal({ teamId, onClose, onForbidden }: CreateAppModalProps) {
         framework,
         name: trimmed,
         team_id: teamId,
+        ...(platform !== null ? { platform } : {}),
         ...(requireCodeSigning ? { require_code_signing: true } : {}),
       },
       {
@@ -365,7 +474,6 @@ function CreateAppModal({ teamId, onClose, onForbidden }: CreateAppModalProps) {
               return;
             }
             if (behavior === "forbidden") {
-              onForbidden();
               setSubmitError(
                 "Your role doesn't allow creating apps — requires admin.",
               );
@@ -482,6 +590,30 @@ function CreateAppModal({ teamId, onClose, onForbidden }: CreateAppModalProps) {
             Controls CLI snippets and connect links.
           </span>
         </label>
+        <label className={FIELD}>
+          <span className={FIELD_LABEL}>Platform</span>
+          <select
+            className={`${INPUT} ${INPUT_STATE.normal} ${SELECT_EXTRA} select`}
+            value={platform ?? ""}
+            onChange={(event) => {
+              const value = event.target.value;
+              setPlatform(isAppPlatform(value) ? value : null);
+            }}
+            disabled={pending}
+            aria-label="Platform"
+          >
+            <option value="">Not set</option>
+            {APP_PLATFORMS.map((value) => (
+              <option key={value} value={value}>
+                {platformLabel(value)}
+              </option>
+            ))}
+          </select>
+          <span className={FIELD_HINT}>
+            Optional. When set, the CLI takes the platform from the app and
+            releases for the other platform are rejected.
+          </span>
+        </label>
         <label className={`${TOGGLE} mt-1 mb-1.5`}>
           <input
             type="checkbox"
@@ -530,7 +662,7 @@ function AppCreatedSuccess({
   onGoToApp: () => void;
 }) {
   const sdkConfigQuery = useSdkConfig();
-  const apiUrl = apiServerUrl();
+  const apiUrl = apiServerUrl(sdkConfigQuery.data?.apiUrl);
   const downloadBaseUrl = sdkConfigQuery.data?.downloadBaseUrl;
   // Each SDK spells these two values its own way; show the names the
   // developer will actually type into their config.
@@ -562,16 +694,13 @@ function AppCreatedSuccess({
         {deployments.map((deployment) => (
           <div
             key={deployment.id}
-            className="flex items-center justify-between gap-[14px]"
+            className="flex min-w-0 flex-col gap-1.5"
           >
             <span className="shrink-0 text-[13.5px] font-semibold text-fg-2">
               {deployment.name}
             </span>
             <Copyable
               value={deployment.deploymentKey}
-              display="masked"
-              maskHead={6}
-              maskTail={4}
               ariaLabel={`Copy ${deployment.name} deployment key`}
             />
           </div>
@@ -579,20 +708,17 @@ function AppCreatedSuccess({
         <p className="m-0 mb-2 text-[12.5px] leading-snug text-fg-3">
           Deployment keys are SDK config values, not secrets.
         </p>
-        <div className="flex items-center justify-between gap-[14px]">
-          <span className="shrink-0 font-mono text-[12.5px] font-semibold text-fg-2">
+        <div className="flex min-w-0 flex-col gap-1.5">
+          <span className="break-all font-mono text-[12.5px] font-semibold text-fg-2">
             {keyNames.apiUrl}
           </span>
           <Copyable
             value={apiUrl}
-            display="masked"
-            maskHead={14}
-            maskTail={8}
             ariaLabel={`Copy ${keyNames.apiUrl}`}
           />
         </div>
-        <div className="flex items-center justify-between gap-[14px]">
-          <span className="shrink-0 font-mono text-[12.5px] font-semibold text-fg-2">
+        <div className="flex min-w-0 flex-col gap-1.5">
+          <span className="break-all font-mono text-[12.5px] font-semibold text-fg-2">
             {keyNames.downloadBaseUrl}
           </span>
           {sdkConfigQuery.isPending ? (
@@ -604,9 +730,6 @@ function AppCreatedSuccess({
           ) : (
             <Copyable
               value={downloadBaseUrl}
-              display="masked"
-              maskHead={14}
-              maskTail={8}
               ariaLabel={`Copy ${keyNames.downloadBaseUrl}`}
             />
           )}

@@ -27,8 +27,10 @@ differences worth knowing before you start:
   for manifest routing and download artifacts from static storage / a CDN.
   Your app configures both (`CodemagicPatchApiUrl` +
   `CodemagicPatchDownloadBaseUrl`)
-- **All client configuration is native-resource-only.** There is no JS-side
-  deployment key, server URL, or config API.
+- **Client configuration lives in native resources.** There is no JavaScript
+  API for server URLs or stored configuration. A default deployment key
+  remains required in native config, and individual update checks can pass
+  `deploymentKey` per call.
 - **No OTA path across the migration.** Devices running the CodePush SDK can
   never receive a Codemagic Patch release — the swap ships as a regular
   store/binary release (see [§1.6](#16-ship-the-migration-as-a-binary-release)).
@@ -66,11 +68,15 @@ cd ios && pod install
 
 `pod install` is the CocoaPods step. In React Native's SwiftPM mode, run `npx react-native spm` instead; see [React Native SwiftPM mode](https://patch.codemagic.io/docs/setup/native-setup#ios-swiftpm).
 
-Also remove CodePush-specific build wiring that has no Patch equivalent:
+Also remove CodePush-specific build wiring and add Patch's build metadata step:
 
 - Android: delete the
   `apply from: "../../node_modules/react-native-code-push/android/codepush.gradle"`
   line from `android/app/build.gradle`.
+- Run `cmpatch wire` (or use the Expo config plugin) to add Patch's build
+  metadata step (`build-metadata.gradle` on Android and the Xcode run-script
+  phase on iOS), which writes `CodemagicPatchBuild.json` (native fingerprint,
+  embedded bundle hash, and build time) into each build.
 - Any multi-deployment build-config machinery that swapped
   `CodePushDeploymentKey` per build type keeps working conceptually — it just
   writes the new resource names below instead.
@@ -126,23 +132,25 @@ has mounted:
 to check on mount and foreground return. Use `Patch.CheckFrequency.ON_APP_RESUME` and `Patch.InstallMode.ON_NEXT_RESTART` for named constants; the underlying values remain strings.
 There is no `MANUAL` option: use direct APIs without the wrapper for manual checks.
 The wrapper does not look for `codePushStatusDidChange` / `codePushDownloadDidProgress`
-methods on the root and shows no dialog; use direct `sync()` for progress and status.
+methods on the root and shows no dialog; pass `onSyncComplete` for each check's final
+status and failure reason, and use direct `sync()` for progress.
 
 API mapping:
 
 | `react-native-code-push` | `@codemagic/react-native-patch` | Notes |
 | --- | --- | --- |
 | `codePush(options)(App)` HOC | `Patch.wrap(App, options?)` | Mount and optional resume checks; no root-instance event hooks or dialog |
-| `codePush.sync(options, statusCb, progressCb, mismatchCb)` | `sync(options?, onProgress?)` | Returns a final `SyncStatus` promise; no per-transition status callback |
-| `codePush.checkForUpdate(key?, mismatchCb?)` | `checkForUpdate()` | No JS deployment-key override. Binary mismatch callback is replaced by `isStoreUpdateAvailable` / `latestBinaryVersion` on the result |
+| `codePush.sync(options, statusCb, progressCb, mismatchCb)` | `sync(options?, onProgress?)` | Resolves to a final `{ status, failure }`; no per-transition status callback |
+| `codePush.checkForUpdate(key?, mismatchCb?)` | `checkForUpdate(deploymentKey?)` | Accepts an optional per-call `deploymentKey`. Binary mismatch callback is replaced by `isStoreUpdateAvailable` / `latestBinaryVersion` on the result |
 | `remotePackage.download(progressCb)` | `downloadUpdate(remotePackage, onProgress?)` | Module function, not a method on the package object |
 | `localPackage.install(installMode, minBackgroundDuration)` | `installUpdate(localPackage, { installMode, minimumBackgroundDuration })` | |
 | `codePush.notifyAppReady()` / `notifyApplicationReady()` | `notifyAppReady()` | `sync()` still calls it internally |
 | `codePush.restartApp(onlyIfUpdateIsPending?)` | `restartApp(onlyIfUpdateIsPending?)` | |
 | `codePush.allowRestart()` / `disallowRestart()` | `allowRestart()` / `disallowRestart()` | |
-| `codePush.getUpdateMetadata(updateState?)` | `getRunningBundleUpdateMetadata()` | Returns only `{ label, packageHash, releaseNotes }` for the running OTA bundle (`null` on the embedded bundle). No `UpdateState` argument — `PENDING` / `LATEST` lookups are not exposed; `isNextVersionReady()` tells whether an installed update is waiting for the next reload, and `checkForUpdate()` / `sync()` results carry remote package metadata |
+| `codePush.getUpdateMetadata(updateState?)` | `getRunningBundleUpdateMetadata()` | Returns only `{ label, packageHash, releaseNotes }` for the running OTA bundle (`null` on the embedded bundle). No `UpdateState` argument — `PENDING` / `LATEST` lookups are not exposed; `isNextVersionReady()` tells whether an installed update is waiting for the next reload, and `checkForUpdate()` returns remote package metadata |
 | `codePush.clearUpdates()` | — | The server-driven `embedded-revert` action covers "return the fleet to the binary bundle" |
-| JS-side key/server config (`setDeploymentKey`, sync `deploymentKey` option) | — | Configuration is native-resource-only ([§1.2](#12-replace-native-configuration-resources)) |
+| `sync({ deploymentKey })` / HOC `deploymentKey` | `sync({ deploymentKey })` / `Patch.wrap(App, { deploymentKey })` | Pass `deploymentKey` per call. The SDK does not store `deploymentKey` between calls, so pass the same key on every update check. A default key remains required in native config ([§1.2](#12-replace-native-configuration-resources)). Disabling the latest release serves the previous enabled release for that binary version. Unlike CodePush, which kept the installed package when every release was disabled, Patch reverts to the embedded bundle when every release for that binary version in that deployment is disabled. See [Test a release in production with selected users](https://patch.codemagic.io/docs/using-patch/preparing-for-production#test-with-selected-users) |
+| JS-side server config / stored key override (`setDeploymentKey`) | — | Server URLs and default config live in native resources ([§1.2](#12-replace-native-configuration-resources)). There is no stored key override |
 
 Option and enum mapping:
 
@@ -153,9 +161,11 @@ Option and enum mapping:
 - **`minimumBackgroundDuration` is now in milliseconds** (CodePush used
   seconds). A carried-over `minimumBackgroundDuration: 300` now means 300 ms —
   multiply by 1000.
-- **`SyncStatus`** — numeric enum → strings. `sync()` resolves to
-  `"up-to-date"`, `"update-installed"`, `"embedded-revert-applied"`,
-  `"sync-in-progress"`, or `"error"`.
+- **`SyncStatus`** — numeric enum → strings (`"up-to-date"`, `"update-installed"`,
+  `"embedded-revert-applied"`, `"sync-in-progress"`, or `"error"`). `sync()`
+  resolves to `{ status, failure }` (`SyncResult`), where `status` is one of
+  those strings and `failure` is `{ code, message }` when `status` is `"error"`
+  (or `null` otherwise).
 - **`updateDialog` is gone.** The SDK never shows UI. Build your own prompt
   from `checkForUpdate()` metadata (`releaseNotes`, `isMandatory`) and drive
   the manual flow.
@@ -212,7 +222,7 @@ way.
 | `code-push logout` | `cmpatch logout` | |
 | `code-push whoami` | `cmpatch whoami` | |
 | `code-push access-key add/ls/rm` | `cmpatch token create/list/revoke` | Token value shown once at creation |
-| `code-push session ls/rm` | — | |
+| `code-push session ls/rm` | `cmpatch logout --all` | Revokes every session and API token on the signed-in account (no per-session list) |
 
 Credentials are stored per server under `~/.codemagic-patch/`. `login` itself
 does not set a default server URL — store it once with
@@ -235,9 +245,9 @@ does not set a default server URL — store it once with
 | Legacy | `cmpatch` | Notes |
 | --- | --- | --- |
 | `code-push release-react <app> <platform>` | `cmpatch release-react --app <app> --platform <ios\|android>` | Positionals become flags; see the flag map below |
-| `code-push release <app> <contents> <targetBinaryVersion>` | `cmpatch release create` | Pre-built bundle via `--bundle-path` (directory, zip, or `.cmpatch` artifact). `--platform` is required unless `--fingerprint` is given; a `.cmpatch` carries its own target version and fingerprint, so those flags are rejected with it |
+| `code-push release <app> <contents> <targetBinaryVersion>` | `cmpatch release create` | Pre-built bundle via `--bundle-path` (directory, zip, or `.cmpatch` artifact). `--platform` is required unless `--fingerprint` is given or the named app records its platform; a `.cmpatch` carries its own target version and fingerprint, so those flags are rejected with it |
 | `code-push release-expo` | — | `release-react` auto-detects Expo (`--bundler auto\|metro\|expo`) |
-| `code-push release-native` | — | Binary releases are not registered through the CLI |
+| `code-push release-native` | `cmpatch binary register --artifact <path>` | Registers a store binary's native fingerprint, build metadata, and embedded bundle (see also `binary list` / `binary remove`) |
 | `code-push patch` | `cmpatch release patch` | Rollout, mandatory, description, target binary version |
 | `code-push promote` | `cmpatch release promote` | |
 | `code-push rollback` | `cmpatch release rollback` | |
@@ -251,7 +261,7 @@ does not set a default server URL — store it once with
 | Legacy | `cmpatch release-react` | Notes |
 | --- | --- | --- |
 | `<appName>` positional | `--app` | Or a project default from `cmpatch init` |
-| `<platform>` positional | `--platform` | Required |
+| `<platform>` positional | `--platform` | Optional when the named app records its platform; required with `--deployment-id` alone or a two-app project config |
 | `--deploymentName` / `-d` | `--deployment` | |
 | `--targetBinaryVersion` / `-t` | `--target-binary-version` | Auto-detection from `Info.plist` / `build.gradle` is preserved when omitted |
 | `--description` | `--release-notes` | |

@@ -19,7 +19,7 @@ For integration steps (native wiring, Expo plugin, root wrapper), see [Native se
   </TabItem>
   <TabItem value="capacitor" label="Capacitor">
 
-JavaScript API for `@codemagic/capacitor-patch`, the Capacitor client SDK. Install it with `npm install @codemagic/capacitor-patch`. It is a 0.x release, so its API may still change. The update functions (`sync`, `checkForUpdate`, `downloadUpdate`, `installUpdate`, `notifyAppReady`, `isNextVersionReady`, and others) match the React Native SDK. Use [`start()`](#startoptions) instead of `Patch.wrap()`. `InstallMode` and `CheckFrequency` are exported as in the React Native SDK.
+JavaScript API for `@codemagic/capacitor-patch`, the Capacitor client SDK. Install it with `npm install @codemagic/capacitor-patch`. It is a 0.x release, so its API may still change. The update functions (`sync`, `checkForUpdate`, `downloadUpdate`, `installUpdate`, `notifyAppReady`, `isNextVersionReady`, and others) match the React Native SDK, except that `sync()` resolves to the status alone, without a failure reason. Use [`start()`](#startoptions) instead of `Patch.wrap()`. `InstallMode` and `CheckFrequency` are exported as in the React Native SDK.
 
 For integration steps, see [Native setup](/docs/setup/native-setup-capacitor) and [Checking for updates](/docs/setup/checking-for-updates). For step-by-step control without `start()` or `sync()`, see [Manual control](/docs/setup/manual-control).
 
@@ -37,7 +37,7 @@ For integration steps, see [Native setup](/docs/setup/native-setup-capacitor) an
 - Expo SDK 52+ with a development build (Expo Go is not supported)
 - Android: `minSdkVersion` 23 or later
 - iOS: CocoaPods, or React Native's SwiftPM mode (RN 0.88+, New Architecture); see [React Native SwiftPM mode](/docs/setup/native-setup#ios-swiftpm)
-- Native config keys set at build time: see below
+- Native config keys set at build time, with the option to pass a different deployment key per call: see below
 
 </div>
 
@@ -69,7 +69,7 @@ If native code cannot determine the app binary version (`CFBundleShortVersionStr
 
 | Key | Required | Description |
 | --- | --- | --- |
-| `CodemagicPatchDeploymentKey` | yes | Deployment key from `cmpatch deployment list` |
+| `CodemagicPatchDeploymentKey` | yes | Default deployment key from `cmpatch deployment list`. Used when a call does not pass `deploymentKey` |
 | `CodemagicPatchApiUrl` | yes | Patch API origin (server `SERVER_URL`), e.g. `https://updates.example.com`. The SDK calls `/v1/...` under this host |
 | `CodemagicPatchDownloadBaseUrl` | yes | Artifact origin (server `PUBLIC_BASE_URL`), e.g. `https://storage.example.com/codemagic-patch` |
 | `CodemagicPatchPublicKey` | no | PEM public key when the app enforces release signature verification. Omit it to skip checks; that is not the same as treating releases as signed |
@@ -86,7 +86,7 @@ If native code cannot determine the app binary version (`CFBundleShortVersionStr
 
 | Key in `plugins.CodemagicPatch.{ios,android}` | Required | Description |
 | --- | --- | --- |
-| `deploymentKey` | yes | Deployment key from `cmpatch-capacitor deployment list` |
+| `deploymentKey` | yes | Default deployment key from `cmpatch-capacitor deployment list`. Used when a call does not pass `deploymentKey` |
 | `apiUrl` | yes | Patch API origin (server `SERVER_URL`), e.g. `https://updates.example.com`. The SDK calls `/v1/...` under this host |
 | `downloadBaseUrl` | yes | Artifact origin (server `PUBLIC_BASE_URL`), e.g. `https://storage.example.com/codemagic-patch` |
 | `publicKey` | no | PEM public key for release signature verification. If omitted, signatures are not checked |
@@ -117,12 +117,14 @@ export default Patch.wrap(App, {
 });
 ```
 
-- **Options:** `WrapOptions`, extending `SyncOptions` with `checkFrequency: "ON_APP_START" | "ON_APP_RESUME"` (optional, defaults to `"ON_APP_START"`). Defaults: ordinary updates → `ON_NEXT_RESTART`, mandatory updates → `IMMEDIATE`.
+- **Options:** `WrapOptions`, extending `SyncOptions` with `checkFrequency: "ON_APP_START" | "ON_APP_RESUME"` (optional, defaults to `"ON_APP_START"`) and `onSyncComplete` (optional). Defaults: ordinary updates → `ON_NEXT_RESTART`, mandatory updates → `IMMEDIATE`.
+- **Results:** `onSyncComplete(result)` is called with the [`SyncResult`](#syncresult) of every `sync()` the wrapper starts, `"sync-in-progress"` included, in release builds too.
+- **Deployment key:** `deploymentKey` in `options` is fixed when the component is wrapped. If the app picks the deployment later, such as after sign-in, call `sync({ deploymentKey })` directly instead of using `wrap()`.
 - **Returns:** `WrappedRootComponent`, with the root's props and ref types preserved. Props and refs are forwarded; the root must itself support the ref you pass. Custom static properties such as `App.navigationOptions` are not copied.
 - **Lifecycle:** each mount starts a `sync()`. Overlapping calls, including React Strict Mode's repeated effect or nested wrappers, use the `sync()` concurrency guard. A later remount can start a new check; this is not a once-per-process guarantee.
 - **Foreground checks:** `"ON_APP_RESUME"` checks on mount and on `background`/`inactive` to `active` transitions. Repeated `active` events are ignored; the listener is removed on unmount. `minimumBackgroundDuration` controls installation only, not check frequency.
-- **Scope:** no loading screen, update dialog, or progress/status callbacks. There is no `MANUAL` frequency; use direct `sync(options, onProgress)` without the wrapper for manual checks, progress, and the final status.
-- **Web:** in the web bundle of a universal app, `wrap()` returns `Root` unchanged and checks nothing. Functions that need the native side reject there, and `sync()` resolves `"error"`.
+- **Scope:** no loading screen, update dialog, or progress callback. There is no `MANUAL` frequency; use direct `sync(options, onProgress)` without the wrapper for manual checks and progress.
+- **Web:** in the web bundle of a universal app, `wrap()` returns `Root` unchanged and checks nothing. Functions that need the native side reject there, and `sync()` resolves with status `"error"`.
 
 Because `sync()` calls `notifyAppReady()` first, root mount confirms the running bundle as healthy. If your app must complete asynchronous initialization before confirming readiness, call `sync()` or `notifyAppReady()` yourself after it succeeds instead of using `wrap()`. See [Checking for updates](/docs/setup/checking-for-updates#minimal-integration).
 
@@ -168,7 +170,7 @@ start({
 
 - `start()` calls `sync()`, which calls `notifyAppReady()` first. A crash before `start()` counts toward rollback; a crash after it does not. If your app needs asynchronous initialization before it is usable, call `start()` after that completes.
 - With `ON_APP_RESUME`, a check runs on each transition from `background` or `inactive` to `active`. The plugin emits these transitions natively, so no other plugin is required. `minimumBackgroundDuration` affects installation, not check frequency.
-- Each call starts a `sync()`. Overlapping calls return `"sync-in-progress"`. The latest call's options and check frequency replace earlier ones.
+- Each call starts a `sync()`. Overlapping calls return `"sync-in-progress"`. The latest call's options, including `deploymentKey`, and check frequency replace earlier ones.
 - `start()` has no progress callback or UI. For progress, call `sync(options, onProgress)` or use the [manual APIs](/docs/setup/manual-control).
 
 </div>
@@ -188,7 +190,7 @@ End-to-end update flow: confirm running bundle → check → download → instal
 ```ts
 import { InstallMode, sync } from "@codemagic/react-native-patch";
 
-const status = await sync(
+const { status, failure } = await sync(
   {
     installMode: InstallMode.ON_NEXT_RESTART,
     mandatoryInstallMode: InstallMode.IMMEDIATE,
@@ -197,6 +199,7 @@ const status = await sync(
     /* progress */
   },
 );
+// failure: { code: "NETWORK_ERROR", message: "…" } when status is "error", otherwise null
 ```
 
   </TabItem>
@@ -221,17 +224,21 @@ const status = await sync(
 
 | | |
 | --- | --- |
-| **Returns** | `Promise<SyncStatus>`, see [Sync status](#sync-status) |
-| **Throws** | Never, failures resolve to `"error"` |
-| **Concurrency** | Second call while one is running returns `"sync-in-progress"` |
+| **Returns** | React Native: `Promise<SyncResult>`, see [`SyncResult`](#syncresult). Capacitor: `Promise<SyncStatus>`. See [Sync status](#sync-status) for the status values |
+| **Throws** | Never, failures resolve to the `"error"` status |
+| **Concurrency** | Second call while one is running resolves with status `"sync-in-progress"` |
 
 Calls `notifyAppReady()` first on every invocation. Uses `mandatoryInstallMode` when the remote release is mandatory; otherwise `installMode`. Defaults: non-mandatory → `ON_NEXT_RESTART`, mandatory → `IMMEDIATE`.
 
-If the server offers an update that [previously failed](/docs/troubleshooting) on this device, `sync()` returns `"up-to-date"` without retrying.
+Pass `deploymentKey` in `options` to check a deployment other than the configured default. The SDK does not store `deploymentKey` between calls. Pass the same `deploymentKey` on every update check, or pass it once to `wrap()` or `start()`. Mixing calls with different keys switches the device between deployments and downloads a full bundle each time. The SDK logs one warning per app launch when a check reaches the server under a different key from the previous check.
+
+A valid `deploymentKey` is a non-empty string containing only ASCII letters, digits, `-`, `_`, `.`, and `~`. It cannot be `.` or contain `..`. An invalid `deploymentKey` does not fall back to the default key. It logs a console warning, including in release builds, and `sync()` resolves with status `"error"`. An unknown key is not an error. The server returns 404, and `sync()` resolves with status `"up-to-date"` without logging an error. See [Test a release in production with selected users](/docs/using-patch/preparing-for-production#test-with-selected-users).
+
+If the server offers an update that [previously failed](/docs/troubleshooting) on this device, `sync()` resolves with status `"up-to-date"` without retrying.
 
 ---
 
-### `checkForUpdate()`
+### `checkForUpdate(deploymentKey?)` {#checkforupdate}
 
 Check the server without downloading.
 
@@ -242,6 +249,8 @@ Check the server without downloading.
 import { checkForUpdate } from "@codemagic/react-native-patch";
 
 const result = await checkForUpdate();
+// Or check another deployment for this call:
+const testerResult = await checkForUpdate("ios-staging-deployment-key");
 ```
 
   </TabItem>
@@ -251,6 +260,8 @@ const result = await checkForUpdate();
 import { checkForUpdate } from "@codemagic/capacitor-patch";
 
 const result = await checkForUpdate();
+// Or check another deployment for this call:
+const testerResult = await checkForUpdate("ios-staging-deployment-key");
 ```
 
   </TabItem>
@@ -258,10 +269,11 @@ const result = await checkForUpdate();
 
 | | |
 | --- | --- |
+| **Arguments** | `deploymentKey?: string`. Optional deployment key for this check. Omit to use the configured default key. Not stored between calls |
 | **Returns** | `Promise<UpdateCheckResult>` |
-| **Throws** | `CodemagicPatchError` on network/manifest failures |
+| **Throws** | `CodemagicPatchError` on network or manifest failures, or `INVALID_ARGUMENT` when `deploymentKey` is invalid |
 
-Every result includes `isStoreUpdateAvailable` and `latestBinaryVersion` for store-update prompts when OTA is not offered.
+A valid `deploymentKey` is a non-empty string containing only ASCII letters, digits, `-`, `_`, `.`, and `~`. It cannot be `.` or contain `..`. An invalid `deploymentKey` throws `INVALID_ARGUMENT` instead of falling back to the default key. An unknown key is not an error. The server returns 404, and `checkForUpdate()` returns `{ action: "up-to-date" }`. Every result includes `isStoreUpdateAvailable` and `latestBinaryVersion` for store-update prompts when no OTA update is offered.
 
 ---
 
@@ -276,9 +288,9 @@ const local = await downloadUpdate(result.remotePackage, onProgress);
 | | |
 | --- | --- |
 | **Returns** | `Promise<LocalPackage>` |
-| **Throws** | `CodemagicPatchError`, e.g. `DOWNLOAD_IN_PROGRESS`, `INTEGRITY_ERROR`, `SIGNATURE_MISMATCH` |
+| **Throws** | `CodemagicPatchError`, e.g. `DOWNLOAD_IN_PROGRESS`, `INVALID_UPDATE_TARGET`, `INTEGRITY_ERROR`, `SIGNATURE_MISMATCH` |
 
-`remotePackage` must match the package from the latest `checkForUpdate()` that returned `{ action: "ota-update" }`.
+`remotePackage` must match the latest `checkForUpdate()` result by both `packageHash` and `deploymentKey`. Any newer `checkForUpdate()` call invalidates earlier remote packages.
 
 ---
 
@@ -439,7 +451,7 @@ if (await isNextVersionReady()) {
 | **Returns** | `Promise<boolean>` |
 | **Throws** | Does not throw |
 
-`false` at boot; `true` once `sync()` or `installUpdate()` lands a newer package in the same process. A staged return to the embedded bundle is not reported: reverting clears the pending slot instead of filling it, so this stays `false` even though the next reload switches back to the embedded bundle.
+`false` at boot; `true` once `sync()` or `installUpdate()` lands a newer package in the same process. A staged return to the embedded bundle is not reported: reverting clears the pending slot instead of filling it, so this stays `false` even though the next reload switches back to the embedded bundle. If a later check finds that the running package is already current, such as when the pending release is disabled or the app checks another deployment where the running package is latest, the SDK discards the pending package and `isNextVersionReady()` returns `false` again.
 
 ---
 
@@ -474,6 +486,7 @@ await hydrate();
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
+| `deploymentKey` | `string` | configured default | Deployment key for this call. Not stored between calls. Must be a non-empty string of ASCII letters, digits, `-`, `_`, `.`, and `~`, and cannot be `.` or contain `..` |
 | `installMode` | `InstallMode` | `ON_NEXT_RESTART` | When non-mandatory releases apply |
 | `mandatoryInstallMode` | `InstallMode` | `IMMEDIATE` | When mandatory releases apply |
 | `minimumBackgroundDuration` | `number` | `0` | Min background time (ms) before `ON_NEXT_RESUME` / `ON_NEXT_SUSPEND` activate |
@@ -517,7 +530,7 @@ Exported as a constant object and a TypeScript type of the same name (`import { 
 
 ### Sync status
 
-Values returned by `sync()` (and by `start()` for its first check):
+Status values in [`SyncResult.status`](#syncresult) on React Native, and returned directly by `sync()` and `start()` on Capacitor:
 
 | Status | Meaning |
 | --- | --- |
@@ -525,7 +538,25 @@ Values returned by `sync()` (and by `start()` for its first check):
 | `"update-installed"` | Downloaded and installed (may still be pending activation per install mode) |
 | `"embedded-revert-applied"` | Reverted to the embedded bundle per server manifest |
 | `"sync-in-progress"` | Another `sync()` is already running |
-| `"error"` | Check, download, or install failed (`sync()` does not throw; React Native development builds log the reason with `console.warn`) |
+| `"error"` | Check, download, or install failed. `sync()` never throws. In React Native the result's `failure` says why, and development builds also log it with `console.warn`. An invalid `deploymentKey` logs a console warning in release builds on both SDKs |
+
+### `SyncResult`
+
+React Native only. What `sync()` resolves to, and what `wrap()`'s `onSyncComplete` receives:
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `status` | `SyncStatus` | See [Sync status](#sync-status) |
+| `failure` | [`SyncFailure`](#syncfailure) \| `null` | Why the sync failed, when `status` is `"error"`; `null` otherwise |
+
+### `SyncFailure`
+
+React Native only. Why a `sync()` ended with `"error"`:
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `code` | `CodemagicPatchErrorCode` value \| `"UNKNOWN"` | The [error code](#errors) of the failure, or `"UNKNOWN"` when it carried none |
+| `message` | `string` | The failure's message |
 
 ### `UpdateCheckResult`
 
@@ -590,7 +621,7 @@ Running OTA package identity (from `getRunningBundleUpdateMetadata()`; `null` wh
 
 ## Errors
 
-Low-level APIs throw `CodemagicPatchError` with a `code` field. `sync()` catches errors and returns `"error"` instead.
+Low-level APIs throw `CodemagicPatchError` with a `code` field. `sync()` catches errors and returns the `"error"` status instead; in React Native its result carries the caught code and message as [`failure`](#syncfailure).
 
 | Code | Typical cause |
 | --- | --- |
@@ -600,8 +631,9 @@ Low-level APIs throw `CodemagicPatchError` with a `code` field. `sync()` catches
 | `INTEGRITY_ERROR` | Hash or patch apply failed |
 | `DOWNLOAD_IN_PROGRESS` | Concurrent `downloadUpdate()` |
 | `SYNC_IN_PROGRESS` | Reserved for internal use |
-| `NOT_DOWNLOADED` | `installUpdate()` without prior download |
-| `INVALID_UPDATE_TARGET` | Wrong package passed to `installUpdate()` |
+| `NOT_DOWNLOADED` | `installUpdate()` called before `downloadUpdate()`, or after a later download or failed re-download replaced or cleared this package's download |
+| `INVALID_UPDATE_TARGET` | Package passed to `downloadUpdate()` or `installUpdate()` does not match the latest check result, such as after another check under a different deployment key |
+| `INVALID_ARGUMENT` | Invalid `deploymentKey` passed to `checkForUpdate()`. In Capacitor, also a missing or empty argument on a direct native plugin call |
 
 <SdkTabs>
   <TabItem value="react-native" label="React Native">
@@ -617,7 +649,6 @@ The Capacitor SDK can also throw:
 | --- | --- |
 | `UNSUPPORTED_ON_WEB` | Called on the web platform, for example under `ionic serve` in a browser |
 | `CONFIGURATION_INVALID` | A required `plugins.CodemagicPatch` key is missing or invalid for this platform |
-| `INVALID_ARGUMENT` | A native plugin method was called with a missing or empty argument. Only possible when calling the plugin directly, not through the public API |
 
   </TabItem>
 </SdkTabs>

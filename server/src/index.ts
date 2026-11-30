@@ -51,8 +51,12 @@ export {
 } from "./app/oauthSessionHandlers";
 export {
   createAuthorizationService,
+  TEAM_SCOPED_ACTIONS,
   type AuthorizationService,
   type ResourceScopeLookupResult,
+  type TeamAccessResult,
+  type TeamAccessRole,
+  type TeamScopedAction,
   type VisibleTeamsResult,
 } from "./app/authorizationService";
 export {
@@ -93,6 +97,7 @@ export type {
   AppReadRouteHandler,
   AuditEventWriteHandlerInput,
   AuditEventWriteRouteHandler,
+  BinaryVersionRouteHandlers,
   BuildAppOptions,
   DeploymentClearHandlerResult,
   DeploymentClearRouteHandler,
@@ -114,6 +119,7 @@ export type {
   IamRoleBindingListRouteHandler,
   IamRoleBindingReadHandlerResult,
   IamRoleBindingReadRouteHandler,
+  IamListedRoleBindingRouteModel,
   IamRoleBindingRouteModel,
   IamInvitationCreateHandlerInput,
   IamInvitationCreateHandlerResult,
@@ -167,6 +173,7 @@ export type {
 export {
   createDatabasePool,
   dbMigrations,
+  isQueryTimeoutError,
   migrateDatabase,
   withTransaction,
 } from "./db";
@@ -178,6 +185,7 @@ export type {
 } from "./db";
 export {
   createPostgresAuditRepository,
+  createPostgresBinaryVersionRepository,
   createPostgresIamRepository,
   createPostgresIamInvitationRepository,
   createPostgresIdempotencyRepository,
@@ -193,6 +201,14 @@ export {
   createPostgresWebhookRepository,
 } from "./repositories";
 export type {
+  ActiveJobConflictInfo,
+  BinaryVersionChainChange,
+  BinaryVersionDeliveryChange,
+  BinaryVersionDeliveryReleaseRef,
+  BinaryVersionListEntry,
+  BinaryVersionReconcilePlan,
+  BinaryVersionRecord,
+  BinaryVersionRepository,
   ClaimReleaseJobOptions,
   AuthRepository,
   CreateAppWithDefaultDeploymentsInput,
@@ -225,6 +241,7 @@ export type {
   HeartbeatReleaseJobOptions,
   IamRepository,
   IamInvitationRepository,
+  IamListedRoleBinding,
   IamRoleBinding,
   IamRoleWithPermissions,
   GrantTeamRoleBindingInput,
@@ -249,6 +266,7 @@ export type {
   IdempotencyRepository,
   LatestReleasePackageHash,
   ListAppsForTeamResult,
+  ListBinaryVersionsResult,
   ListDeploymentsForAppResult,
   ListReleasesForDeploymentInput,
   ListReleasesForDeploymentResult,
@@ -268,6 +286,11 @@ export type {
   ReleaseCreationWarning,
   ReleaseArtifactRepository,
   ReleaseLifecycleCreateResult,
+  ReleaseTargetView,
+  RegisterBinaryVersionInput,
+  RegisterBinaryVersionResult,
+  RemoveBinaryVersionInput,
+  RemoveBinaryVersionResult,
   ResolveOAuthAccessTokenResult,
   ResolveOAuthIdentityInput,
   ResolveOAuthIdentityResult,

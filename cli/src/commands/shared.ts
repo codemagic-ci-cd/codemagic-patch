@@ -5,6 +5,7 @@ import type { DnsClient } from "../selfhostDns";
 import type { ProbeTlsName } from "../selfhostTls";
 import type { TcpConnect } from "../selfhostInstall";
 import { isInteractiveOutput, type WritableStream } from "../output";
+import { HttpStatusError } from "../http";
 import { HttpProblemError, ServerFeatureUnavailableError } from "../problem-details";
 import type { BinaryVersionFilterFlags } from "../commandTypes";
 import type { ConfirmFn, PromptFn } from "../prompt";
@@ -222,6 +223,44 @@ export async function withUnavailableFeatureMessage<T>(
   } catch (error) {
     if (error instanceof HttpProblemError && error.responseStatus === 501) {
       throw new ServerFeatureUnavailableError(error, unavailableMessage);
+    }
+
+    throw error;
+  }
+}
+
+/**
+ * The request, with a route the server does not have answered by
+ * `unsupportedMessage`. A server older than the command answers its route with
+ * 404 and the framework's own body, not a problem record; that is reported as a
+ * ServerFeatureUnavailableError, so text output prints the one sentence and
+ * JSON output carries it as the `error` (`reason: "route_not_found"`). A 404
+ * that is a problem record is the route's own answer and passes through, as
+ * does every other outcome.
+ */
+export async function withRequiredServerRoute<T>(
+  request: Promise<T>,
+  unsupportedMessage: string,
+  serverUrl: string,
+  requireFrameworkBody = false,
+): Promise<T> {
+  try {
+    return await request;
+  } catch (error) {
+    if (error instanceof HttpStatusError && error.responseStatus === 404 && (!requireFrameworkBody || error.isMissingRoute())) {
+      throw new ServerFeatureUnavailableError(
+        new HttpProblemError(
+          {
+            detail: unsupportedMessage,
+            reason: "route_not_found",
+            status: 404,
+            title: "Not supported by this server",
+          },
+          404,
+          serverUrl,
+        ),
+        unsupportedMessage,
+      );
     }
 
     throw error;

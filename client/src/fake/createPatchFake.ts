@@ -17,15 +17,20 @@
  * - `restartApp()` resolves but does not reload JS: after it the SDK still
  *   reports the package as ready, not as running. Load the SDK again with a
  *   new fake to test the next launch.
+ * - The server has one release for every deployment key: a check with a
+ *   `deploymentKey` option reports that key and gets the same release.
  */
 
 import type {
   NativeBootState,
+  NativeDiscardPendingUpdateRequest,
   NativeDownloadUpdateRequest,
+  NativeFetchManifestRequest,
   NativeInstallUpdateRequest,
   NativeManifestContext,
   NativeManifestFetchResult,
   NativePackageMetadata,
+  NativeSetPackageDeploymentKeyRequest,
   Spec,
 } from "../NativeCodemagicPatch";
 import type {
@@ -56,11 +61,14 @@ interface ResolvedPackage {
 interface FakeCore {
   bootState: NativeBootState;
   binaryVersion: string;
+  buildTime: number | null;
   deploymentKey: string;
   server: PatchFakeServer;
   failures: Map<PatchFakeMethod, Error>;
-  /** Metadata native can answer for: seeded packages plus everything downloaded since. */
+  /** Metadata native can answer for: seeded packages plus everything installed since. */
   metadata: Map<string, NativePackageMetadata>;
+  /** One download record per hash, as native keeps it; a later download of the hash replaces it. */
+  downloads: Map<string, NativePackageMetadata>;
 }
 
 const cores = new WeakMap<PatchFake, FakeCore>();
@@ -201,29 +209,34 @@ function createCore(seed: PatchFakeSeed): FakeCore {
   return {
     bootState,
     binaryVersion: seed.binaryVersion ?? DEFAULT_BINARY_VERSION,
+    buildTime: seed.buildTime ?? null,
     deploymentKey: seed.deploymentKey ?? DEFAULT_DEPLOYMENT_KEY,
     server: seed.server ?? {},
     failures: new Map(),
     metadata,
+    downloads: new Map(),
   };
 }
 
-function manifestContext(core: FakeCore): NativeManifestContext {
+function manifestContext(core: FakeCore, deploymentKey: string): NativeManifestContext {
   return {
-    deploymentKey: core.deploymentKey,
+    deploymentKey,
     binaryVersion: core.binaryVersion,
+    buildTime: core.buildTime,
     runningPackageHash: core.bootState.runningPackageHash,
+    // An app's own tests have no embedded bundle to model.
+    embeddedPackageHash: null,
     deviceId: DEVICE_ID,
     publicKeyConfigured: false,
   };
 }
 
-function fetchManifestResult(core: FakeCore): NativeManifestFetchResult {
+function fetchManifestResult(core: FakeCore, deploymentKey: string): NativeManifestFetchResult {
   const metaJson =
     core.server.latestBinaryVersion !== undefined
       ? JSON.stringify({ latest_binary_version: core.server.latestBinaryVersion })
       : null;
-  const context = manifestContext(core);
+  const context = manifestContext(core, deploymentKey);
   const release = core.server.release
     ? resolvePackage("server.release", core.server.release)
     : null;
@@ -244,6 +257,9 @@ function fetchManifestResult(core: FakeCore): NativeManifestFetchResult {
       is_mandatory: release.isMandatory,
       rollout_percentage: 100,
       ...(release.releaseNotes !== null ? { release_notes: release.releaseNotes } : {}),
+      ...(core.server.release?.releasedAt !== undefined
+        ? { released_at: core.server.release.releasedAt }
+        : {}),
     }),
     metaJson,
     context,
@@ -266,12 +282,12 @@ function createNativeModule(core: FakeCore): Spec {
         failedInstall: core.bootState.failedInstall ? { ...core.bootState.failedInstall } : null,
       };
     },
-    async fetchManifest() {
+    async fetchManifest(request: NativeFetchManifestRequest) {
       checkFailure("fetchManifest");
       if (core.server.error) {
         throw core.server.error;
       }
-      return fetchManifestResult(core);
+      return fetchManifestResult(core, request.deploymentKey ?? core.deploymentKey);
     },
     async getDeviceId() {
       checkFailure("getDeviceId");
@@ -287,10 +303,10 @@ function createNativeModule(core: FakeCore): Spec {
     },
     async downloadUpdate(request: NativeDownloadUpdateRequest) {
       checkFailure("downloadUpdate");
-      core.metadata.set(request.packageHash, {
+      core.downloads.set(request.packageHash, {
         package_hash: request.packageHash,
         binary_version: core.binaryVersion,
-        deployment_key: core.deploymentKey,
+        deployment_key: request.deploymentKey,
         label: request.metadata.label,
         is_mandatory: request.metadata.isMandatory,
         release_notes: request.metadata.releaseNotes,
@@ -303,12 +319,28 @@ function createNativeModule(core: FakeCore): Spec {
     },
     async installUpdate(request: NativeInstallUpdateRequest) {
       checkFailure("installUpdate");
-      if (!core.metadata.has(request.packageHash)) {
-        throw new Error(`Package ${request.packageHash} was not downloaded.`);
+      const download = core.downloads.get(request.packageHash);
+      if (download?.deployment_key !== request.deploymentKey) {
+        throw Object.assign(
+          new Error(`Package ${request.packageHash} was not downloaded under ${request.deploymentKey}.`),
+          { code: "NOT_DOWNLOADED" },
+        );
       }
+      core.metadata.set(request.packageHash, { ...download });
     },
     async confirmPendingUpdate() {
       checkFailure("confirmPendingUpdate");
+    },
+    async setPackageDeploymentKey(request: NativeSetPackageDeploymentKeyRequest) {
+      checkFailure("setPackageDeploymentKey");
+      const metadata = core.metadata.get(request.packageHash);
+      if (metadata) {
+        metadata.deployment_key = request.deploymentKey;
+        metadata.last_active_reported_at = null;
+      }
+    },
+    async discardPendingUpdate(_request: NativeDiscardPendingUpdateRequest) {
+      checkFailure("discardPendingUpdate");
     },
     async stageEmbeddedRevert() {
       checkFailure("stageEmbeddedRevert");

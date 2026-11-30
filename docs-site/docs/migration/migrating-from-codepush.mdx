@@ -89,7 +89,7 @@ Follow [Install](/docs/install) (or the [Local quickstart](/docs/local-quickstar
 - API URL → `CodemagicPatchApiUrl`
 - Download base URL → `CodemagicPatchDownloadBaseUrl`
 
-Create apps to mirror your CodePush layout (one app per platform is the usual pattern). From your project root, `cmpatch init` connects to the server, signs you in, creates one app per platform, and links the project:
+Create apps to mirror your CodePush layout (one app per platform is the usual pattern). From your project root, `cmpatch init` connects to the server, signs you in, creates one app per platform (recording the platform on each app it creates), and links the project. If you share a single app across both platforms, leave its platform not recorded.
 
 ```bash
 cmpatch init
@@ -102,12 +102,12 @@ cmpatch deployment list --app MyApp-iOS --format table
 - API URL → `apiUrl`
 - Download base URL → `downloadBaseUrl`
 
-Create one app per platform with `cmpatch-capacitor`. To install the CLI, see [Native setup](/docs/setup/native-setup-capacitor#install-the-cli-and-the-sdk).
+Create one app per platform with `cmpatch-capacitor`. Recording the platform lets the server refuse binary registrations or promotions meant for the other platform. To install the CLI, see [Native setup](/docs/setup/native-setup-capacitor#install-the-cli-and-the-sdk).
 
 ```bash
 cmpatch-capacitor login --server-url https://updates.example.com
-cmpatch-capacitor app create --name MyApp-iOS --server-url https://updates.example.com
-cmpatch-capacitor app create --name MyApp-Android --server-url https://updates.example.com
+cmpatch-capacitor app create --name MyApp-iOS --platform ios --server-url https://updates.example.com
+cmpatch-capacitor app create --name MyApp-Android --platform android --server-url https://updates.example.com
 cmpatch-capacitor deployment list --app MyApp-iOS --server-url https://updates.example.com
 ```
 
@@ -171,7 +171,7 @@ For progress UI, user confirmation, or readiness that depends on asynchronous in
   </TabItem>
   <TabItem value="capacitor" label="Capacitor">
 
-Install `@codemagic/capacitor-patch` with `npm install @codemagic/capacitor-patch` and run `npx cap sync`; see [Native setup](/docs/setup/native-setup-capacitor#install-the-cli-and-the-sdk). Then set `deploymentKey`, `apiUrl`, and `downloadBaseUrl` for each platform in `capacitor.config.ts`.
+Install `@codemagic/capacitor-patch` with `npm install @codemagic/capacitor-patch`, set `deploymentKey`, `apiUrl`, and `downloadBaseUrl` for each platform in `capacitor.config.ts`, build your web app, and then run `npx cap sync`; see [Native setup](/docs/setup/native-setup-capacitor#install-the-cli-and-the-sdk).
 
 Replace CodePush automatic sync with a call to `start()` after the first screen renders:
 
@@ -184,7 +184,7 @@ start({
 });
 ```
 
-`start()` is the Capacitor equivalent of the React Native wrapper and accepts the same options. For progress UI or user confirmation, see [Manual control](/docs/setup/manual-control).
+`start()` is the Capacitor equivalent of the React Native wrapper and accepts the same sync and check-frequency options (without React Native's `onSyncComplete`). For progress UI or user confirmation, see [Manual control](/docs/setup/manual-control).
 
   </TabItem>
 </SdkTabs>
@@ -219,7 +219,7 @@ async function onAppStarted() {
 
 // Connect separately to your "Check for updates" button.
 async function onCheckForUpdates() {
-  const status = await Patch.sync();
+  const { status } = await Patch.sync();
   return status; // Use the result in your UI.
 }
 ```
@@ -233,20 +233,20 @@ The legacy HOC discovered methods on the wrapped class component; these were not
 | Legacy behavior | Patch migration |
 | --- | --- |
 | `codePushDownloadDidProgress` | Use `sync(options, onProgress)` for download progress; see [progress and status](/docs/setup/checking-for-updates#download-progress-and-status). |
-| `codePushStatusDidChange` for completion or errors | Await `sync()` and handle its returned status. Patch returns status strings, not CodePush's numeric `SyncStatus` values. |
+| `codePushStatusDidChange` for completion or errors | Pass `onSyncComplete` to `Patch.wrap()`, or await `sync()` and read `status` and `failure` from its result; see [Why a sync failed](/docs/setup/checking-for-updates#why-a-sync-failed). Patch returns status strings, not CodePush's numeric `SyncStatus` values. |
 | `codePushStatusDidChange` for checking / downloading / installing UI | Update your UI around each direct API call; see the [manual example](/docs/setup/manual-control#stage-specific-ui). `sync()` does not expose intermediate status callbacks. |
 | `updateDialog` | Show your own confirmation UI before download or installation using [manual control](/docs/setup/manual-control). |
-| `codePushOnBinaryVersionMismatch` | Use `checkForUpdate()` and its store-version fields; see [store updates](/docs/setup/checking-for-updates#binary-version-mismatch-and-store-updates). `sync()` returns only a status. |
+| `codePushOnBinaryVersionMismatch` | Use `checkForUpdate()` and its store-version fields; see [store updates](/docs/setup/checking-for-updates#binary-version-mismatch-and-store-updates). `sync()`'s result has no store-version fields. |
 | Custom static properties on the wrapped component | `wrap()` does not hoist them. Keep the original component where consumers need its statics, or explicitly expose the properties your integration requires. |
-| Per-call `deploymentKey` override | Not supported by Patch's JS APIs. Configure deployment keys in the native build; see [per-build configuration](/docs/using-patch/preparing-for-production#3-tune-client-sync-by-build). Apps that switch deployments at runtime need to revise that integration. |
+| Per-call `deploymentKey` override | Pass `deploymentKey` to `sync({ deploymentKey })`, `Patch.wrap(App, { deploymentKey })`, or `checkForUpdate(deploymentKey)`. The SDK does not store `deploymentKey` between calls, so pass the same key on every update check. Keep a default key in native config. Disabling the latest release serves the previous enabled release for that binary version. Unlike CodePush, which kept the installed package when every release was disabled, Patch reverts devices to the embedded bundle when every release for that binary version in that deployment is disabled. See [Test a release in production with selected users](/docs/using-patch/preparing-for-production#test-with-selected-users). |
 | `ignoreFailedUpdates` / `rollbackRetryOptions` | No equivalent `sync()` options. Patch's `sync()` skips packages marked `previouslyFailed`; it does not provide CodePush's configurable rollback retry policy. |
 
-Use one owner for automatic checks. When replacing the wrapper with manual lifecycle code, remove `Patch.wrap()` rather than adding a second `sync()` call to observe its work: overlapping calls return `"sync-in-progress"` and do not attach callbacks to the running operation.
+Use one owner for automatic checks. When replacing the wrapper with manual lifecycle code, remove `Patch.wrap()` rather than adding a second `sync()` call to observe its work: overlapping calls resolve with status `"sync-in-progress"` and do not attach callbacks to the running operation.
 
   </TabItem>
   <TabItem value="capacitor" label="Capacitor">
 
-There is no wrapper component. `start()` marks the running bundle as healthy when called, so call it after the first screen renders, or after asynchronous initialization completes. If you replace `start()` with a manual flow, call `notifyAppReady()` on every successful startup. Progress UI, confirmation dialogs, and store update prompts use the same [manual APIs](/docs/setup/manual-control) as React Native. Per-call `deploymentKey` overrides are not supported; set keys in `capacitor.config.ts`.
+There is no wrapper component. `start()` marks the running bundle as healthy when called, so call it after the first screen renders, or after asynchronous initialization completes. If you replace `start()` with a manual flow, call `notifyAppReady()` on every successful startup. Progress UI, confirmation dialogs, and store update prompts use the same [manual APIs](/docs/setup/manual-control) as React Native. To check another deployment at runtime, pass `deploymentKey` to `start({ deploymentKey })`, `sync({ deploymentKey })`, or `checkForUpdate(deploymentKey)`. The key in `capacitor.config.ts` remains required as the default. See [Test a release in production with selected users](/docs/using-patch/preparing-for-production#test-with-selected-users).
 
   </TabItem>
 </SdkTabs>
@@ -370,7 +370,7 @@ See [CI integration](/docs/using-patch/ci-integration).
 - [ ] `start()`, `sync()`, or manual APIs replace CodePush-style sync
 - [ ] Background duration converted to milliseconds
 - [ ] Startup readiness confirmed with `start()`, `sync()`, or `notifyAppReady()`
-- [ ] Unsupported options (per-call `deploymentKey`, rollback retry policy) reviewed
+- [ ] Unsupported options (rollback retry policy) reviewed
 - [ ] CI secrets and release commands updated to `cmpatch-capacitor`, with an exact `--target-binary-version`
 - [ ] New store/internal binary shipped; OTA tested on Staging before Production
 

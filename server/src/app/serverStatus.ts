@@ -90,8 +90,17 @@ export async function collectServerStatus(
       ? checks.latest_release.version
       : null;
 
+  const { disk } = checks;
+  const { topology } = collectors;
+  const lowDisk = (topology.database === "bundled" || topology.storage === "bundled")
+    && disk.status === "ok" && disk.total_bytes > 0 && disk.free_bytes / disk.total_bytes < 0.15;
+  const failing = [checks.database, checks.download_url, checks.storage]
+    .some((probe) => probe.status === "error");
+
   return {
     checks,
+    verdict: failing ? "failing" : "ok",
+    warnings: lowDisk ? [{ code: "low-disk", detail: "Less than 15% of the server disk is free." }] : [],
     topology: collectors.topology,
     version: {
       running,

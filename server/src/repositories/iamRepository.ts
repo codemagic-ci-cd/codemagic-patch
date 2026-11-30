@@ -9,6 +9,7 @@ import type {
   RoleBindingId,
   RoleDefinition,
   RoleDefinitionId,
+  RoleBindingRestriction,
   TeamId,
   UserAccount,
   UserId,
@@ -237,10 +238,15 @@ export type GetTeamRoleBindingResult =
       reason: "role_binding_not_found";
     };
 
+/** A binding as the member list reports it, with what cannot be done to it. */
+export interface IamListedRoleBinding extends IamRoleBinding {
+  restriction: RoleBindingRestriction | null;
+}
+
 export type ListTeamRoleBindingsResult =
   | {
       outcome: "found";
-      roleBindings: IamRoleBinding[];
+      roleBindings: IamListedRoleBinding[];
     }
   | {
       outcome: "not_found";
@@ -463,7 +469,14 @@ export function createPostgresIamRepository(
         };
       }
 
-      const result = await pool.query<RoleBindingDetailsRow>(
+      // The owners are counted in the same statement, without a lock: the
+      // list is advice, and the mutations recount under their lock.
+      const result = await pool.query<
+        RoleBindingDetailsRow & {
+          counted_owner: boolean;
+          counted_owner_count: string;
+        }
+      >(
         `
           SELECT
             rb.*,
@@ -471,7 +484,9 @@ export function createPostgresIamRepository(
             rd.display_name AS role_display_name,
             u.email AS user_email,
             u.display_name AS user_display_name,
-            u.owner_team_id AS user_owner_team_id
+            u.owner_team_id AS user_owner_team_id,
+            ${COUNTED_OWNER_SQL} AS counted_owner,
+            COUNT(*) FILTER (WHERE ${COUNTED_OWNER_SQL}) OVER () AS counted_owner_count
           FROM role_binding rb
           JOIN role_definition rd ON rd.id = rb.role_definition_id
           JOIN user_account u ON u.id = rb.principal_id
@@ -480,12 +495,18 @@ export function createPostgresIamRepository(
             AND rb.scope_id = $1
           ORDER BY u.email ASC, rd.key ASC, rb.id ASC
         `,
-        [teamId],
+        [teamId, OWNER_ROLE_DEFINITION_ID],
       );
 
       return {
         outcome: "found",
-        roleBindings: result.rows.map(toIamRoleBinding),
+        roleBindings: result.rows.map((row) => ({
+          ...toIamRoleBinding(row),
+          restriction:
+            row.counted_owner && Number(row.counted_owner_count) <= 1
+              ? LAST_OWNER_RESTRICTION
+              : null,
+        })),
       };
     },
 
@@ -1008,7 +1029,24 @@ async function insertRoleBindingIfMissing(
  * The owners the last-owner guard counts: active, and honored in this team.
  * An owner binding held by another team's service account grants nothing
  * (see app/serviceAccount.ts), so it is not an owner to be left with.
+ *
+ * Over a team role binding `rb` and its user `u`, with the owner role id as
+ * `$2`. Both the guard (lockActiveOwnerBindings) and the member list's
+ * restriction use it, so the list cannot promise what the guard refuses.
  */
+const COUNTED_OWNER_SQL = `(
+  rb.role_definition_id = $2
+  AND u.status = 'active'
+  AND (u.owner_team_id IS NULL OR u.owner_team_id = rb.scope_id)
+)`;
+
+const LAST_OWNER_RESTRICTION: RoleBindingRestriction = {
+  blocked: ["remove", "change_role"],
+  code: "last_owner",
+  detail:
+    "This is the team's only owner. Make another member an owner before removing this one or changing its role.",
+};
+
 async function lockActiveOwnerBindings(
   pool: Queryable,
   teamId: TeamId,
@@ -1019,14 +1057,12 @@ async function lockActiveOwnerBindings(
       FROM role_binding rb
       JOIN user_account u ON u.id = rb.principal_id
       WHERE rb.principal_type = 'user'
-        AND rb.role_definition_id = $1
         AND rb.scope_type = 'team'
-        AND rb.scope_id = $2
-        AND u.status = 'active'
-        AND (u.owner_team_id IS NULL OR u.owner_team_id = rb.scope_id)
+        AND rb.scope_id = $1
+        AND ${COUNTED_OWNER_SQL}
       FOR UPDATE OF rb
     `,
-    [OWNER_ROLE_DEFINITION_ID, teamId],
+    [teamId, OWNER_ROLE_DEFINITION_ID],
   );
 
   return result.rows;

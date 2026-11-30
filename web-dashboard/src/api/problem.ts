@@ -28,6 +28,7 @@ export type ProblemBehavior =
   | "blocking-job"
   | "release-conflict"
   | "duplicate-release"
+  | "platform-mismatch"
   | "rollback-no-op"
   | "name-conflict"
   | "last-owner"
@@ -56,6 +57,7 @@ const KNOWN_TYPE_SUFFIXES: Record<ProblemTypeSuffix, true> = {
   "active-release-job": true,
   "authentication-required": true,
   "app-conflict": true,
+  "binary-version-conflict": true,
   "duplicate-release": true,
   "fingerprint-disagreement": true,
   "forbidden": true,
@@ -66,9 +68,11 @@ const KNOWN_TYPE_SUFFIXES: Record<ProblemTypeSuffix, true> = {
   "invitation-not-pending": true,
   "invalid-status-transition": true,
   "not-found": true,
+  "platform-mismatch": true,
   "release-conflict": true,
   "role-not-supported": true,
   "rollback-no-op": true,
+  "rollback-target-changed": true,
   "status-transition-conflict": true,
   "team-conflict": true,
   "last-owner": true,
@@ -237,10 +241,14 @@ function behaviorForTypeSuffix(typeSuffix: ProblemTypeSuffix): ProblemBehavior {
       return "invalid-status-transition";
     case "active-release-job":
       return "blocking-job";
+    case "rollback-target-changed":
     case "release-conflict":
       return "release-conflict";
     case "duplicate-release":
       return "duplicate-release";
+    case "platform-mismatch":
+      return "platform-mismatch";
+    case "binary-version-conflict":
     case "fingerprint-disagreement":
       return "generic";
     case "rollback-no-op":

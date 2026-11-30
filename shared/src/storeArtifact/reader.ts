@@ -1,22 +1,27 @@
 // Store-artifact reader — specs/build-metadata.md §7. Opens an `.xcarchive`
 // directory, `.ipa`, `.apk` or `.aab`, selects the application, reads the
-// binary version and the build-metadata file at the React Native layout, and
-// runs the shared parser. Nothing is extracted to disk and no executable runs.
+// binary version and the build-metadata file at the selected framework's
+// layout, and runs the shared parser; on request it also reads the embedded
+// tree into memory (§7.6). Nothing is extracted to disk and no executable runs.
 
 import { lstat, readdir, readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 
 import {
   BuildMetadataError,
+  BUILD_METADATA_LAYOUTS,
+  isIgnoredByPackageHash,
+  isInsideLayout,
   parseBuildMetadata,
-  REACT_NATIVE_BUILD_METADATA_LAYOUTS,
+  type BuildMetadataFramework,
   type BuildMetadataLayout,
   type BuildMetadataV1,
 } from "../buildMetadata";
 import { describeValue } from "../describeValue";
 import {
-  readBinaryXmlVersionName,
-  readProtoXmlVersionName,
+  readBinaryXmlManifest,
+  readProtoXmlManifest,
+  type ManifestVersionCode,
   type ManifestVersionName,
 } from "./androidManifest";
 import { ArtifactDecodeError, StoreArtifactError } from "./errors";
@@ -29,7 +34,11 @@ export type StoreArtifactKind = "aab" | "apk" | "ipa" | "xcarchive";
 export type StoreArtifactMetadata = {
   platform: StoreArtifactPlatform;
   binaryVersion: string;
+  /** `CFBundleVersion` on iOS, `android:versionCode` on Android; null when absent or unsupported. */
+  buildNumber: string | null;
   metadataPresent: boolean;
+  /** The record's `buildTime` (Unix milliseconds); null when it has none or there is no file. */
+  buildTime: number | null;
   fingerprint: string | null;
   fingerprintEngine: string | null;
   embeddedPackageHash: string | null;
@@ -38,12 +47,25 @@ export type StoreArtifactMetadata = {
   sha256: string | null;
 };
 
+/** One file of the embedded tree: its path relative to the payload root and its bytes. */
+export type EmbeddedTreeFile = { path: string; bytes: Uint8Array };
+
+export type StoreArtifactWithEmbeddedTree = StoreArtifactMetadata & {
+  /** Sorted by the UTF-8 bytes of the path; null when there is no record or its embedded pair is null. */
+  embeddedTree: EmbeddedTreeFile[] | null;
+};
+
 /** Size limits for the files the reader decodes; anything larger is invalid. */
 export const STORE_ARTIFACT_LIMITS = {
   buildMetadataBytes: 8 * 1024 * 1024,
   infoPlistBytes: 4 * 1024 * 1024,
   manifestBytes: 8 * 1024 * 1024,
+  /** All files of the embedded tree together. A guard against a damaged artifact, not a product limit. */
+  embeddedTreeBytes: 1024 * 1024 * 1024,
 } as const;
+
+/** How many paths a path-set mismatch names on each side. */
+const MISMATCH_PATHS_SHOWN = 5;
 
 const KIND_BY_EXTENSION: Readonly<Record<string, StoreArtifactKind>> = {
   ".aab": "aab",
@@ -53,13 +75,51 @@ const KIND_BY_EXTENSION: Readonly<Record<string, StoreArtifactKind>> = {
 };
 
 type MetadataOutcome = { record: BuildMetadataV1 | null };
+type ArtifactContents = { metadata: StoreArtifactMetadata; tree: EmbeddedTreeFile[] | null };
+
+export type StoreArtifactOptions = {
+  /**
+   * Which framework's layout to read (§7.1 rule 2): where the metadata file
+   * is and what its `embeddedFiles` may list. React Native when omitted. The
+   * reader never infers it from the artifact.
+   */
+  framework?: BuildMetadataFramework;
+};
 
 /**
  * Read a store artifact's binary version and build metadata. Resolves with
  * `metadataPresent: false` only when the metadata file is truly absent at the
  * layout's location; every other problem rejects with a StoreArtifactError.
  */
-export async function readStoreArtifact(artifactPath: string): Promise<StoreArtifactMetadata> {
+export async function readStoreArtifact(
+  artifactPath: string,
+  options: StoreArtifactOptions = {},
+): Promise<StoreArtifactMetadata> {
+  return (await openStoreArtifact(artifactPath, options, false)).metadata;
+}
+
+/**
+ * `readStoreArtifact`, plus the embedded tree of a record with a non-null
+ * embedded pair (§7.6): every file of the layout's tree, read from the
+ * artifact. Rejects with `embedded-files-mismatch` when the extracted paths are
+ * not exactly `embeddedFiles`. It does not hash the tree.
+ */
+export async function readStoreArtifactWithEmbeddedTree(
+  artifactPath: string,
+  options: StoreArtifactOptions = {},
+): Promise<StoreArtifactWithEmbeddedTree> {
+  const { metadata, tree } = await openStoreArtifact(artifactPath, options, true);
+  if (tree !== null && metadata.embeddedFiles !== null) {
+    assertSamePaths(artifactPath, tree, metadata.embeddedFiles);
+  }
+  return { ...metadata, embeddedTree: tree };
+}
+
+async function openStoreArtifact(
+  artifactPath: string,
+  options: StoreArtifactOptions,
+  withTree: boolean,
+): Promise<ArtifactContents> {
   const kind = KIND_BY_EXTENSION[path.extname(artifactPath).toLowerCase()];
   if (kind === undefined) {
     throw new StoreArtifactError(
@@ -69,7 +129,7 @@ export async function readStoreArtifact(artifactPath: string): Promise<StoreArti
     );
   }
   const platform: StoreArtifactPlatform = kind === "apk" || kind === "aab" ? "android" : "ios";
-  const layout = REACT_NATIVE_BUILD_METADATA_LAYOUTS[platform];
+  const layout = BUILD_METADATA_LAYOUTS[options.framework ?? "react-native"][platform];
 
   try {
     const stats = await stat(artifactPath);
@@ -84,12 +144,36 @@ export async function readStoreArtifact(artifactPath: string): Promise<StoreArti
     }
 
     if (kind === "xcarchive") {
-      return await readXcarchive(artifactPath, layout);
+      return await readXcarchive(artifactPath, layout, withTree);
     }
-    return await readZipArtifact(artifactPath, kind, layout);
+    return await readZipArtifact(artifactPath, kind, layout, withTree);
   } catch (error) {
     throw toStoreArtifactError(error, artifactPath);
   }
+}
+
+function assertSamePaths(artifactPath: string, tree: EmbeddedTreeFile[], embeddedFiles: string[]): void {
+  const extracted = new Set(tree.map((file) => file.path));
+  const recorded = new Set(embeddedFiles);
+  const missing = embeddedFiles.filter((file) => !extracted.has(file));
+  const extra = tree.map((file) => file.path).filter((file) => !recorded.has(file));
+  if (missing.length === 0 && extra.length === 0) {
+    return;
+  }
+  const sides = [
+    missing.length > 0 ? `listed in embeddedFiles but not in the artifact: ${describePaths(missing)}` : null,
+    extra.length > 0 ? `in the artifact but not in embeddedFiles: ${describePaths(extra)}` : null,
+  ];
+  throw new StoreArtifactError(
+    "embedded-files-mismatch",
+    artifactPath,
+    `the embedded tree does not match embeddedFiles; ${sides.filter((side) => side !== null).join("; ")}`,
+  );
+}
+
+function describePaths(paths: string[]): string {
+  const shown = paths.slice(0, MISMATCH_PATHS_SHOWN).map((file) => describeValue(file, 600)).join(", ");
+  return paths.length > MISMATCH_PATHS_SHOWN ? `${shown} and ${paths.length - MISMATCH_PATHS_SHOWN} more` : shown;
 }
 
 function toStoreArtifactError(error: unknown, artifactPath: string): unknown {
@@ -145,19 +229,23 @@ async function readZipArtifact(
   artifactPath: string,
   kind: "aab" | "apk" | "ipa",
   layout: BuildMetadataLayout,
-): Promise<StoreArtifactMetadata> {
+  withTree: boolean,
+): Promise<ArtifactContents> {
   const directory = await openZipArchive(artifactPath);
   try {
     let appRoot: string;
     let binaryVersion: string;
+    let buildNumber: string | null;
 
     if (kind === "ipa") {
       appRoot = selectIpaApplication(directory, artifactPath);
       const infoPlist = requireZipFile(directory, `${appRoot}Info.plist`);
-      binaryVersion = iosVersion(
+      const parsed = iosVersionInfo(
         parsePlist(await directory.read(infoPlist, STORE_ARTIFACT_LIMITS.infoPlistBytes)),
         artifactPath,
       );
+      binaryVersion = parsed.binaryVersion;
+      buildNumber = parsed.buildNumber;
     } else {
       appRoot = kind === "aab" ? "base/" : "";
       const manifestPath = kind === "aab" ? "base/manifest/AndroidManifest.xml" : "AndroidManifest.xml";
@@ -165,15 +253,18 @@ async function readZipArtifact(
         requireZipFile(directory, manifestPath),
         STORE_ARTIFACT_LIMITS.manifestBytes,
       );
-      binaryVersion = androidVersion(
-        kind === "aab" ? readProtoXmlVersionName(manifest) : readBinaryXmlVersionName(manifest),
-        artifactPath,
-      );
+      const parsed = kind === "aab" ? readProtoXmlManifest(manifest) : readBinaryXmlManifest(manifest);
+      binaryVersion = androidVersion(parsed.versionName, artifactPath);
+      buildNumber = androidBuildNumber(parsed.versionCode);
     }
 
     const { record } = await readZipMetadata(directory, `${appRoot}${layout.metadataPath}`, layout);
+    const tree =
+      withTree && record?.embeddedPackageHash != null
+        ? await readZipTree(directory, `${appRoot}${layout.payloadRoot}`, layout)
+        : null;
     const sha256 = await directory.sha256();
-    return result(kind === "ipa" ? "ios" : "android", binaryVersion, record, sha256);
+    return { metadata: result(kind === "ipa" ? "ios" : "android", binaryVersion, buildNumber, record, sha256), tree };
   } finally {
     await directory.close();
   }
@@ -245,12 +336,82 @@ async function readZipMetadata(
   return { record: parseBuildMetadata(bytes, layout) };
 }
 
+/**
+ * The tree under `payloadRoot` (§7.6). Names are matched as decoded UTF-8; an
+ * undecodable name under the payload root cannot be told apart from a tree file.
+ */
+async function readZipTree(
+  directory: ZipArchive,
+  payloadRoot: string,
+  layout: BuildMetadataLayout,
+): Promise<EmbeddedTreeFile[]> {
+  // A zip names a directory with a trailing slash, so an entry at the payload
+  // root or above it without one is a link, a file or a special entry there.
+  const segments = payloadRoot.split("/").filter(Boolean);
+  for (let depth = 1; depth <= segments.length; depth += 1) {
+    const name = segments.slice(0, depth).join("/");
+    const entry = directory.byName.get(name);
+    if (entry !== undefined && entry.kind !== "directory") {
+      throw new ArtifactDecodeError(`${name} is ${entry.kind === "symlink" ? "a symbolic link" : "not a directory"}`);
+    }
+  }
+
+  const rootBytes = Buffer.from(payloadRoot, "utf8");
+  const budget = treeBudget();
+  const tree: EmbeddedTreeFile[] = [];
+  for (const entry of directory.entries) {
+    if (entry.name === null) {
+      if (entry.entry.fileNameRaw.subarray(0, rootBytes.length).equals(rootBytes)) {
+        throw new ArtifactDecodeError(`an entry name under ${payloadRoot} is not valid UTF-8`);
+      }
+      continue;
+    }
+    if (!entry.name.startsWith(payloadRoot) || entry.kind === "directory") {
+      continue;
+    }
+    const relative = entry.name.slice(payloadRoot.length);
+    if (isIgnoredByPackageHash(relative)) {
+      continue;
+    }
+    const inTree = isInsideLayout(relative, layout);
+    if (!inTree && !mayHoldTreePaths(relative, layout)) {
+      continue;
+    }
+    requireRegularZipFile(entry, entry.name);
+    if (!inTree) {
+      continue;
+    }
+    budget.take(entry.entry.uncompressedSize);
+    tree.push({ path: relative, bytes: await directory.read(entry, entry.entry.uncompressedSize) });
+  }
+  return sortTree(tree);
+}
+
+function treeBudget(): { take(bytes: number): void } {
+  let remaining: number = STORE_ARTIFACT_LIMITS.embeddedTreeBytes;
+  return {
+    take(bytes) {
+      remaining -= bytes;
+      if (remaining < 0) {
+        throw new ArtifactDecodeError(
+          `the embedded tree is over the ${STORE_ARTIFACT_LIMITS.embeddedTreeBytes}-byte limit`,
+        );
+      }
+    },
+  };
+}
+
+function sortTree(tree: EmbeddedTreeFile[]): EmbeddedTreeFile[] {
+  return tree.sort((left, right) => Buffer.compare(Buffer.from(left.path, "utf8"), Buffer.from(right.path, "utf8")));
+}
+
 // -------------------------------------------------------------- xcarchive ---
 
 async function readXcarchive(
   archivePath: string,
   layout: BuildMetadataLayout,
-): Promise<StoreArtifactMetadata> {
+  withTree: boolean,
+): Promise<ArtifactContents> {
   const archiveReal = await realpath(archivePath);
   const appPath = await selectXcarchiveApplication(archivePath);
 
@@ -263,11 +424,82 @@ async function readXcarchive(
   if (infoPlist === null) {
     throw new ArtifactDecodeError(`${path.relative(archivePath, appPath)}/Info.plist is missing`);
   }
-  const binaryVersion = iosVersion(parsePlist(infoPlist), archivePath);
+  const { binaryVersion, buildNumber } = iosVersionInfo(parsePlist(infoPlist), archivePath);
 
   const metadata = await readRegularFile(appReal, layout.metadataPath, STORE_ARTIFACT_LIMITS.buildMetadataBytes);
   const record = metadata === null ? null : parseBuildMetadata(metadata, layout);
-  return result("ios", binaryVersion, record, null);
+  const tree = withTree && record?.embeddedPackageHash != null ? await readDirectoryTree(appReal, layout) : null;
+  return { metadata: result("ios", binaryVersion, buildNumber, record, null), tree };
+}
+
+/**
+ * The tree under the layout's payload root inside the application directory
+ * (§7.6). Only directories that can hold tree paths are walked; a symbolic
+ * link or special entry where a tree path or one of its directories would be
+ * is an error, never followed.
+ */
+async function readDirectoryTree(appReal: string, layout: BuildMetadataLayout): Promise<EmbeddedTreeFile[]> {
+  const budget = treeBudget();
+  const tree: EmbeddedTreeFile[] = [];
+  const rootPath = path.join(appReal, ...layout.payloadRoot.split("/").filter(Boolean));
+  if (layout.payloadRoot !== "") {
+    const stats = await lstatOrNull(rootPath);
+    if (stats === null) {
+      return tree;
+    }
+    if (!stats.isDirectory()) {
+      throw new ArtifactDecodeError(`${layout.payloadRoot} is ${describeEntry(stats)}`);
+    }
+  }
+
+  const walk = async (relativeDirectory: string): Promise<void> => {
+    const names = await readdir(path.join(rootPath, ...relativeDirectory.split("/").filter(Boolean)));
+    for (const name of names) {
+      const relative = relativeDirectory === "" ? name : `${relativeDirectory}/${name}`;
+      if (isIgnoredByPackageHash(relative)) continue;
+      const inTree = isInsideLayout(relative, layout);
+      const holdsTree = mayHoldTreePaths(relative, layout);
+      if (!inTree && !holdsTree) continue;
+      const entryPath = `${layout.payloadRoot}${relative}`;
+      const stats = await lstat(path.join(rootPath, ...relative.split("/")));
+      if (stats.isDirectory()) {
+        if (holdsTree) await walk(relative);
+        continue;
+      }
+      if (!stats.isFile()) {
+        throw new ArtifactDecodeError(`${entryPath} is ${describeEntry(stats)}`);
+      }
+      if (!inTree) continue;
+      budget.take(stats.size);
+      const bytes = await readRegularFile(appReal, entryPath, stats.size);
+      if (bytes === null) {
+        throw new ArtifactDecodeError(`${entryPath} disappeared while it was read`);
+      }
+      tree.push({ path: relative, bytes });
+    }
+  };
+  await walk("");
+  return sortTree(tree);
+}
+
+/**
+ * Whether a directory at `relative` can contain a path the layout's tree
+ * admits: it leads to an included path, or lies inside an included directory.
+ */
+function mayHoldTreePaths(relative: string, layout: BuildMetadataLayout): boolean {
+  if (layout.includedPaths === "all") {
+    return true;
+  }
+  const directory = `${relative}/`;
+  return layout.includedPaths.some(
+    (included) => included.startsWith(directory) || (included.endsWith("/") && directory.startsWith(included)),
+  );
+}
+
+function describeEntry(stats: { isSymbolicLink(): boolean; isDirectory(): boolean; isFile(): boolean }): string {
+  if (stats.isSymbolicLink()) return "a symbolic link";
+  if (stats.isDirectory()) return "a directory";
+  return stats.isFile() ? "a regular file" : "not a regular file";
 }
 
 /**
@@ -353,9 +585,7 @@ async function readRegularFile(
     return null;
   }
   if (!stats.isFile()) {
-    throw new ArtifactDecodeError(
-      `${relativePath} is ${stats.isSymbolicLink() ? "a symbolic link" : stats.isDirectory() ? "a directory" : "not a regular file"}`,
-    );
+    throw new ArtifactDecodeError(`${relativePath} is ${describeEntry(stats)}`);
   }
   const rootReal = await realpath(root);
   if (!isWithin(rootReal, await realpath(filePath))) {
@@ -390,7 +620,10 @@ function dictValue(value: unknown, key: string): unknown {
   return isPlistDictionary(value) ? value[key] : undefined;
 }
 
-function iosVersion(infoPlist: unknown, artifactPath: string): string {
+function iosVersionInfo(
+  infoPlist: unknown,
+  artifactPath: string,
+): { binaryVersion: string; buildNumber: string | null } {
   if (!isPlistDictionary(infoPlist)) {
     throw new ArtifactDecodeError("the application's Info.plist is not a dictionary");
   }
@@ -409,7 +642,14 @@ function iosVersion(infoPlist: unknown, artifactPath: string): string {
       "CFBundleShortVersionString in the application's Info.plist is not a string",
     );
   }
-  return version;
+  const rawBuildNumber = infoPlist.CFBundleVersion;
+  const buildNumber =
+    typeof rawBuildNumber === "string" && rawBuildNumber !== "" ? rawBuildNumber : null;
+  return { binaryVersion: version, buildNumber };
+}
+
+function androidBuildNumber(versionCode: ManifestVersionCode): string | null {
+  return versionCode.kind === "integer" ? versionCode.value : null;
 }
 
 function androidVersion(versionName: ManifestVersionName, artifactPath: string): string {
@@ -443,11 +683,14 @@ function androidVersion(versionName: ManifestVersionName, artifactPath: string):
 function result(
   platform: StoreArtifactPlatform,
   binaryVersion: string,
+  buildNumber: string | null,
   record: BuildMetadataV1 | null,
   sha256: string | null,
 ): StoreArtifactMetadata {
   return {
     binaryVersion,
+    buildNumber,
+    buildTime: record?.buildTime ?? null,
     embeddedFiles: record?.embeddedFiles ?? null,
     embeddedPackageHash: record?.embeddedPackageHash ?? null,
     fingerprint: record?.fingerprint ?? null,

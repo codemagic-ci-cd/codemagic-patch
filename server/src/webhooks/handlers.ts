@@ -135,11 +135,11 @@ export function createWebhookHandlers(
     },
 
     list(teamId) {
-      return repository.listEndpointsForTeam(teamId as TeamId);
+      return repository.listEndpointsForTeam(teamId as TeamId, now());
     },
 
     get(webhookId) {
-      return repository.getEndpoint(webhookId as WebhookEndpointId);
+      return repository.getEndpoint(webhookId as WebhookEndpointId, now());
     },
 
     async update(input) {
@@ -165,7 +165,7 @@ export function createWebhookHandlers(
         return result;
       }
 
-      const webhook = await repository.getEndpoint(id);
+      const webhook = await repository.getEndpoint(id, now());
 
       return {
         outcome: "updated",
@@ -186,9 +186,12 @@ export function createWebhookHandlers(
         return null;
       }
 
-      const webhook = await repository.getEndpoint(id);
+      const webhook = await repository.getEndpoint(id, now());
 
-      return { secret, webhook: webhook ?? { endpoint: rotated, lastDelivery: null } };
+      return {
+        secret,
+        webhook: webhook ?? { endpoint: rotated, lastDelivery: null },
+      };
     },
 
     async test(webhookId) {

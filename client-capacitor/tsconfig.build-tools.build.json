@@ -1,0 +1,16 @@
+{
+  // Emits build-tools/ as CommonJS, which is what a `.js` file is in this package
+  // (package.json has no "type"), so bin/build-metadata.cjs can require it.
+  "extends": "./tsconfig.build-tools.json",
+  "compilerOptions": {
+    "module": "commonjs",
+    "moduleResolution": "node10",
+    "noEmit": false,
+    "declaration": false,
+    "sourceMap": false,
+    "inlineSources": false,
+    "rootDir": "build-tools",
+    "outDir": "dist/build-tools"
+  },
+  "exclude": ["build-tools/**/*.test.ts", "build-tools/testSupport.ts"]
+}

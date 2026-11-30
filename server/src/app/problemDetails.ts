@@ -21,6 +21,7 @@ export type ProblemTypeSuffix =
   | "active-release-job"
   | "authentication-required"
   | "app-conflict"
+  | "binary-version-conflict"
   | "duplicate-release"
   | "fingerprint-disagreement"
   | "forbidden"
@@ -33,10 +34,14 @@ export type ProblemTypeSuffix =
   | "invitation-not-pending"
   | "invalid-status-transition"
   | "not-found"
+  | "platform-mismatch"
   | "release-conflict"
   | "role-binding-exists"
   | "role-not-supported"
   | "service-account-conflict"
+  | "slack-app-in-use"
+  | "slack-not-connected"
+  | "rollback-target-changed"
   | "rollback-no-op"
   | "status-transition-conflict"
   | "team-conflict"
@@ -114,6 +119,10 @@ function problemTitleForType(
     return "App already exists";
   }
 
+  if (typeSuffix === "binary-version-conflict") {
+    return "Binary version conflict";
+  }
+
   if (typeSuffix === "duplicate-release") {
     return "Duplicate release";
   }
@@ -162,6 +171,10 @@ function problemTitleForType(
     return "Resource not found";
   }
 
+  if (typeSuffix === "platform-mismatch") {
+    return "Platform mismatch";
+  }
+
   if (typeSuffix === "release-conflict") {
     return "Active rollout blocks new release";
   }
@@ -173,6 +186,8 @@ function problemTitleForType(
   if (typeSuffix === "role-not-supported") {
     return "Role not supported";
   }
+
+  if (typeSuffix === "rollback-target-changed") return "Rollback target changed";
 
   if (typeSuffix === "rollback-no-op") {
     return "Rollback target is already live";
@@ -192,6 +207,14 @@ function problemTitleForType(
 
   if (typeSuffix === "service-account-conflict") {
     return "Service account conflict";
+  }
+
+  if (typeSuffix === "slack-app-in-use") {
+    return "Slack app in use";
+  }
+
+  if (typeSuffix === "slack-not-connected") {
+    return "Slack not connected";
   }
 
   if (typeSuffix === "validation-error") {

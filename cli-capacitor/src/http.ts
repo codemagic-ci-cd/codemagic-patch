@@ -50,6 +50,35 @@ export class RequestNetworkError extends Error {
   }
 }
 
+/**
+ * A failed response whose body is not a problem record. Its message is the one a
+ * plain Error carried before (`Request failed with HTTP <status>: <body>`); the
+ * status is kept so a caller can tell a route the server does not have (404 with
+ * the framework's own body) from a problem the route returned.
+ */
+export class HttpStatusError extends Error {
+  readonly responseStatus: number;
+
+  constructor(responseStatus: number, private readonly body: string) {
+    super(
+      `Request failed with HTTP ${responseStatus}${body.length > 0 ? `: ${body}` : ""}`,
+    );
+    this.name = "HttpStatusError";
+    this.responseStatus = responseStatus;
+  }
+
+  isMissingRoute(): boolean {
+    if (this.responseStatus !== 404) return false;
+    try {
+      const response = JSON.parse(this.body);
+      return response?.statusCode === 404 && response.error === "Not Found"
+        && typeof response.message === "string" && /^Route .+ not found$/.test(response.message);
+    } catch {
+      return false;
+    }
+  }
+}
+
 function originOf(url: string): string {
   try {
     return new URL(url).origin;
@@ -174,9 +203,7 @@ export async function request(
         throw new HttpProblemError(body as Record<string, unknown>, response.status);
       }
 
-      throw new Error(
-        `Request failed with HTTP ${response.status}${text.length > 0 ? `: ${text}` : ""}`,
-      );
+      throw new HttpStatusError(response.status, text);
     }
 
     if (text.length === 0) {

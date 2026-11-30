@@ -12,6 +12,11 @@
 //    `CodemagicPatchAppStateChange` event instead of `AppState` from "react-native" —
 //    see specs/adr/0013-native-app-state-events.md. Native emits RN's own `AppState`
 //    value names, so `handleAppStateTransition` and everything it drives is unchanged.
+//
+// `buildTime` in the initial state follows the same file at the internal monorepo's commit
+// a91334717c3e925095746946c6ce768bf36bb34a (CMP-176). The deployment-key fields of the
+// initial state and `queueRunningPackageReport` belong to the per-call deployment key
+// (see ./types.ts).
 
 import type { PackageMetadata } from '../definitions';
 import CodemagicPatch from '../nativeCodemagicPatch';
@@ -32,7 +37,7 @@ import {
 export function createInitialRuntimeState(): RuntimeState {
   return {
     binaryVersion: null,
-    deploymentKey: '',
+    buildTime: null,
     deviceId: 'default-device-id',
     androidPreviousProcessExit: null,
     remotePackage: null,
@@ -54,6 +59,7 @@ export function createInitialRuntimeState(): RuntimeState {
     hydrated: false,
     hydrationPromise: null,
     appReadyPromise: null,
+    runningPackageReportQueue: Promise.resolve(),
     publicKeyConfigured: false,
     syncInProgress: false,
     downloadInProgress: false,
@@ -65,6 +71,9 @@ export function createInitialRuntimeState(): RuntimeState {
     bridgeReloadCount: 0,
     lastAppState: 'active',
     lastCheckFailureCode: null,
+    lastCheckFailureDeploymentKey: null,
+    lastCheckDeploymentKey: null,
+    deploymentKeySwitchWarned: false,
   };
 }
 
@@ -76,6 +85,20 @@ export function nowMs(): number {
 
 export function nowIso(): string {
   return new Date(nowMs()).toISOString();
+}
+
+/**
+ * Runs `report` once every earlier report about the running package has settled
+ * (client/specs/sdk-js-runtime/Spec.md §Reports About the Running Package). `report`
+ * must not queue another.
+ */
+export function queueRunningPackageReport<T>(report: () => Promise<T>): Promise<T> {
+  const run = state.runningPackageReportQueue.then(report);
+  state.runningPackageReportQueue = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
 }
 
 // ---------------------------------------------------------------------------

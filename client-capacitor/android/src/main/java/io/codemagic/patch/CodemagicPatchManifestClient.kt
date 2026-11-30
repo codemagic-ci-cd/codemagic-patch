@@ -20,6 +20,7 @@ import java.util.function.Supplier
 
 internal class CodemagicPatchManifestClient(
     private val config: CodemagicPatchConfig,
+    private val storage: CodemagicPatchStorage,
     // Where the parallel meta.json fetch runs; null keeps CompletableFuture's own
     // default. Overridable so a test can tell when that fetch has finished, which
     // nothing else exposes — see CodemagicPatchManifestClientTest.kt.
@@ -33,30 +34,46 @@ internal class CodemagicPatchManifestClient(
         val metaJson: String?,
     )
 
+    /** What the embedded-manifest memory of one fetch is recorded and looked up under. */
+    private data class MemoryKey(
+        val deploymentKey: String,
+        val binaryVersion: String,
+        val clearGeneration: Int,
+    )
+
     private data class HttpBody(
         val status: Int,
         val body: String?,
-    )
+        /** SHA-256 of the body bytes as received, before decoding; null for a non-`2xx`. */
+        val bodySha256: String?,
+    ) {
+        val isSuccess: Boolean get() = status in 200..299
+    }
 
     /**
      * `PROTOCOL.md` § Manifest Path Rule: try the primary path
      * (`{deploymentKey}/{binaryVersion}/{runningPackageHash}/manifest.json`) when a
      * package is currently running; on a 404 there (or when there is no running
      * package to try a primary path for at all), fall back to
-     * `{deploymentKey}/{binaryVersion}/manifest.json`. `meta.json` is fetched in
-     * parallel and is informational only — any failure there yields `null` and never
-     * fails or delays this call (`PROTOCOL-CONFORMANCE.md` M5).
+     * `{deploymentKey}/{binaryVersion}/manifest.json`. On the embedded bundle with a
+     * usable embedded hash, the primary path is asked at that hash, unless the memory
+     * says it was missing and the binary-version answer has not changed since.
+     * `meta.json` is fetched in parallel and is informational only — any failure there
+     * yields `null` and never fails or delays this call (`PROTOCOL-CONFORMANCE.md` M5).
+     * [deploymentKey] replaces the configured key for this fetch and its memory.
      */
     fun fetchManifest(
         binaryVersion: String,
         runningPackageHash: String?,
+        embeddedPackageHash: String? = null,
+        deploymentKey: String? = null,
     ): Result {
+        val clearGeneration = storage.currentClearGeneration
         val base = config.downloadBaseUrl.trimEnd('/')
-        val deploymentKey = config.deploymentKey
-        val fallbackPath = "/$deploymentKey/$binaryVersion/manifest.json"
-        val primaryPath = runningPackageHash?.let { "/$deploymentKey/$binaryVersion/$it/manifest.json" }
+        val deploymentKey = deploymentKey ?: config.deploymentKey
+        val fallbackUrl = "$base/$deploymentKey/$binaryVersion/manifest.json"
         val metaUrl = "$base/$deploymentKey/meta.json"
-        val candidateUrl = "$base${primaryPath ?: fallbackPath}"
+        val primaryUrl = { hash: String -> "$base/$deploymentKey/$binaryVersion/$hash/manifest.json" }
 
         val fetchMeta = Supplier { runCatching { getWithStatus(metaUrl) }.getOrNull() }
         val metaFuture =
@@ -66,13 +83,20 @@ internal class CodemagicPatchManifestClient(
                 CompletableFuture.supplyAsync(fetchMeta, metaExecutor)
             }
 
-        val candidate = getWithStatus(candidateUrl)
-
         val (selected, source) =
             when {
-                primaryPath != null && candidate.status == 404 -> getWithStatus("$base$fallbackPath") to "binary-version"
-                primaryPath != null -> candidate to "running-package"
-                else -> candidate to "binary-version"
+                runningPackageHash != null -> {
+                    val candidate = getWithStatus(primaryUrl(runningPackageHash))
+                    if (candidate.status == 404) getWithStatus(fallbackUrl) to "binary-version" else candidate to "running-package"
+                }
+                embeddedPackageHash != null ->
+                    fetchAtEmbeddedHash(
+                        embeddedPackageHash,
+                        primaryUrl(embeddedPackageHash),
+                        fallbackUrl,
+                        MemoryKey(deploymentKey, binaryVersion, clearGeneration),
+                    )
+                else -> getWithStatus(fallbackUrl) to "binary-version"
             }
 
         // Code-review finding (critical): this used to wait up to 10 real seconds
@@ -95,32 +119,102 @@ internal class CodemagicPatchManifestClient(
         if (selected.status == 404) {
             return Result(status = "not-found", source = "binary-version", manifestJson = null, metaJson = metaJson)
         }
-        if (selected.status !in 200..299) {
+        if (!selected.isSuccess) {
             throw CodemagicPatchHttpException(selected.status, "manifest fetch failed with HTTP ${selected.status}")
         }
         return Result(status = "ok", source = source, manifestJson = selected.body, metaJson = metaJson)
     }
 
-    private fun getWithStatus(urlString: String): HttpBody {
+    /**
+     * A `404` or `403` at the embedded hash means no manifest there; only this request
+     * reads a `403` that way.
+     */
+    private fun fetchAtEmbeddedHash(
+        embeddedPackageHash: String,
+        primaryUrl: String,
+        fallbackUrl: String,
+        memoryKey: MemoryKey,
+    ): Pair<HttpBody, String> {
+        val memory =
+            storage.readEmbeddedManifestMemory()?.takeIf {
+                it.isFor(memoryKey.deploymentKey, memoryKey.binaryVersion, embeddedPackageHash)
+            }
+
+        if (memory != null) {
+            val fallback = getWithStatus(fallbackUrl)
+            if (memory.sameAnswer(fallback.status, fallback.bodySha256)) {
+                return fallback to "binary-version"
+            }
+            // The binary-version answer is already in hand: a failed request at the hash must
+            // not lose it. The memory stays, so the next check asks at the hash again.
+            val primary =
+                try {
+                    getWithStatus(primaryUrl, MISSING_AT_EMBEDDED_HASH)
+                } catch (_: Exception) {
+                    return fallback to "binary-version"
+                }
+            if (primary.isSuccess) {
+                storage.deleteEmbeddedManifestMemory(memoryKey.clearGeneration)
+                return primary to "embedded-package"
+            }
+            remember(fallback, embeddedPackageHash, memoryKey)
+            return fallback to "binary-version"
+        }
+
+        val primary = getWithStatus(primaryUrl, MISSING_AT_EMBEDDED_HASH)
+        if (primary.isSuccess) {
+            return primary to "embedded-package"
+        }
+        val fallback = getWithStatus(fallbackUrl)
+        remember(fallback, embeddedPackageHash, memoryKey)
+        return fallback to "binary-version"
+    }
+
+    private fun remember(
+        fallback: HttpBody,
+        embeddedPackageHash: String,
+        memoryKey: MemoryKey,
+    ) {
+        storage.writeEmbeddedManifestMemory(
+            CodemagicPatchEmbeddedManifestMemory(
+                deploymentKey = memoryKey.deploymentKey,
+                binaryVersion = memoryKey.binaryVersion,
+                embeddedPackageHash = embeddedPackageHash,
+                status = fallback.status,
+                bodySha256 = fallback.bodySha256,
+            ),
+            memoryKey.clearGeneration,
+        )
+    }
+
+    /** Any `2xx` and the [missingStatuses] are answers; every other status throws. */
+    private fun getWithStatus(
+        urlString: String,
+        missingStatuses: Set<Int> = setOf(404),
+    ): HttpBody {
         val connection = URL(urlString).openConnection() as HttpURLConnection
         connection.requestMethod = "GET"
         connection.connectTimeout = 10_000
         connection.readTimeout = 10_000
         try {
             val status = connection.responseCode
-            if (status == 404) {
-                return HttpBody(status, null)
+            if (status in missingStatuses) {
+                return HttpBody(status, null, null)
             }
             if (status !in 200..299) {
                 val errorBody = CodemagicPatchFailure.readErrorBody(connection.errorStream)
                 throw CodemagicPatchHttpException(status, CodemagicPatchFailure.storageErrorMessage(errorBody))
             }
-            val body = connection.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }
-            return HttpBody(status, body)
+            val bytes = connection.inputStream.use { it.readBytes() }
+            return HttpBody(status, bytes.toString(Charsets.UTF_8), CodemagicPatchEmbeddedManifestMemory.sha256Hex(bytes))
         } catch (error: IOException) {
             throw error
         } finally {
             connection.disconnect()
         }
+    }
+
+    private companion object {
+        val MISSING_AT_EMBEDDED_HASH = setOf(403, 404)
     }
 }

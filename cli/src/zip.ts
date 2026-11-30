@@ -13,20 +13,29 @@ export async function createZipFromDirectory(
   outputPath: string,
 ): Promise<void> {
   const archivePaths = await listArchiveFiles(sourceDir);
-  const zippable: Zippable = {};
+  const entries: ZipEntry[] = [];
 
   for (const archivePath of archivePaths) {
-    const filePath = path.join(sourceDir, archivePath);
-    zippable[archivePath] = [
-      await fs.readFile(filePath),
-      {
-        level: 9,
-        mtime: ZIP_MTIME,
-      },
-    ];
+    entries.push({
+      bytes: await fs.readFile(path.join(sourceDir, archivePath)),
+      path: archivePath,
+    });
   }
 
-  await fs.writeFile(outputPath, Buffer.from(zipSync(zippable, { level: 9 })));
+  await fs.writeFile(outputPath, Buffer.from(createZipFromEntries(entries)));
+}
+
+export type ZipEntry = { bytes: Uint8Array; path: string };
+
+/** Zips files exactly as a release bundle is zipped. */
+export function createZipFromEntries(entries: readonly ZipEntry[]): Uint8Array {
+  const zippable: Zippable = {};
+
+  for (const entry of entries) {
+    zippable[entry.path] = [entry.bytes, { level: 9, mtime: ZIP_MTIME }];
+  }
+
+  return zipSync(zippable, { level: 9 });
 }
 
 export async function listArchiveFiles(sourceDir: string): Promise<string[]> {

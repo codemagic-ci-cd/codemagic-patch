@@ -8,9 +8,16 @@ export interface AuthNExchangeInput {
 export interface OAuthProviderIdentity {
   provider: string;
   subject: string;
+  /** Becomes the Patch account email; not yet canonicalized. */
   email: string;
   displayName: string | null;
   emailVerified: boolean;
+  /**
+   * Provider-verified addresses available at this sign-in. When set (GitHub),
+   * invite-only registration and invitation fulfillment match any of them.
+   * Omitted providers fall back to `email` alone.
+   */
+  verifiedEmails?: readonly string[];
 }
 
 export type AuthNExchangeResult =

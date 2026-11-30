@@ -53,6 +53,18 @@ internal data class CodemagicPatchState(
     pendingStartCount = 0
   }
 
+  /**
+   * Drops [hash] as the pending package with its launch tracking, so it does
+   * not boot at the next restart. Returns false, changing nothing, when
+   * another package or none is pending.
+   */
+  fun discardPending(hash: String): Boolean {
+    if (pending?.packageHash != hash) return false
+    pending = null
+    clearPendingLaunchTracking()
+    return true
+  }
+
   fun toJson(): JSONObject {
     val json = JSONObject()
     current?.let { json.put("current", it.toJson()) }

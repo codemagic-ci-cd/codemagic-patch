@@ -19,7 +19,7 @@ QA should have validated on a build that matches how you test: correct deploymen
 
 ## 2. Ship a Production native binary
 
-Production devices need a store (or production-track) build with the **Production** deployment key embedded, not Staging.
+Production devices need a store or production-track build with the **Production** deployment key configured as their default key, not Staging.
 
 <SdkTabs>
   <TabItem value="react-native" label="React Native">
@@ -28,7 +28,8 @@ Production devices need a store (or production-track) build with the **Productio
 
 - Copy the Production key from `cmpatch deployment list` or the [dashboard](/docs/using-patch/dashboard)
 - Wire `CodemagicPatchDeploymentKey`, `CodemagicPatchApiUrl`, and `CodemagicPatchDownloadBaseUrl` for Production in [Native setup](/docs/setup/native-setup)
-- Staging OTAs never reach users on the Production key, and vice versa
+- [Register the built store artifact](/docs/using-patch/fingerprinting#register-each-store-build) with `cmpatch binary register --deployment Production --artifact <path>` so Patch records its fingerprint and serves the first OTA update as a patch
+- By default, Staging updates do not reach devices on the Production key, and vice versa. An app checks another deployment only when it passes that key at runtime. See [Test a release in production with selected users](#test-with-selected-users)
 
 </div>
 
@@ -39,7 +40,8 @@ Production devices need a store (or production-track) build with the **Productio
 
 - Copy the Production key from `cmpatch-capacitor deployment list` or the [dashboard](/docs/using-patch/dashboard)
 - Wire Production `deploymentKey`, `apiUrl`, and `downloadBaseUrl` in [Native setup](/docs/setup/native-setup-capacitor)
-- Staging OTAs never reach users on the Production key, and vice versa
+- [Register the built store artifact](/docs/using-patch/binary-version-capacitor#register-the-store-build) with `cmpatch-capacitor binary register --app <name> --deployment Production --artifact <path>` so the first OTA update is served as a patch
+- By default, Staging updates do not reach devices on the Production key, and vice versa. An app checks another deployment only when it passes that key at runtime. See [Test a release in production with selected users](#test-with-selected-users)
 
 </div>
 
@@ -149,14 +151,130 @@ Do not jump straight to 100% of users:
 
 1. Publish or [promote](/docs/using-patch/releasing-updates#step-3-promote-to-production) to Production
 2. Start with a [gradual rollout](/docs/using-patch/production-control#gradual-rollout) (e.g. 10% → 50% → 100%)
-3. Watch [Analytics](/docs/using-patch/analytics) for download and failure spikes
-4. Know how to [roll back](/docs/using-patch/production-control#roll-back-to-the-previous-release) before you need it
+3. Consider enabling [auto-disable](/docs/using-patch/production-control#auto-disable-a-bad-release) on Production (and optionally a `release.health_alert` [webhook](/docs/using-patch/webhooks)) so a crashing release stops automatically
+4. Watch [Analytics](/docs/using-patch/analytics) for download and failure spikes
+5. Know how to [roll back](/docs/using-patch/production-control#roll-back-to-the-previous-release) before you need it
 
 Day-to-day release controls: [Production control](/docs/using-patch/production-control).
 
 ## 7. Harden the server
 
 Before opening the dashboard to a wider team, review [Security](/docs/using-patch/security) and [Ongoing maintenance](/docs/setup/ongoing-maintenance) (backups, upgrades, health).
+
+## Test a release in production with selected users {#test-with-selected-users}
+
+A store binary configured with the **Production** deployment key can check another deployment at runtime. Publish a release to `Staging` or a dedicated tester deployment, pass its deployment key for selected users, and [promote](/docs/using-patch/releasing-updates#step-3-promote-to-production) the release to `Production` after testing.
+
+<SdkTabs>
+  <TabItem value="react-native" label="React Native">
+
+Pass `deploymentKey` to `sync({ deploymentKey })`, `Patch.wrap(App, { deploymentKey })`, or `checkForUpdate(deploymentKey)`. Use `Patch.wrap(App, { deploymentKey })` only when the deployment is known at startup, such as in a QA build. `wrap()` fixes its options when the component is wrapped.
+
+If the app learns whether the user is a tester after sign-in, remove `Patch.wrap()` and call `sync()` directly. Leaving `Patch.wrap(App)` on the root without a key while calling `sync({ deploymentKey })` elsewhere switches the device between deployments:
+
+```tsx
+import { useEffect, useRef } from "react";
+import { AppState, Platform } from "react-native";
+import { InstallMode, notifyAppReady, sync } from "@codemagic/react-native-patch";
+
+const TESTER_KEY =
+  Platform.OS === "ios"
+    ? "ios-staging-deployment-key"
+    : "android-staging-deployment-key";
+
+export function usePatchUpdates(authLoaded: boolean, isTester: boolean) {
+  const deploymentKey = isTester ? TESTER_KEY : undefined;
+  const keyRef = useRef(deploymentKey);
+  keyRef.current = deploymentKey;
+
+  useEffect(() => {
+    void notifyAppReady();
+  }, []);
+
+  useEffect(() => {
+    if (!authLoaded) return;
+
+    const runSync = () =>
+      void sync({
+        deploymentKey: keyRef.current,
+        installMode: InstallMode.ON_NEXT_RESTART,
+      });
+
+    runSync();
+
+    let prev = AppState.currentState;
+    const sub = AppState.addEventListener("change", (next) => {
+      const returning = prev === "background" || prev === "inactive";
+      prev = next;
+      if (returning && next === "active") runSync();
+    });
+    return () => sub.remove();
+  }, [authLoaded, deploymentKey]);
+}
+```
+
+Without `Patch.wrap()`, call `notifyAppReady()` after the initial render so signed-out launches or slow sign-in do not trigger crash rollback. Wait until tester status is known before the first `sync()` call. Pass the same `deploymentKey` from any foreground listener or manual check.
+
+  </TabItem>
+  <TabItem value="capacitor" label="Capacitor">
+
+Pass `deploymentKey` to `start({ deploymentKey })`, `sync({ deploymentKey })`, or `checkForUpdate(deploymentKey)`. If tester status is known only after sign-in, call `notifyAppReady()` after the first screen renders and call `start()` once sign-in completes. Calling `start()` before sign-in checks Production first and can make the second call return `"sync-in-progress"`. When you call `start()` again, such as on sign-out, pass the full options object including `checkFrequency`, `installMode`, and `deploymentKey`. Each call replaces all earlier `start()` options:
+
+```ts
+import { Capacitor } from "@capacitor/core";
+import {
+  CheckFrequency,
+  InstallMode,
+  notifyAppReady,
+  start,
+} from "@codemagic/capacitor-patch";
+
+const TESTER_KEY =
+  Capacitor.getPlatform() === "ios"
+    ? "ios-staging-deployment-key"
+    : "android-staging-deployment-key";
+
+// Call after the first screen renders, before auth resolves.
+export function onFirstScreenRendered() {
+  void notifyAppReady();
+}
+
+// Call once auth resolves, and again when tester status changes or on sign-out.
+export function configureUpdates(isTester: boolean) {
+  return start({
+    deploymentKey: isTester ? TESTER_KEY : undefined,
+    checkFrequency: CheckFrequency.ON_APP_RESUME,
+    installMode: InstallMode.ON_NEXT_RESTART,
+  });
+}
+```
+
+  </TabItem>
+</SdkTabs>
+
+### Pass the same key on every call
+
+The deployment key in native config remains required as the default. The SDK does not store `deploymentKey` between calls, so every call without it uses the default key. Pass the same `deploymentKey` on every update check, or pass it once to `wrap()` or `start()`. Mixing calls with different keys switches the device between deployments and downloads a full bundle each time. The SDK logs one warning per app launch when a check reaches the server under a different key from the previous check.
+
+Use a key that matches the device platform. Do not pass an iOS deployment key on Android or an Android deployment key on iOS.
+
+### What happens when a device changes deployment
+
+When a device checks a different deployment, the result depends on what that deployment has for the device's binary version:
+
+- If the deployment has a release newer than the store binary's build, the device downloads that release. It downloads a full bundle when the deployment has no patch from the package the device currently runs.
+- If the deployment's latest release is the package the device already runs, such as after `release promote`, nothing downloads.
+- If the deployment's latest release is older than the store binary's build, the device reverts to the embedded bundle.
+- If the deployment has never had a release for this binary version, nothing changes and the device keeps running its current package.
+
+Because a deployment with no release leaves the current package in place, switching a tester back to Production keeps them on the tested package until Production has a release for that binary version or a store update ships. To revert testers to the embedded bundle, disable every release for that binary version in the tester deployment while testers are still checking it. Disabling only the latest release serves the previous enabled release in that deployment instead. After testers revert, stop passing the tester key so they check Production again.
+
+For analytics, a device is counted under the deployment that last served the package it runs. When a release is promoted and a tester switches back to Production, the SDK moves that package's metrics to Production and sends an Active event there without sending Downloaded, Ready, or Applied again. Because of this, Active can exceed Applied on promoted releases. A device that reports under two deployments on the same UTC day is counted in both.
+
+### Code signing and binary registration
+
+- When code signing is enabled, sign releases in both deployments with the same key pair. The app binary holds only one public key.
+- If the tester deployment reaches a binary version only through fingerprint matching, [register that binary version](/docs/using-patch/fingerprinting#register-each-store-build) in the tester deployment or target it explicitly. Otherwise the device receives no update from it.
 
 ## Related
 

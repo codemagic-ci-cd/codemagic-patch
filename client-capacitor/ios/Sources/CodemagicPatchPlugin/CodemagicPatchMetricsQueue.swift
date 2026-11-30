@@ -114,12 +114,18 @@ final class CodemagicPatchMetricsQueue {
     /// persisted again. The storage key itself stays `success_reported_at`/
     /// `successReportedAt`, per the protocol's own instruction to keep it stable across
     /// the rename.
+    ///
+    /// Only an event under the package's own deployment key stamps it: once a package
+    /// has moved to another deployment, a queued report under the old key must not mark
+    /// the new deployment as reported.
     private func applyMetricMetadataSideEffect(_ event: [String: Any]) {
         guard let eventName = event["event_name"] as? String,
               eventName == "Active" || eventName == "Applied",
               let packageHash = event["target_package_hash"] as? String,
               CodemagicPatchStorage.isSafePackageHash(packageHash),
-              var metadata = storage.readJson("packages/\(packageHash)/update.json") else {
+              var metadata = storage.readJson("packages/\(packageHash)/update.json"),
+              let deploymentKey = event["deployment_key"] as? String,
+              deploymentKey == metadata["deployment_key"] as? String else {
             return
         }
 

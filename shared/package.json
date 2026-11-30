@@ -9,6 +9,10 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./build-metadata": {
+      "types": "./dist/buildMetadata.d.ts",
+      "default": "./dist/buildMetadata.js"
+    },
     "./store-artifact": {
       "types": "./dist/storeArtifact/index.d.ts",
       "default": "./dist/storeArtifact/index.js"
@@ -16,6 +20,9 @@
   },
   "typesVersions": {
     "*": {
+      "build-metadata": [
+        "./dist/buildMetadata.d.ts"
+      ],
       "store-artifact": [
         "./dist/storeArtifact/index.d.ts"
       ]
@@ -26,7 +33,7 @@
   ],
   "dependencies": {
     "bplist-parser": "0.5.0",
-    "fflate": "^0.8.2",
+    "fflate": "^0.8.3",
     "plist": "^3.0.6",
     "yauzl": "3.4.0"
   },

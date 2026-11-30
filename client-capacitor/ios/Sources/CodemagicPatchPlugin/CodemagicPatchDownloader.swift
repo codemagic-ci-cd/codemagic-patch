@@ -4,11 +4,14 @@
 // a data task, which would hold the whole payload in memory), byte-count check (not a
 // hash check — package_hash verification happens later, over the *extracted* contents
 // tree, in CodemagicPatchPackageInstaller.install(); see specs/PROTOCOL-CONFORMANCE.md
-// H10/A9), and download.json record shape. One deliberate divergence, documented in
-// specs/UPSTREAM-DIVERGENCE.md: `deployment_key` is written into the download record from
-// this package's own resolved CodemagicPatchConfig (Phase 4), since InstallUpdateRequest
-// (src/definitions.ts) has no field to carry one through to installUpdate() — see the
-// divergence note already on CodemagicPatchPackageInstaller.swift from Phase 3.
+// H10/A9), and download.json record shape, including the `deployment_key` taken from the
+// `downloadUpdate` request that installUpdate() checks its own request's key against.
+//
+// The release time in the download record follows upstream's `metadata.releasedAt`
+// (client/specs/sdk-native/Spec.md, the internal monorepo's commit
+// a91334717c3e925095746946c6ce768bf36bb34a, CMP-176). Upstream stores the request's
+// metadata as received; this package copies it field by field, so the field is named
+// in `Request` and in `downloadRecord`.
 import Foundation
 
 final class CodemagicPatchDownloader {
@@ -22,14 +25,26 @@ final class CodemagicPatchDownloader {
         let isMandatory: Bool
         let releaseNotes: String?
         let signatureVerified: Bool
+        /// Release time in Unix ms; nil when the manifest gave no usable one.
+        let releasedAt: Int64?
         /// Required when `artifactType` is `"patch"`; the package the patch applies against.
         let basePackageHash: String?
+        /// The OTA package the app runs, nil on the embedded bundle; picks the patch base rule.
+        let runningPackageHash: String?
     }
 
     private let storage: CodemagicPatchStorage
+    private let embeddedBundle: CodemagicPatchEmbeddedBundle
+    private let sessionConfiguration: URLSessionConfiguration
 
-    init(storage: CodemagicPatchStorage) {
+    init(
+        storage: CodemagicPatchStorage,
+        embeddedBundle: CodemagicPatchEmbeddedBundle,
+        sessionConfiguration: URLSessionConfiguration = .ephemeral
+    ) {
         self.storage = storage
+        self.embeddedBundle = embeddedBundle
+        self.sessionConfiguration = sessionConfiguration
     }
 
     func download(_ request: Request, onProgress: ((Int64) -> Void)? = nil) throws {
@@ -41,11 +56,8 @@ final class CodemagicPatchDownloader {
         }
         let payloadName = request.artifactType == "patch" ? "payload.patch.zst" : "payload.tar.zst"
 
-        if request.artifactType == "patch" {
-            guard let base = request.basePackageHash,
-                  FileManager.default.fileExists(atPath: storage.packageContentsDir(base).path) else {
-                throw makeError("patch download requires an existing base package on disk")
-            }
+        if request.artifactType == "patch", !hasPatchBase(request) {
+            throw makeError("patch download requires an existing base package on disk")
         }
 
         guard let url = URL(string: request.url) else {
@@ -62,7 +74,20 @@ final class CodemagicPatchDownloader {
             )
         }
 
-        try writeDownloadRecord(request, payloadName: payloadName)
+        try storage.writeJson(
+            "downloads/\(request.packageHash)/download.json",
+            Self.downloadRecord(request, payloadName: payloadName)
+        )
+    }
+
+    /// The rule `CodemagicPatchPackageInstaller` applies: the running package on disk, or,
+    /// with none running, the usable embedded hash.
+    private func hasPatchBase(_ request: Request) -> Bool {
+        guard let base = request.basePackageHash else { return false }
+        if let running = request.runningPackageHash {
+            return base == running && FileManager.default.fileExists(atPath: storage.packageContentsDir(base).path)
+        }
+        return base == embeddedBundle.pair()?.packageHash
     }
 
     private func downloadSync(
@@ -71,7 +96,7 @@ final class CodemagicPatchDownloader {
         relativePath: String
     ) throws -> Int64 {
         let delegate = DownloadTaskDelegate(onProgress: onProgress)
-        let session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
+        let session = URLSession(configuration: sessionConfiguration, delegate: delegate, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
 
         var request = URLRequest(url: url, timeoutInterval: 180)
@@ -107,24 +132,30 @@ final class CodemagicPatchDownloader {
         return (attributes[.size] as? NSNumber)?.int64Value ?? 0
     }
 
-    private func writeDownloadRecord(_ request: Request, payloadName: String) throws {
+    /// `downloads/{hash}/download.json`: what `CodemagicPatchPackageInstaller` reads back
+    /// at install time.
+    static func downloadRecord(_ request: Request, payloadName: String) -> [String: Any] {
+        var metadata: [String: Any] = [
+            "label": request.label,
+            "isMandatory": request.isMandatory,
+            "releaseNotes": request.releaseNotes.map { $0 as Any } ?? NSNull(),
+            "signatureVerified": request.signatureVerified
+        ]
+        if let releasedAt = request.releasedAt {
+            metadata["releasedAt"] = NSNumber(value: releasedAt)
+        }
         var record: [String: Any] = [
             "package_hash": request.packageHash,
             "deployment_key": request.deploymentKey,
             "artifact_type": request.artifactType,
             "payload": payloadName,
-            "metadata": [
-                "label": request.label,
-                "isMandatory": request.isMandatory,
-                "releaseNotes": request.releaseNotes.map { $0 as Any } ?? NSNull(),
-                "signatureVerified": request.signatureVerified
-            ],
+            "metadata": metadata,
             "downloaded_at": CodemagicPatchUtil.currentIsoTimestamp()
         ]
         if let basePackageHash = request.basePackageHash {
             record["base_package_hash"] = basePackageHash
         }
-        try storage.writeJson("downloads/\(request.packageHash)/download.json", record)
+        return record
     }
 
     private func makeError(_ message: String) -> NSError {

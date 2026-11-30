@@ -12,6 +12,7 @@ import type { ActionSummary, ObjectField } from "./resultView";
 import { summarizeInit } from "./initSummary";
 import { renderCommand } from "./argv";
 import { PRODUCT_NAME, WEBHOOKS_DOCS_URL } from "./branding";
+import { SLACK_APPS_SETTINGS_URL } from "./providers/slack";
 import {
   parseAppCreate,
   parseAppList,
@@ -20,6 +21,9 @@ import {
   parseAppRename,
   parseAppSetting,
   parseAppShow,
+  parseBinaryList,
+  parseBinaryRegister,
+  parseBinaryRemove,
   parseDebug,
   parseDeploymentClear,
   parseDeploymentCreate,
@@ -30,6 +34,8 @@ import {
   parseDeploymentMetrics,
   parseDeploymentRemove,
   parseDeploymentRename,
+  parseDeploymentSetting,
+  parseDeploymentMonthlyActiveDevices,
   parseDeploymentTimeseries,
   parseDoctor,
   parseFingerprint,
@@ -59,9 +65,16 @@ import {
   parseReleaseRollback,
   parseReleaseShow,
   parseReleaseStatus,
+  parseRoleList,
+  parseServerAuth,
   parseServerStatus,
+  parseSlackConnect,
+  parseSlackDisconnect,
+  parseSlackManifest,
+  parseSlackStatus,
   parseTeamList,
   parseTeamShow,
+  parseTeamAccess,
   parseTokenCreate,
   parseTokenList,
   parseTokenRevoke,
@@ -85,6 +98,15 @@ import { executeAppRename } from "./commands/appRename";
 import { executeAppSetting } from "./commands/appSetting";
 import { executeAppShow } from "./commands/appShow";
 import { executeLogin, executeLogout } from "./commands/auth";
+import {
+  executeBinaryList,
+  executeBinaryRegister,
+  executeBinaryRemove,
+  formatBinaryListRow,
+  summarizeBinaryRegister,
+  summarizeBinaryRemove,
+} from "./commands/binary";
+import { summarizeLogoutAll } from "./commands/logoutAll";
 import { executeDeploymentClear } from "./commands/deploymentClear";
 import { executeDeploymentCreate } from "./commands/deploymentCreate";
 import { executeDeploymentList } from "./commands/deploymentList";
@@ -94,11 +116,16 @@ import {
 } from "./commands/deploymentMetrics";
 import { executeDeploymentRename } from "./commands/deploymentRename";
 import { executeDeploymentRemove } from "./commands/deploymentRemove";
+import { executeDeploymentSetting } from "./commands/deploymentSetting";
 import {
   executeDeploymentTimeseries,
   readBucketDay,
   renderDeploymentTimeseriesNote,
 } from "./commands/deploymentTimeseries";
+import {
+  executeDeploymentMonthlyActiveDevices,
+  renderDeploymentMonthlyActiveDevicesTable,
+} from "./commands/deploymentMonthlyActiveDevices";
 import {
   executeDeploymentFailureEvents,
   executeDeploymentFailures,
@@ -132,8 +159,12 @@ import {
   executeMemberRemove,
   executeMemberRotateToken,
   executeMemberUpdate,
+  summarizeMemberAdd,
+  summarizeMemberInvite,
 } from "./commands/member";
 import { executeReleaseCreate } from "./commands/releaseCreate";
+import { executeRoleList } from "./commands/roleList";
+import { executeServerAuth } from "./commands/serverAuth";
 import { executeReleaseInspect, renderReleaseInspectTable } from "./commands/releaseInspect";
 import { executeReleaseList } from "./commands/releaseList";
 import { executeReleaseMetrics, renderReleaseMetricsTable } from "./commands/releaseMetrics";
@@ -154,7 +185,18 @@ import {
   type CommandDeps,
   UsageError,
 } from "./commands/shared";
-import { executeTeamList, executeTeamShow } from "./commands/team";
+import {
+  executeSlackConnect,
+  executeSlackDisconnect,
+  executeSlackManifest,
+  executeSlackStatus,
+} from "./commands/slack";
+import {
+  executeTeamAccess,
+  executeTeamList,
+  executeTeamShow,
+  TEAM_ACCESS_FIELDS,
+} from "./commands/team";
 import { executeTokenCreate } from "./commands/tokenCreate";
 import { executeTokenList } from "./commands/tokenList";
 import { executeTokenRevoke } from "./commands/tokenRevoke";
@@ -207,6 +249,7 @@ type CommandHelpGroupName =
   | "metrics"
   | "release"
   | "selfhost"
+  | "slack"
   | "webhook";
 
 export type CommandFlagHelp = {
@@ -263,6 +306,13 @@ export type CommandDefaultPolicy = {
    */
   mutatesWithoutConfirm?: true;
   platform?: true;
+  /**
+   * An explicit `--platform` takes the app and deployment from that platform's
+   * entry of the project config only, never from the project-wide ones: for a
+   * command where the flag names which app to read or change, a platform with
+   * no entry must fail and not land on another platform's app.
+   */
+  platformScopedApp?: true;
   /**
    * Flags this command may ASK for without ever taking them from stored
    * configuration. The two are not the same permission: choosing from a list is
@@ -365,6 +415,7 @@ type CommandSpecInput<
     result: unknown,
     command: CommandForKind<K>,
     palette: Palette,
+    now: number,
   ) => string;
   view?: CommandView<CommandForKind<K>>;
   /**
@@ -392,6 +443,7 @@ type RunnableCommandSpec<K extends CommandKind = CommandKind> = {
     result: unknown,
     command: ExecutableCliCommand,
     palette: Palette,
+    now: number,
   ) => string;
   view?: CommandView<never>;
   responseWarnings?: true;
@@ -423,6 +475,10 @@ const flagHelp = {
     flag: "--dry-run",
     summary: "Build and validate without uploading",
   },
+  binaryDryRun: {
+    flag: "--dry-run",
+    summary: "Ask the server what would change, without changing anything",
+  },
   format: {
     flag: "--format <json|table>",
     summary: "Output format; piped stdout defaults to json",
@@ -443,6 +499,13 @@ const flagHelp = {
   },
   offset: { flag: "--offset <0+>", summary: "Skip this many entries" },
   platform: { flag: "--platform <ios|android>", summary: "Target platform" },
+  // A release command takes the platform the app records; a bare
+  // --deployment-id names no app, so it needs the flag (or project config).
+  releasePlatform: {
+    flag: "--platform <ios|android>",
+    summary:
+      "Target platform (default: the app's recorded platform; must match it; needed with --deployment-id alone)",
+  },
   privateKeyPath: {
     flag: "--private-key-path <path>",
     summary: "Sign the bundle with this private key",
@@ -457,7 +520,7 @@ const flagHelp = {
   },
   releaseNotes: {
     flag: "--release-notes <text>",
-    summary: "Notes shown alongside the release",
+    summary: 'Notes shown alongside the release; "" clears them',
   },
   rolloutPercentage: {
     flag: "--rollout-percentage <1-100>",
@@ -501,6 +564,12 @@ const deploymentSelectorFlagHelp: readonly CommandFlagHelp[] = [
   flagHelp.deploymentId,
 ];
 
+const binaryPlatformFlagHelp: CommandFlagHelp = {
+  flag: "--platform <ios|android>",
+  summary:
+    "Use this project's app and deployment for that platform (in place of --app and --deployment)",
+};
+
 const releaseSelectorFlagHelp: readonly CommandFlagHelp[] = [
   ...deploymentSelectorFlagHelp,
   flagHelp.label,
@@ -539,6 +608,8 @@ const WEBHOOK_FIELDS: ReadonlyArray<[label: string, path: string]> = [
   ["Last attempt", "last_delivery.last_attempt_at"],
   ["Last response", "last_delivery.last_response_status"],
   ["Last error", "last_delivery.last_error"],
+  ["Overdue (0 attempts)", "overdue_deliveries.count"],
+  ["Oldest overdue", "overdue_deliveries.oldest_due_at"],
 ];
 
 // The binary_version / binary_version_prefix query pair, shared by every
@@ -618,13 +689,14 @@ const helpGroups: readonly CommandHelpGroup[] = [
     ],
     name: "auth",
     summary: "Authenticate, manage tokens, and manage team members.",
-    topics: ["auth", "login", "logout", "member", "token", "whoami"],
+    topics: ["auth", "login", "logout", "member", "role", "token", "whoami"],
   },
   {
     examples: [
       "cmpatch deployment metrics --app MyApp-iOS --deployment Staging",
       "cmpatch deployment history --app MyApp-iOS --deployment Staging",
       "cmpatch deployment timeseries --deployment Staging --range 7d",
+      "cmpatch deployment monthly-active-devices --deployment Staging",
       "cmpatch deployment failures --deployment Staging --reason network",
       "cmpatch release metrics --deployment Staging --label v42",
       "cmpatch release failures --deployment Staging --label v42 --reason network",
@@ -648,9 +720,21 @@ const helpGroups: readonly CommandHelpGroup[] = [
   },
   {
     examples: [
+      "cmpatch slack connect",
+      "cmpatch slack status",
+      "SLACK_SIGNING_SECRET=<secret> cmpatch slack connect --slack-app-id A0123456789",
+    ],
+    name: "slack",
+    summary:
+      "Connect a Slack app to the team so /patch shows its latest releases in Slack.",
+    topics: ["slack"],
+  },
+  {
+    examples: [
       "cmpatch doctor",
       "cmpatch doctor --deployment Staging --verbose",
       "cmpatch server status",
+      "cmpatch server auth",
     ],
     name: "diagnostics",
     summary: "Diagnose local setup, OTA readiness, and the server's own health.",
@@ -687,11 +771,13 @@ const helpGroups: readonly CommandHelpGroup[] = [
     examples: [
       "cmpatch fingerprint --platform ios --format json",
       "cmpatch fingerprint --artifact app-release.aab --format json",
+      "cmpatch binary register --artifact build/App.ipa",
+      "cmpatch binary list --platform ios",
       "cmpatch debug ios",
     ],
     name: "fingerprint",
-    summary: "Compute fingerprints and inspect device update logs.",
-    topics: ["fingerprint"],
+    summary: "Compute and register native fingerprints, and inspect device update logs.",
+    topics: ["fingerprint", "binary"],
   },
 ] as const;
 
@@ -1237,6 +1323,121 @@ const commandSpecs: RunnableCommandSpec[] = [
     routes: [{ path: ["selfhost"] }],
   }),
   commandSpec({
+    commandName: "slack connect",
+    view: { kind: "action", summarize: summarizeSlackConnected },
+    defaults: { serverUrl: true, team: "always" },
+    execute: executeSlackConnect,
+    kind: "slack-connect",
+    help: [
+      {
+        description:
+          "Create the team's Slack app (Slack's Manifest API, with an App Configuration token), install it in your browser, and register its app id and signing secret with the server. The server's URL must be public https://, since Slack sends /patch there. It prints the install URL and waits for you to approve it in the browser, even under --non-interactive; if the install is denied, times out or does not finish, it deletes the app it created. With --slack-app-id and a signing secret it registers an app you already have instead, which is also how a signing secret is rotated. Needs a browser login (not --token).",
+        examples: [
+          "cmpatch slack connect",
+          "SLACK_CONFIG_TOKEN=<token> cmpatch slack connect --non-interactive",
+          "SLACK_SIGNING_SECRET=<secret> cmpatch slack connect --slack-app-id A0123456789",
+        ],
+        flags: [
+          {
+            flags: [
+              {
+                flag: "--config-token <token>",
+                summary:
+                  "Slack App Configuration Access Token: api.slack.com/apps → Generate Token → Copy (or SLACK_CONFIG_TOKEN)",
+              },
+              {
+                flag: "--slack-app-id <id>",
+                summary: "Register this existing Slack app instead of creating one (needs its signing secret)",
+              },
+              {
+                flag: "--signing-secret <secret>",
+                summary:
+                  "With --slack-app-id: the app's signing secret, api.slack.com/apps → Basic Information (or SLACK_SIGNING_SECRET, which keeps it off the command line)",
+              },
+              {
+                flag: "--slack-team-id <id>",
+                summary: "With --slack-app-id: the Slack workspace id (T…) the app is installed in",
+              },
+              {
+                flag: "--recreate",
+                summary: "Replace the Slack app the team already has connected",
+              },
+              ...teamSelectorFlagHelp,
+              flagHelp.nonInteractive,
+              ...serverFlagHelp,
+            ],
+          },
+        ],
+        group: "slack",
+        usage: "cmpatch slack connect [flags]",
+      },
+    ],
+    parse: parseSlackConnect,
+    routes: [{ path: ["slack", "connect"] }],
+  }),
+  commandSpec({
+    commandName: "slack status",
+    view: { kind: "action", summarize: summarizeSlackStatus },
+    defaults: { serverUrl: true, team: "always" },
+    execute: executeSlackStatus,
+    kind: "slack-status",
+    help: [
+      {
+        description:
+          "Show whether the team has a Slack app connected, with its app id and Slack workspace id.",
+        flags: [{ flags: [...teamSelectorFlagHelp, flagHelp.format, ...serverFlagHelp] }],
+        group: "slack",
+        usage: "cmpatch slack status [flags]",
+      },
+    ],
+    parse: parseSlackStatus,
+    routes: [{ path: ["slack", "status"] }],
+  }),
+  commandSpec({
+    commandName: "slack disconnect",
+    view: { kind: "action", summarize: summarizeSlackDisconnected },
+    defaults: { serverUrl: true, team: "always" },
+    execute: executeSlackDisconnect,
+    kind: "slack-disconnect",
+    help: [
+      {
+        description: `Remove the team's Slack app from the server (confirms unless --yes); /patch stops answering. The app itself stays in Slack until you delete it at ${SLACK_APPS_SETTINGS_URL}.`,
+        flags: [
+          {
+            flags: [
+              ...teamSelectorFlagHelp,
+              flagHelp.yes,
+              flagHelp.nonInteractive,
+              ...serverFlagHelp,
+            ],
+          },
+        ],
+        group: "slack",
+        usage: "cmpatch slack disconnect [flags]",
+      },
+    ],
+    parse: parseSlackDisconnect,
+    routes: [{ path: ["slack", "disconnect"] }],
+  }),
+  commandSpec({
+    commandName: "slack manifest",
+    view: { kind: "action", summarize: summarizeSlackManifest },
+    defaults: { serverUrl: true },
+    execute: executeSlackManifest,
+    kind: "slack-manifest",
+    help: [
+      {
+        description:
+          "Print the Slack app manifest for this server, its /patch Request URL, and a link that opens Slack's create-app form with the manifest filled in. Sends nothing.",
+        flags: [{ flags: [flagHelp.format, flagHelp.serverUrl] }],
+        group: "slack",
+        usage: "cmpatch slack manifest [flags]",
+      },
+    ],
+    parse: parseSlackManifest,
+    routes: [{ path: ["slack", "manifest"] }],
+  }),
+  commandSpec({
     commandName: "team list",
     // No team default: this is how a user discovers which teams exist.
     defaults: { serverUrl: true },
@@ -1289,10 +1490,66 @@ const commandSpecs: RunnableCommandSpec[] = [
     routes: [{ path: ["team", "show"] }],
   }),
   commandSpec({
+    commandName: "team access",
+    view: { fields: TEAM_ACCESS_FIELDS, kind: "object" },
+    defaults: { serverUrl: true, team: "always" },
+    execute: executeTeamAccess,
+    kind: "team-access",
+    help: [
+      {
+        description:
+          "Show your own roles and permissions on a team, as the server grants them. Without a selector, uses the stored default team or the only team you can see.",
+        examples: [
+          "cmpatch team access",
+          "cmpatch team access --team-id team_123 --format json",
+        ],
+        flags: [{ flags: [...teamSelectorFlagHelp, flagHelp.format, ...serverFlagHelp] }],
+        group: "management",
+        usage: "cmpatch team access [--team <name> | --team-id <id>] [flags]",
+      },
+    ],
+    parse: parseTeamAccess,
+    routes: [{ path: ["team", "access"] }],
+  }),
+  commandSpec({
+    commandName: "role list",
+    defaults: { serverUrl: true },
+    execute: executeRoleList,
+    kind: "role-list",
+    help: [
+      {
+        description: "List team roles and the permissions each grants.",
+        examples: ["cmpatch role list", "cmpatch role list --format json"],
+        flags: [{ flags: [flagHelp.format, ...serverFlagHelp] }],
+        group: "auth",
+        usage: "cmpatch role list [flags]",
+      },
+    ],
+    parse: parseRoleList,
+    renderTable: (result) =>
+      renderTableOrEmpty(
+        result,
+        "roles",
+        "No roles found.",
+        ["KEY", "NAME", "PERMISSIONS"],
+        (role) => [
+          readCell(role, "key", ""),
+          readCell(role, "display_name", ""),
+          Array.isArray(role.permissions) ? role.permissions.join(", ") : "-",
+        ],
+      ),
+    routes: [{ path: ["role", "list"] }],
+  }),
+  commandSpec({
     commandName: "app create",
     view: {
       kind: "action",
-      summarize: (_result, command) => `Created app ${command.name}`,
+      summarize: (result, command) => {
+        const platform = readAppResultPlatform(result);
+        return platform === null
+          ? `Created app ${command.name}`
+          : `Created app ${command.name} for ${platform}`;
+      },
     },
     defaults: { prompt: ["name"], serverUrl: true, team: "always" },
     execute: executeAppCreate,
@@ -1305,6 +1562,10 @@ const commandSpecs: RunnableCommandSpec[] = [
             flags: [
               { flag: "--name <name>", summary: "App name" },
               {
+                flag: "--platform <ios|android>",
+                summary: "Platform the app ships; release commands then take it from the app",
+              },
+              {
                 flag: "--require-code-signing",
                 summary: "Only accept signed bundles for this app",
               },
@@ -1314,7 +1575,7 @@ const commandSpecs: RunnableCommandSpec[] = [
           },
         ],
         group: "management",
-        usage: "cmpatch app create --name <name> [flags]",
+        usage: "cmpatch app create --name <name> [--platform <ios|android>] [flags]",
       }
     ],
     parse: parseAppCreate,
@@ -1327,29 +1588,65 @@ const commandSpecs: RunnableCommandSpec[] = [
     kind: "app-list",
     help: [
       {
-        description: "List apps in a team.",
-        flags: [{ flags: [...teamSelectorFlagHelp, flagHelp.format, ...serverFlagHelp] }],
+        description:
+          "List apps in a team. --all-frameworks lists every app, not only React Native ones.",
+        examples: [
+          "cmpatch app list",
+          "cmpatch app list --platform ios",
+          "cmpatch app list --all-frameworks --format json",
+        ],
+        flags: [
+          {
+            flags: [
+              ...teamSelectorFlagHelp,
+              {
+                flag: "--platform <ios|android>",
+                summary: "Only apps that record this platform",
+              },
+              {
+                flag: "--all-frameworks",
+                summary: "Every app in the team, not only React Native apps",
+              },
+              flagHelp.format,
+              ...serverFlagHelp,
+            ],
+          },
+        ],
         group: "management",
-        usage: "cmpatch app list [flags]",
+        usage: "cmpatch app list [--platform <ios|android>] [--all-frameworks] [flags]",
       }
     ],
     parse: parseAppList,
-    // No FRAMEWORK column: executeAppList asks the server for this CLI's apps
-    // only, so every row would say the same thing. Neither the help nor the empty message
-    // mentions other frameworks: whoever uses this CLI sees one kind of app and
-    // need not be told that a team can hold another.
-    renderTable: (result) =>
-      renderTableOrEmpty(
-        result,
-        "apps",
-        "No apps found. Create one with `cmpatch app create --name <name>`.",
-        ["ID", "NAME", "CODE SIGNING"],
-        (app) => [
-          readCell(app, "id", ""),
-          readCell(app, "name", ""),
-          readBooleanCell(app, "require_code_signing"),
-        ],
-      ),
+    // No FRAMEWORK column by default: executeAppList asks the server for this
+    // CLI's apps only, so every row would say the same thing. With
+    // --all-frameworks the rows differ, and the column says which is which.
+    renderTable: (result, command) =>
+      command.allFrameworks === true
+        ? renderTableOrEmpty(
+            result,
+            "apps",
+            "No apps found.",
+            ["ID", "NAME", "FRAMEWORK", "PLATFORM", "CODE SIGNING"],
+            (app) => [
+              readCell(app, "id", ""),
+              readCell(app, "name", ""),
+              readCell(app, "framework"),
+              readCell(app, "platform"),
+              readBooleanCell(app, "require_code_signing"),
+            ],
+          )
+        : renderTableOrEmpty(
+            result,
+            "apps",
+            "No apps found. Create one with `cmpatch app create --name <name>`.",
+            ["ID", "NAME", "PLATFORM", "CODE SIGNING"],
+            (app) => [
+              readCell(app, "id", ""),
+              readCell(app, "name", ""),
+              readCell(app, "platform"),
+              readBooleanCell(app, "require_code_signing"),
+            ],
+          ),
     routes: [{ path: ["app", "list"] }],
   }),
   commandSpec({
@@ -1451,6 +1748,7 @@ const commandSpecs: RunnableCommandSpec[] = [
       fields: [
         ["Name", "app.name"],
         ["App ID", "app.id"],
+        ["Platform", "app.platform"],
         ["Code signing", "app.require_code_signing"],
       ],
       kind: "object",
@@ -1460,15 +1758,22 @@ const commandSpecs: RunnableCommandSpec[] = [
     kind: "app-setting",
     help: [
       {
-        description: "View app settings, or update them with --require-code-signing.",
+        description:
+          "View app settings, or update them with --platform or --require-code-signing.",
         examples: [
           "cmpatch app setting --app MyApp-iOS",
+          "cmpatch app setting --app MyApp-iOS --platform ios",
+          'cmpatch app setting --app MyApp-iOS --platform ""',
           "cmpatch app setting --app MyApp-iOS --require-code-signing=true",
         ],
         flags: [
           {
             flags: [
               ...appSelectorFlags,
+              {
+                flag: "--platform <ios|android>",
+                summary: 'Set the platform the app ships; "" clears it',
+              },
               {
                 flag: "--require-code-signing=<true|false>",
                 summary: "Set whether bundles must be signed (omit to view the current value)",
@@ -1479,7 +1784,7 @@ const commandSpecs: RunnableCommandSpec[] = [
         ],
         group: "management",
         usage:
-          "cmpatch app setting (--app <name> | --app-id <id>) [--require-code-signing=<true|false>] [flags]",
+          "cmpatch app setting (--app <name> | --app-id <id>) [--platform <ios|android>] [--require-code-signing=<true|false>] [flags]",
       }
     ],
     parse: parseAppSetting,
@@ -1494,6 +1799,7 @@ const commandSpecs: RunnableCommandSpec[] = [
         // Dropped by the object view when the server returned none, which is
         // how an app created before the field existed reads.
         ["Framework", "app.framework"],
+        ["Platform", "app.platform"],
         ["Code signing", "app.require_code_signing"],
       ],
       kind: "object",
@@ -1517,14 +1823,16 @@ const commandSpecs: RunnableCommandSpec[] = [
     view: {
       kind: "action",
       summarize: (_result, command) =>
-        "Cleared release history for " + deploymentLabel(command.deployment),
+        "Cleared release history, registered binary versions and their embedded bundles for " +
+        deploymentLabel(command.deployment),
     },
     defaults: { prompt: ["app", "deployment"], serverUrl: true, team: "app-selector-explicit" },
     execute: executeDeploymentClear,
     kind: "deployment-clear",
     help: [
       {
-        description: "Clear release history.",
+        description:
+          "Clear release history, registered binary versions and their embedded bundles.",
         flags: [
           {
             flags: [
@@ -1673,7 +1981,7 @@ const commandSpecs: RunnableCommandSpec[] = [
       }
     ],
     parse: parseDeploymentTimeseries,
-    renderTable: (result, _command, palette) =>
+    renderTable: (result, _command, palette, now) =>
       `${renderTableOrEmpty(
         result,
         "totals",
@@ -1687,8 +1995,39 @@ const commandSpecs: RunnableCommandSpec[] = [
           readCell(bucket, "failed", ""),
           readCell(bucket, "success", ""),
         ],
-      )}${renderDeploymentTimeseriesNote(result, palette)}`,
+      )}${renderDeploymentTimeseriesNote(result, palette, now)}`,
     routes: [{ path: ["deployment", "timeseries"] }],
+  }),
+  commandSpec({
+    commandName: "deployment monthly-active-devices",
+    defaults: { app: "deployment", deployment: "deployment-history", serverUrl: true, team: "app-selector" },
+    execute: executeDeploymentMonthlyActiveDevices,
+    kind: "deployment-monthly-active-devices",
+    help: [
+      {
+        description:
+          "Show a deployment's estimated active devices per UTC month. These are the numbers behind the dashboard's Monthly active devices card: the current month and the eleven before it. A device counts while it runs an OTA package; devices on the embedded bundle are not counted, so this is not the licence's MAU. The server counts whole UTC days once a day, and COVERAGE says when a month's count starts late or stops at data_through. A month between the oldest listed and the current one with no entry had no active devices and shows 0; --format json is the server's response as sent. Managed hosting only: a self-hosted server does not publish the figure.",
+        examples: [
+          "cmpatch deployment monthly-active-devices --app MyApp-iOS --deployment Production",
+          "cmpatch deployment monthly-active-devices --deployment-id <id> --format json",
+        ],
+        flags: [
+          {
+            flags: [
+              ...deploymentSelectorFlagHelp,
+              flagHelp.format,
+              ...serverFlagHelp,
+            ],
+          },
+        ],
+        group: "metrics",
+        usage: "cmpatch deployment monthly-active-devices --deployment <name> [flags]",
+      }
+    ],
+    parse: parseDeploymentMonthlyActiveDevices,
+    renderTable: (result, _command, palette) =>
+      renderDeploymentMonthlyActiveDevicesTable(result, palette),
+    routes: [{ path: ["deployment", "monthly-active-devices"] }],
   }),
   commandSpec({
     commandName: "deployment failures",
@@ -1809,6 +2148,78 @@ const commandSpecs: RunnableCommandSpec[] = [
     routes: [{ path: ["deployment", "rename"] }],
   }),
   commandSpec({
+    commandName: "deployment setting",
+    view: {
+      fields: [
+        ["Name", "deployment.name"],
+        ["Deployment ID", "deployment.id"],
+        ["Auto-disable", "deployment.auto_disable.enabled"],
+        ["Warning threshold", "deployment.auto_disable.warning_threshold"],
+        ["Disable threshold", "deployment.auto_disable.disable_threshold"],
+        ["Min reports", "deployment.auto_disable.min_reports"],
+        ["Min age (minutes)", "deployment.auto_disable.min_age_minutes"],
+      ],
+      kind: "object",
+    },
+    defaults: {
+      mutatesWithoutConfirm: true,
+      prompt: ["app", "deployment"],
+      serverUrl: true,
+      team: "app-selector-explicit",
+    },
+    execute: executeDeploymentSetting,
+    kind: "deployment-setting",
+    help: [
+      {
+        description:
+          "View or update deployment auto-disable settings. Sends release.health_alert past the warning threshold and disables the newest published release past the disable threshold.",
+        examples: [
+          "cmpatch deployment setting --app MyApp-iOS --deployment Production",
+          "cmpatch deployment setting --app MyApp-iOS --deployment Production --auto-disable=true",
+          "cmpatch deployment setting --app MyApp-iOS --deployment Production --auto-disable=true --auto-disable-warning-threshold=0.15 --auto-disable-disable-threshold=0.5",
+          "cmpatch deployment setting --app MyApp-iOS --deployment Production --auto-disable-warning-threshold=0.15 --auto-disable-disable-threshold=none --auto-disable-min-reports=200 --auto-disable-min-age=30",
+        ],
+        flags: [
+          {
+            flags: [
+              ...deploymentSelectorFlagHelp,
+              {
+                flag: "--auto-disable=<true|false>",
+                summary: "Turn auto-disable on or off (omit all setting flags to view)",
+              },
+              {
+                flag: "--auto-disable-warning-threshold=<0-1|none>",
+                summary:
+                  "Crash-rollback rate fraction above 0 up to 1 to send release.health_alert once, or none to clear (default none)",
+              },
+              {
+                flag: "--auto-disable-disable-threshold=<0-1|none>",
+                summary:
+                  "Crash-rollback rate fraction above 0 up to 1 to disable the release, or none to clear (default 0.5 = 50%)",
+              },
+              {
+                flag: "--auto-disable-min-reports=<n>",
+                summary:
+                  "Minimum Applied or crash-rollback reports before judging (default 100); a device that rolls back twice counts twice",
+              },
+              {
+                flag: "--auto-disable-min-age=<minutes>",
+                summary:
+                  "Minutes since publish or re-enable before judging (default 0)",
+              },
+              ...serverFlagHelp,
+            ],
+          },
+        ],
+        group: "management",
+        usage:
+          "cmpatch deployment setting (--deployment <name> | --deployment-id <id>) [--auto-disable=<true|false>] [--auto-disable-warning-threshold=<0-1|none>] [--auto-disable-disable-threshold=<0-1|none>] [--auto-disable-min-reports=<n>] [--auto-disable-min-age=<minutes>] [flags]",
+      },
+    ],
+    parse: parseDeploymentSetting,
+    routes: [{ path: ["deployment", "setting"] }],
+  }),
+  commandSpec({
     commandName: "debug",
     defaults: false,
     execute: executeDebug,
@@ -1901,6 +2312,27 @@ const commandSpecs: RunnableCommandSpec[] = [
     routes: [{ path: ["server", "status"] }],
   }),
   commandSpec({
+    commandName: "server auth",
+    defaults: { serverUrl: true },
+    execute: executeServerAuth,
+    kind: "server-auth",
+    help: [
+      {
+        description: "Show the server's sign-in providers, mode and warnings. Needs no login.",
+        examples: ["cmpatch server auth", "cmpatch server auth --format json"],
+        flags: [{ flags: [flagHelp.format, flagHelp.serverUrl] }],
+        group: "diagnostics",
+        usage: "cmpatch server auth [flags]",
+      },
+    ],
+    parse: parseServerAuth,
+    renderTable: renderServerAuthTable,
+    // The server's `warnings` (the local-evaluation one) go to stderr in
+    // table output; JSON keeps them in the document.
+    responseWarnings: true,
+    routes: [{ path: ["server", "auth"] }],
+  }),
+  commandSpec({
     commandName: "fingerprint",
     // Artifact mode (--artifact) takes no defaults: runCli skips them, so a
     // stored platform or project root never selects project mode.
@@ -1947,6 +2379,194 @@ const commandSpecs: RunnableCommandSpec[] = [
     parse: parseFingerprint,
     routes: [{ path: ["fingerprint"] }],
     view: { fields: FINGERPRINT_ARTIFACT_FIELDS, kind: "object" },
+  }),
+  commandSpec({
+    commandName: "binary register",
+    defaults: {
+      app: "release",
+      deployment: "release",
+      platform: true,
+      serverUrl: true,
+      team: "app-selector",
+    },
+    execute: executeBinaryRegister,
+    help: [
+      {
+        description:
+          "Register a binary version's native fingerprint from a built store artifact, the local project, or explicit flags.",
+        examples: [
+          "cmpatch binary register --artifact build/App.ipa",
+          "cmpatch binary register --app MyApp-Android --deployment Production --artifact app-release.aab --yes",
+          "cmpatch binary register --platform ios --dry-run",
+        ],
+        flags: [
+          {
+            flags: [
+              ...deploymentSelectorFlagHelp,
+              {
+                flag: "--artifact <path>",
+                summary:
+                  "Read binary version, build number, and fingerprint from an .xcarchive, .ipa, .apk, or .aab",
+              },
+              flagHelp.releasePlatform,
+              flagHelp.projectRoot,
+              {
+                flag: "--target-binary-version <version>",
+                summary: "Binary version to register",
+              },
+              {
+                flag: "--fingerprint <hash>",
+                summary: "Explicit native fingerprint to register",
+              },
+              {
+                flag: "--embedded-bundle <on|off>",
+                summary:
+                  "Also register the bundle the --artifact was built with, so releases get a patch from it (default on)",
+              },
+              {
+                flag: "--allow-dirty",
+                summary:
+                  "Allow computing a project fingerprint when the git working tree has uncommitted changes",
+              },
+              {
+                flag: "--force",
+                summary:
+                  "Replace an existing registration whose fingerprint or embedded bundle differs",
+              },
+              flagHelp.binaryDryRun,
+              flagHelp.yes,
+              flagHelp.nonInteractive,
+              flagHelp.format,
+              ...serverFlagHelp,
+            ],
+          },
+        ],
+        group: "fingerprint",
+        usage:
+          "cmpatch binary register (--artifact <path> | --platform <ios|android>) [--app <name> --deployment <name>] [flags]",
+      },
+    ],
+    kind: "binary-register",
+    parse: parseBinaryRegister,
+    // What the CLI concluded about the embedded bundle goes to stderr in text
+    // output; JSON keeps it in the result.
+    responseWarnings: true,
+    routes: [{ path: ["binary", "register"] }],
+    view: {
+      kind: "action",
+      summarize: (result, command) => summarizeBinaryRegister(result, command),
+    },
+  }),
+  commandSpec({
+    commandName: "binary list",
+    defaults: {
+      app: "release",
+      deployment: "release",
+      platformScopedApp: true,
+      serverUrl: true,
+      team: "app-selector",
+    },
+    execute: executeBinaryList,
+    help: [
+      {
+        description:
+          "List registered and inferred binary versions for a deployment.",
+        examples: [
+          "cmpatch binary list --platform ios",
+          "cmpatch binary list --app MyApp-Android --deployment Production --format json",
+        ],
+        flags: [
+          {
+            flags: [
+              ...deploymentSelectorFlagHelp,
+              binaryPlatformFlagHelp,
+              flagHelp.format,
+              ...serverFlagHelp,
+            ],
+          },
+        ],
+        group: "fingerprint",
+        usage:
+          "cmpatch binary list (--platform <ios|android> | --app <name> --deployment <name>) [flags]",
+      },
+    ],
+    kind: "binary-list",
+    parse: parseBinaryList,
+    renderTable: (result) =>
+      renderTableOrEmpty(
+        result,
+        "binary_versions",
+        "No binary versions recorded yet. Register one with `cmpatch binary register --artifact <path>`.",
+        [
+          "VERSION",
+          "PLATFORM",
+          "FINGERPRINT",
+          "SOURCE",
+          "ENGINE",
+          "BUILD",
+          "BUILD TIME",
+          "EMBEDDED BUNDLE",
+          "REGISTERED",
+          "CURRENT RELEASE",
+        ],
+        (entry) => formatBinaryListRow(entry),
+      ),
+    routes: [{ path: ["binary", "list"] }],
+  }),
+  commandSpec({
+    commandName: "binary remove",
+    defaults: {
+      app: "release",
+      deployment: "release",
+      platformScopedApp: true,
+      serverUrl: true,
+      team: "app-selector",
+    },
+    execute: executeBinaryRemove,
+    help: [
+      {
+        description:
+          "Remove a registered or inferred binary version entry from a deployment.",
+        examples: [
+          "cmpatch binary remove --platform ios --target-binary-version 1.0.0 --dry-run",
+          "cmpatch binary remove --app MyApp-Android --deployment Production --target-binary-version 1.0.0 --yes",
+          "cmpatch binary remove --platform ios --target-binary-version 1.0.0 --dry-run --format json   # read preview_token",
+          "cmpatch binary remove --platform ios --target-binary-version 1.0.0 --yes --preview-token <token>",
+        ],
+        flags: [
+          {
+            flags: [
+              ...deploymentSelectorFlagHelp,
+              binaryPlatformFlagHelp,
+              {
+                flag: "--target-binary-version <version>",
+                summary: "Binary version to remove",
+              },
+              flagHelp.binaryDryRun,
+              flagHelp.yes,
+              {
+                flag: "--preview-token <token>",
+                summary:
+                  "With --yes: remove only if delivery still matches the dry run that returned this preview_token",
+              },
+              flagHelp.nonInteractive,
+              flagHelp.format,
+              ...serverFlagHelp,
+            ],
+          },
+        ],
+        group: "fingerprint",
+        usage:
+          "cmpatch binary remove (--platform <ios|android> | --app <name> --deployment <name>) --target-binary-version <version> [flags]",
+      },
+    ],
+    kind: "binary-remove",
+    parse: parseBinaryRemove,
+    routes: [{ path: ["binary", "remove"] }],
+    view: {
+      kind: "action",
+      summarize: (result, command) => summarizeBinaryRemove(result, command),
+    },
   }),
   commandSpec({
     commandName: "login",
@@ -1996,17 +2616,38 @@ const commandSpecs: RunnableCommandSpec[] = [
     kind: "logout",
     help: [
       {
-        description: "Remove stored credentials.",
-        flags: [{ flags: [flagHelp.serverUrl] }],
+        description:
+          "Remove stored credentials. --all signs the account out everywhere (confirms unless --yes).",
+        examples: ["cmpatch logout", "cmpatch logout --all --yes"],
+        flags: [
+          {
+            flags: [
+              flagHelp.serverUrl,
+              {
+                flag: "--all",
+                summary: "Sign out everywhere: revoke every session and API token",
+              },
+            ],
+          },
+          {
+            flags: [flagHelp.token, flagHelp.yes, flagHelp.nonInteractive, flagHelp.format],
+            title: "With --all",
+          },
+        ],
         group: "auth",
-        usage: "cmpatch logout [flags]",
+        usage: "cmpatch logout [--all [--yes]] [flags]",
       }
     ],
+    view: {
+      kind: "action",
+      summarize: (result) => summarizeLogoutAll(result),
+    },
     parse: parseLogout,
     routes: [{ path: ["logout"] }, { path: ["auth", "logout"] }],
   }),
   commandSpec({
     commandName: "member add",
+    view: { kind: "action", summarize: summarizeMemberAdd },
     defaults: { prompt: ["email", "role"], serverUrl: true, team: "member" },
     execute: executeMemberAdd,
     kind: "member-add",
@@ -2039,6 +2680,7 @@ const commandSpecs: RunnableCommandSpec[] = [
   }),
   commandSpec({
     commandName: "member invite",
+    view: { kind: "action", summarize: summarizeMemberInvite },
     defaults: { prompt: ["email", "role"], serverUrl: true, team: "member" },
     execute: executeMemberInvite,
     kind: "member-invite",
@@ -2251,9 +2893,9 @@ const commandSpecs: RunnableCommandSpec[] = [
         result,
         "role_bindings",
         "No members found. Add one with `cmpatch member add --email <email>`.",
-        // The user id stays in JSON: `--email` and `--binding-id` (the ID
-        // column) select a member, so the column goes to the name people know.
-        ["ID", "NAME", "EMAIL", "ROLE", "SERVICE ACCOUNT"],
+        // The user id stays in JSON: `--email` and `--binding-id` select a
+        // member, so the column goes to the name people know.
+        ["BINDING ID", "NAME", "EMAIL", "ROLE", "SERVICE ACCOUNT", "RESTRICTION"],
         (binding) => {
           const user = readRecord(binding, "user");
           const role = readRecord(binding, "role");
@@ -2263,6 +2905,7 @@ const commandSpecs: RunnableCommandSpec[] = [
             readCell(user, "email", ""),
             readCell(role, "key", ""),
             typeof user.owner_team_id === "string" ? "yes" : "",
+            restrictionCell(binding.restriction),
           ];
         },
       ),
@@ -2384,7 +3027,7 @@ const commandSpecs: RunnableCommandSpec[] = [
                 flag: flagHelp.targetBinaryVersion.flag,
                 summary: "Binary version(s) the release targets, e.g. 1.2.3",
               },
-              flagHelp.platform,
+              flagHelp.releasePlatform,
               flagHelp.projectRoot,
               {
                 flag: "--fingerprint <hash>",
@@ -2810,7 +3453,7 @@ const commandSpecs: RunnableCommandSpec[] = [
     commandName: "release rollback",
     view: {
       kind: "action",
-      summarize: (_result, command) =>
+      summarize: (_result, command) => command.dryRun ? null :
         "Rolled back " + deploymentLabel(command.deployment),
     },
     defaults: { prompt: ["app", "deployment"], serverUrl: true, team: "app-selector-explicit" },
@@ -2825,8 +3468,12 @@ const commandSpecs: RunnableCommandSpec[] = [
               ...deploymentSelectorFlagHelp,
               {
                 flag: "--label <label>",
-                summary: "Roll back to this release (default: the previous one)",
+                summary: "Select a published label (default: previous release for the same explicit binary version)",
               },
+              { flag: "--expected-target-release-id <id>", summary: "Execute only if the server still selects this target" },
+              { flag: "--dry-run", summary: "Preview eligibility and inherited fields without creating a release" },
+              { flag: "--limit <n>", summary: "Include a page of candidate labels in the preview (1–100)" },
+              { flag: "--offset <n>", summary: "Start the candidate page at this offset" },
               flagHelp.yes,
               flagHelp.nonInteractive,
               ...serverFlagHelp,
@@ -2883,7 +3530,7 @@ const commandSpecs: RunnableCommandSpec[] = [
           {
             flags: [
               ...deploymentSelectorFlagHelp,
-              flagHelp.platform,
+              flagHelp.releasePlatform,
               {
                 flag: flagHelp.targetBinaryVersion.flag,
                 summary: "Targeted binary version (default: read from the native project)",
@@ -3370,7 +4017,7 @@ const commandSpecs: RunnableCommandSpec[] = [
         (delivery) => [
           readCell(delivery, "id", ""),
           readCell(delivery, "event_type", ""),
-          readCell(delivery, "status", ""),
+          describeDeliveryStatus(delivery),
           readCell(delivery, "attempt_count", "0"),
           describeDeliveryResult(delivery),
           readCell(delivery, "last_attempt_at", ""),
@@ -3553,6 +4200,7 @@ export function renderCommandTable(
   command: CliCommand,
   result: unknown,
   palette: Palette = PLAIN_PALETTE,
+  now: number = Date.now(),
 ): string | null {
   if (
     command.kind === "help" ||
@@ -3563,7 +4211,7 @@ export function renderCommandTable(
   }
 
   const spec = commandSpecsByKind.get(command.kind);
-  return spec?.renderTable?.(result, command, palette) ?? null;
+  return spec?.renderTable?.(result, command, palette, now) ?? null;
 }
 
 /**
@@ -3585,15 +4233,26 @@ function describeDeliveryResult(delivery: Record<string, unknown>): string {
   return [status, error].filter((part) => part.length > 0).join(" ");
 }
 
+function describeDeliveryStatus(delivery: Record<string, unknown>): string {
+  const status = readCell(delivery, "status", "");
+  return delivery.overdue === true && status === "pending" ? "pending (overdue)" : status;
+}
+
 function describeLastDelivery(webhook: Record<string, unknown>): string {
   const last = readRecord(webhook, "last_delivery");
+  const overdue = readRecord(webhook, "overdue_deliveries");
+  const overdueCount = typeof overdue.count === "number" ? overdue.count : 0;
   const status = readCell(last, "status", "");
-  if (status.length === 0) {
-    return "";
+  const result = describeDeliveryResult(last);
+  const base =
+    status.length === 0 ? "" : result.length === 0 ? status : `${status} (${result})`;
+
+  if (overdueCount <= 0) {
+    return base;
   }
 
-  const result = describeDeliveryResult(last);
-  return result.length === 0 ? status : `${status} (${result})`;
+  const overdueLabel = `${overdueCount} overdue, 0 attempts`;
+  return base.length === 0 ? `overdue (${overdueLabel})` : `${base}; ${overdueLabel}`;
 }
 
 /**
@@ -3634,6 +4293,98 @@ function summarizeWebhookQueued(what: string) {
       summary: `${what} (${delivery.id})`,
     };
   };
+}
+
+function readSlackConnection(result: unknown): Record<string, unknown> | null {
+  return isRecord(result) && isRecord(result.slack) ? result.slack : null;
+}
+
+function summarizeSlackConnected(result: unknown): ActionSummary | null {
+  const slack = readSlackConnection(result);
+  if (slack === null || typeof slack.slack_app_id !== "string") {
+    return null;
+  }
+
+  return {
+    details: ["Type /patch in any channel of that workspace to see the team's latest releases."],
+    hint: "cmpatch slack status",
+    summary: `Connected Slack app ${slack.slack_app_id}${typeof slack.slack_team_id === "string" ? ` (workspace ${slack.slack_team_id})` : ""}`,
+  };
+}
+
+function summarizeSlackStatus(result: unknown): ActionSummary | null {
+  if (!isRecord(result) || !("slack" in result)) {
+    return null;
+  }
+  const slack = readSlackConnection(result);
+  if (slack === null) {
+    return { hint: "cmpatch slack connect", summary: "Slack is not connected", tone: "warn" };
+  }
+
+  return {
+    details: [
+      `Slack app: ${readCell(slack, "slack_app_id", "-")}`,
+      `Slack workspace: ${readCell(slack, "slack_team_id", "-")}`,
+      `Connected: ${readCell(slack, "created_at", "-")}`,
+      `Updated: ${readCell(slack, "updated_at", "-")}`,
+    ],
+    summary: "Slack is connected",
+  };
+}
+
+function summarizeSlackDisconnected(result: unknown): ActionSummary | null {
+  if (!isRecord(result) || result.deleted !== true) {
+    return null;
+  }
+
+  return {
+    details: [`Delete the Slack app itself at ${SLACK_APPS_SETTINGS_URL} if you no longer need it.`],
+    summary: "Disconnected Slack",
+  };
+}
+
+function summarizeSlackManifest(result: unknown): ActionSummary | null {
+  if (!isRecord(result) || typeof result.create_url !== "string") {
+    return null;
+  }
+
+  return {
+    details: [
+      `Request URL: ${readCell(result, "request_url", "")}`,
+      `Create the app: ${result.create_url}`,
+      "",
+      ...JSON.stringify(result.manifest, null, 2).split("\n"),
+    ],
+    summary: `Slack app manifest for ${readCell(result, "api_url", "")}`,
+  };
+}
+
+/**
+ * The server's restriction on a member-list binding, as what it blocks:
+ * `last owner: remove, change role`. Empty for `null` (unrestricted) and for
+ * an absent field (a server that does not say); the JSON keeps the detail.
+ */
+function restrictionCell(restriction: unknown): string {
+  if (!isRecord(restriction) || typeof restriction.code !== "string") {
+    return "";
+  }
+
+  const blocked = Array.isArray(restriction.blocked)
+    ? restriction.blocked
+        .filter((action): action is string => typeof action === "string")
+        .map((action) => action.replace(/_/g, " "))
+    : [];
+  const code = restriction.code.replace(/_/g, " ");
+
+  return blocked.length === 0 ? code : `${code}: ${blocked.join(", ")}`;
+}
+
+/** The created app's platform, as the server recorded it. */
+function readAppResultPlatform(result: unknown): string | null {
+  const app = isRecord(result) ? result.app : undefined;
+  return isRecord(app) && (app.platform === "ios" || app.platform === "android")
+    ? app.platform
+    : null;
 }
 
 function summarizeDeletion(result: unknown): string | null {
@@ -3889,6 +4640,37 @@ function renderTable(headers: string[], cells: string[][]): string {
   const lines = [renderRow(headers), ...rows.map(renderRow)];
 
   return `${lines.join("\n")}\n`;
+}
+
+/**
+ * `server auth`: a line each for the mode and the dashboard origin, when the
+ * server sends them, then the providers. Warnings are not here: they go to
+ * stderr (`responseWarnings`).
+ */
+function renderServerAuthTable(result: unknown): string {
+  const lines: string[] = [];
+  const record = isRecord(result) ? result : {};
+
+  if (typeof record.mode === "string") {
+    lines.push(`Mode: ${record.mode}`);
+  }
+  if (typeof record.dashboard_origin === "string") {
+    lines.push(`Dashboard origin: ${record.dashboard_origin}`);
+  }
+
+  const providers = renderTableOrEmpty(
+    result,
+    "providers",
+    "No sign-in providers.",
+    ["PROVIDER", "CLIENT ID", "SCOPES"],
+    (provider) => [
+      readCell(provider, "provider", ""),
+      readCell(provider, "client_id", ""),
+      readCell(provider, "scopes"),
+    ],
+  );
+
+  return lines.length === 0 ? providers : `${lines.join("\n")}\n\n${providers}`;
 }
 
 function renderTableOrEmpty(

@@ -132,6 +132,8 @@ export interface RuntimeConfig {
   oauthSessionMaxAgeDays: number;
   patchWindow: number | null;
   port: number;
+  /** `PUBLIC_API_URL`: where a CLI reaches this API, when that is not the dashboard's origin. */
+  publicApiUrl: string | null;
   publicBaseUrl: string;
   registrationMode: RegistrationMode;
   runMigrations: boolean;
@@ -235,6 +237,7 @@ export function resolveRuntimeConfig(
     patchWindow:
       resolveOptionalPositiveInteger(env.PATCH_WINDOW, "PATCH_WINDOW") ?? null,
     port: resolvePort(env.PORT),
+    publicApiUrl: resolvePublicApiUrl(env.PUBLIC_API_URL),
     publicBaseUrl: resolvePublicBaseUrl(
       env.PUBLIC_BASE_URL,
       env.HOST,
@@ -887,6 +890,31 @@ function resolveCloudflareConfig(
     apiToken,
     zoneId,
   };
+}
+
+function resolvePublicApiUrl(publicApiUrl: string | undefined): string | null {
+  const resolved = resolveOptionalString(publicApiUrl);
+  if (!resolved) {
+    return null;
+  }
+  // Every signed-in user reads this value, and it is also what an app takes as
+  // CodemagicPatchApiUrl, which PROTOCOL.md defines as a bare origin: the SDK
+  // appends /v1/... to it. The URL parser drops tabs and line breaks silently
+  // and would let credentials through, so the parts are checked one by one.
+  const url = /^https?:\/\/\S+$/i.test(resolved) && URL.canParse(resolved) ? new URL(resolved) : null;
+  if (
+    url === null ||
+    url.username !== "" ||
+    url.password !== "" ||
+    url.pathname !== "/" ||
+    url.search !== "" ||
+    url.hash !== ""
+  ) {
+    throw new Error(
+      "PUBLIC_API_URL must be an http or https origin, without credentials, a path, a query or a fragment",
+    );
+  }
+  return url.origin;
 }
 
 function resolvePublicBaseUrl(

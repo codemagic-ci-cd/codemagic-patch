@@ -134,6 +134,8 @@ type NamedResource = { id: string; name: string };
 type DeploymentResource = NamedResource & { deploymentKey?: string };
 
 type DoctorExecutionState = {
+  /** The API URL the server advertises (`api_url`), when it advertises one. */
+  apiUrl?: string;
   appId?: string;
   downloadBaseUrl?: string;
   deployment?: DeploymentResource;
@@ -671,7 +673,8 @@ function compareApplicationSettings(
   const key = value("deploymentKey");
   const verified = item.binding.state === "resolved" && state.appId && state.deployment?.deploymentKey && key;
   return [
-    compareUrl("sdk-native-api-comparison", value("apiUrl"), state.serverUrl, settings.apiUrl.source),
+    // An app is configured with the URL the server advertises, which may not be the one this run reached it at.
+    compareUrl("sdk-native-api-comparison", value("apiUrl"), state.apiUrl ?? state.serverUrl, settings.apiUrl.source),
     {
       ...compareUrl("sdk-native-download-comparison", value("downloadBaseUrl"), state.downloadBaseUrl, settings.downloadBaseUrl.source),
       prerequisites: ["server-sdk-config"],
@@ -1490,10 +1493,18 @@ async function checkServerSdkConfig(deps: CliDeps, state: DoctorExecutionState):
       };
     }
     state.downloadBaseUrl = response.download_base_url;
+    // The operator's PUBLIC_API_URL; absent on an older server.
+    state.apiUrl =
+      typeof response.api_url === "string" && httpUrl(response.api_url)
+        ? response.api_url.trim().replace(/\/+$/, "")
+        : undefined;
     return {
       ...base,
       detail: "Server download configuration was retrieved.",
-      evidence: { downloadBaseUrl: safeUrl(state.downloadBaseUrl) },
+      evidence: {
+        ...(state.apiUrl !== undefined ? { apiUrl: safeUrl(state.apiUrl) } : {}),
+        downloadBaseUrl: safeUrl(state.downloadBaseUrl),
+      },
       status: "pass",
     };
   } catch (error) {

@@ -9,10 +9,10 @@ import {
   releaseFormPoliciesFromUploadPolicy,
   resolveUploadPolicy,
   type Artifact,
-  type ReleaseDescriptor,
-  type ReleaseSafetyPolicy,
+  type ReleaseFormPolicies,
 } from "@codemagic/patch-shared";
 
+import { resolveReleasePlatform } from "../appPlatform";
 import type { ReleaseCreateCommand } from "../commandTypes";
 import { authenticatedRequest } from "../authenticatedRequest";
 import { computePackageHashFromZipBuffer } from "../packageHash";
@@ -52,6 +52,18 @@ type SigningMetadata = {
 };
 
 type ReleaseDryRunResult = {
+  /**
+   * `.cmpatch` uploads only: what the artifact holds, read from it. `bundleSize`
+   * is the bundle inside the artifact, the bytes uploaded as the release;
+   * `fileSize` is the `.cmpatch` file around it. `bundler` and `hermes` are the
+   * build's provenance.
+   */
+  artifact?: {
+    bundleSize: number;
+    bundler: string;
+    fileSize: number;
+    hermes: boolean;
+  };
   bundleGenerated?: true;
   bundlePath?: string;
   deploymentId: string;
@@ -70,10 +82,21 @@ type ReleaseDryRunResult = {
   sourcemapPath?: string;
   targetBinaryVersion: string;
   uploadSkipped: true;
+  /**
+   * `.cmpatch` uploads only: the settings the upload would send, after the
+   * artifact's defaults and the flags are applied. `releaseNotes` is null when
+   * there are none, cleared or never set.
+   */
+  uploadSettings?: {
+    disabled: boolean;
+    isMandatory: boolean;
+    releaseNotes: string | null;
+    rolloutPercentage: number;
+  };
 };
 
 export async function executeReleaseCreate(
-  command: ReleaseCreateCommand,
+  input: ReleaseCreateCommand,
   deps: CommandDeps,
   // release-react delegates here with its own progress tree already open on
   // stderr; reporting onto it (and leaving its lifecycle to the owner) is what
@@ -83,10 +106,11 @@ export async function executeReleaseCreate(
     mutationSafety: "required",
   },
 ): Promise<unknown> {
-  if (command.artifactUpload === true) {
-    return executeArtifactReleaseCreate(command, deps, executionContext);
+  if (input.artifactUpload === true) {
+    return executeArtifactReleaseCreate(input, deps, executionContext);
   }
 
+  let command = input;
   const interactionContext = interactionContextFromCommand(command);
 
   if (command.targetBinaryVersion === undefined) {
@@ -130,7 +154,36 @@ export async function executeReleaseCreate(
     progress.settle();
     await checkBundlePayloadPaths(deps, bundlePath.resolvedPath, bundlePath.stats);
 
-    const fingerprint = await resolveFingerprint(command, deps);
+    // Before the fingerprint: the app's platform can supply or refuse it.
+    const target = await resolveReleasePlatform(
+      {
+        deployment: command.deployment,
+        machineOutput: command.machineOutput === true,
+        nonInteractive: interactionContext.mode !== "interactive" || command.yes === true,
+        ...(command.platform !== undefined ? { platform: command.platform } : {}),
+        ...(command.platformSource !== undefined
+          ? { platformSource: command.platformSource }
+          : {}),
+        projectRoot: command.projectRoot,
+        required: command.fingerprint === undefined,
+        resolveOptions: {
+          nonInteractive:
+            interactionContext.mode !== "interactive" ||
+            interactionContext.explicitYes ||
+            executionContext.mutationSafety === "already-satisfied",
+        },
+        serverUrl: command.serverUrl,
+        ...(command.token !== undefined ? { token: command.token } : {}),
+      },
+      deps,
+    );
+    command = {
+      ...command,
+      deployment: target.deployment,
+      ...(target.platform !== undefined ? { platform: target.platform } : {}),
+    };
+
+    const { fingerprint, fingerprintEngine } = await resolveFingerprint(command, deps);
     const deploymentId = await resolveDeploymentId(
       command.deployment,
       command.serverUrl,
@@ -199,6 +252,7 @@ export async function executeReleaseCreate(
         bundleArchivePath,
         deploymentId,
         fingerprint,
+        ...(fingerprintEngine !== undefined ? { fingerprintEngine } : {}),
         privateKeyPath,
         sourcemapPath,
         targetBinaryVersion,
@@ -269,8 +323,25 @@ async function executeArtifactReleaseCreate(
   assertInstallableArchivePaths(artifactPayloadPaths);
   warnAboutLongNamePaths(deps, artifactPayloadPaths);
 
+  const target = await resolveReleasePlatform(
+    {
+      deployment: command.deployment,
+      machineOutput: command.machineOutput === true,
+      nonInteractive: true,
+      platform: descriptor.platform,
+      platformSource: "artifact",
+      projectRoot: command.projectRoot,
+      required: false,
+      resolveOptions: {
+        nonInteractive: command.nonInteractive === true || command.yes === true,
+      },
+      serverUrl: command.serverUrl,
+      ...(command.token !== undefined ? { token: command.token } : {}),
+    },
+    deps,
+  );
   const deploymentId = await resolveDeploymentId(
-    command.deployment,
+    target.deployment,
     command.serverUrl,
     command.token,
     deps,
@@ -286,7 +357,10 @@ async function executeArtifactReleaseCreate(
   );
 
   if (command.dryRun) {
-    return buildArtifactDryRunResult(command, descriptor, deploymentId, safetyPolicy);
+    return buildArtifactDryRunResult(command, artifact, bytes.length, deploymentId, {
+      safetyPolicy,
+      uploadSettings,
+    });
   }
 
   if (executionContext.mutationSafety === "required") {
@@ -325,6 +399,12 @@ async function executeArtifactReleaseCreate(
       interaction: interactionContext,
       onPrompt: progress.settle,
       onRetry: () => progress.write("Retrying approved release"),
+      target: {
+        deploymentId,
+        serverUrl: command.serverUrl,
+        targetBinaryVersion: descriptor.targetBinaryVersion,
+        ...(command.token !== undefined ? { token: command.token } : {}),
+      },
       upload: async ({ idempotencyKey, safetyPolicy: attemptSafetyPolicy }) => {
         return authenticatedRequest(deps, {
           init: {
@@ -357,13 +437,22 @@ async function executeArtifactReleaseCreate(
 
 function buildArtifactDryRunResult(
   command: ReleaseCreateCommand,
-  descriptor: ReleaseDescriptor,
+  artifact: Artifact,
+  fileSize: number,
   deploymentId: string,
   // The resolved policy, not the raw flags: the artifact's baked-in defaults
   // apply when a flag is absent, and dry-run must report what upload sends.
-  safetyPolicy: ReleaseSafetyPolicy,
+  policies: ReleaseFormPolicies,
 ): ReleaseDryRunResult {
+  const { descriptor } = artifact;
+  const { safetyPolicy, uploadSettings } = policies;
   return {
+    artifact: {
+      bundleSize: artifact.bundleZip.byteLength,
+      bundler: descriptor.provenance.bundler,
+      fileSize,
+      hermes: descriptor.provenance.hermes,
+    },
     bundlePath: path.resolve(command.bundlePath),
     deploymentId,
     dryRun: true,
@@ -384,6 +473,12 @@ function buildArtifactDryRunResult(
       ? { sourcemapPath: descriptor.sourcemapFile }
       : {}),
     targetBinaryVersion: descriptor.targetBinaryVersion,
+    uploadSettings: {
+      disabled: uploadSettings.disabled,
+      isMandatory: uploadSettings.isMandatory,
+      releaseNotes: uploadSettings.releaseNotes ?? null,
+      rolloutPercentage: uploadSettings.rolloutPercentage,
+    },
     uploadSkipped: true,
   };
 }
@@ -455,19 +550,30 @@ function releaseDryRunSafety(
 async function resolveFingerprint(
   command: ReleaseCreateCommand,
   deps: CommandDeps,
-): Promise<string> {
+): Promise<{ fingerprint: string; fingerprintEngine?: string }> {
   if (command.fingerprint !== undefined) {
-    return command.fingerprint;
+    return {
+      fingerprint: command.fingerprint,
+      ...(command.fingerprintEngine !== undefined
+        ? { fingerprintEngine: command.fingerprintEngine }
+        : {}),
+    };
   }
 
   if (command.platform === undefined) {
     throw new UsageError("Missing required flag --platform");
   }
 
-  return deps.computeFingerprint({
+  const details = await deps.computeFingerprintDetails({
     platform: command.platform,
     projectRoot: command.projectRoot,
   });
+  return {
+    fingerprint: details.fingerprint,
+    ...(typeof details.engine === "string" && details.engine.length > 0
+      ? { fingerprintEngine: details.engine }
+      : {}),
+  };
 }
 
 // Cheap existence check shared by the pre-guard validation (bad inputs must
@@ -595,6 +701,7 @@ async function uploadReleaseArchive(
     bundleArchivePath: string;
     deploymentId: string;
     fingerprint: string;
+    fingerprintEngine?: string;
     privateKeyPath?: string;
     sourcemapPath?: string;
     targetBinaryVersion: string;
@@ -633,10 +740,20 @@ async function uploadReleaseArchive(
     interaction: interactionContext,
     onPrompt: progress.settle,
     onRetry: () => progress.write("Retrying approved release"),
+    target: {
+      deploymentId: input.deploymentId,
+      serverUrl: command.serverUrl,
+      targetBinaryVersion: input.targetBinaryVersion,
+      ...(command.token !== undefined ? { token: command.token } : {}),
+    },
     upload: async ({ idempotencyKey, safetyPolicy: attemptSafetyPolicy }) => {
       const body = releaseFormFromParts(
         {
           fingerprint: input.fingerprint,
+          ...(input.fingerprintEngine !== undefined
+            ? { fingerprintEngine: input.fingerprintEngine }
+            : {}),
+          ...(command.platform !== undefined ? { platform: command.platform } : {}),
           targetBinaryVersion: input.targetBinaryVersion,
           signature: signingMetadata.signature,
           signatureHashAlgorithm: signingMetadata.signatureHashAlgorithm,

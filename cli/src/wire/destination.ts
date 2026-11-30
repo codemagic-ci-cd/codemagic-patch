@@ -138,6 +138,11 @@ function readNamedList(value: unknown, label: string): NamedResource[] {
   return value[label].map((item) => readNamed(item, label));
 }
 
+/** A command as one line a shell runs unchanged: the SDK install range has a space and a `>`. */
+export function commandLine(command: string[]): string {
+  return command.map(shellWord).join(" ");
+}
+
 function shellWord(value: string): string {
   return /^[\w.@/:-]+$/.test(value) ? value : `'${value.replace(/'/g, "'\\''")}'`;
 }

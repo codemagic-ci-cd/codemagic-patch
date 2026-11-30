@@ -21,7 +21,16 @@ export type ReleaseJobTriggerType =
   | "release_rolled_back"
   | "release_patched"
   | "release_disabled"
-  | "release_enabled";
+  | "release_enabled"
+  | "binary_version_registered";
+
+export interface ReleaseTarget {
+  binaryVersion: string;
+  resolutionSource: "explicit" | "fingerprint";
+  delivered: boolean;
+  storedFingerprintMatches: boolean | null;
+  storedSource: "registered" | "inferred" | null;
+}
 
 export interface Release {
   id: string;
@@ -34,6 +43,8 @@ export interface Release {
   targetBinaryVersion: string;
   /** Native project fingerprint at release time; null while fingerprint support is deferred. */
   fingerprint: string | null;
+  /** Calculator/engine string that computed `fingerprint`, if known. */
+  fingerprintEngine?: string | null;
   /** Computed by worker; null until computed. */
   targetPackageHash: string | null;
   rolloutPercentage: number;
@@ -50,6 +61,9 @@ export interface Release {
   processingAttemptCount: number;
   failureStage: string | null;
   failureReason: string | null;
+  autoDisabledAt: string | null;
+  autoDisabledReports: number | null;
+  autoDisabledRate: number | null;
   createdBy: string | null;
   createdAt: string;
   updatedAt: string;
@@ -109,9 +123,4 @@ export function canEnable(release: Release): boolean {
 /** Rollout may only increase, and only while published below 100%. */
 export function canPatchRollout(release: Release): boolean {
   return release.status === "published" && release.rolloutPercentage < 100;
-}
-
-/** Rollback needs a previous published release to land on. */
-export function canRollback(publishedReleaseCount: number): boolean {
-  return publishedReleaseCount >= 2;
 }

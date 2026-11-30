@@ -14,21 +14,136 @@
 // 3. `CodemagicPatchError`/`CodemagicPatchErrorCode` now come from ../definitions, not
 //    ./types — see specs/adr/0008-unified-error-taxonomy.md.
 // 4. A rejected `fetchManifest()` records `Failed(status=check, reason=network)`,
-//    once per distinct failure code per process (`state.lastCheckFailureCode`).
+//    once per distinct deployment key and failure code per process
+//    (`state.lastCheckFailureCode`, `state.lastCheckFailureDeploymentKey`).
 //    client/specs/metrics/Spec.md's `network` reason covers manifest fetches, but
 //    upstream's own checkForUpdate.ts records nothing there — see
 //    specs/CHANGELOG.md#e4--network-failure-reason-metrics.
+//
+// The release-age rule (`context.buildTime`, the two `isOlderThanBinary` checks in
+// `evaluateManifest`, `releasedAt` on the remote package) is ported from the same file
+// at the internal monorepo's commit a91334717c3e925095746946c6ce768bf36bb34a (CMP-176), with
+// one omission:
+// 5. Upstream's `logReleaseOlderThanBinary()` (a `console.debug` naming the skipped
+//    release, gated on React Native's `__DEV__`) is left out, for the reason sync.ts
+//    leaves out its `__DEV__` warning: Capacitor has no such build flag.
+//
+// The per-call deployment key (the `deploymentKey` argument and its validation, the
+// check's key on every event and on the remote package, the key-change warning, the
+// restamp and the stale-pending discard on an up-to-date check) is implemented here
+// independently of the React Native SDK's same change, with the same names.
 
-import { CodemagicPatchError, CodemagicPatchErrorCode, type ManifestContext } from '../definitions';
+import {
+  CodemagicPatchError,
+  CodemagicPatchErrorCode,
+  type ManifestContext,
+  type ManifestSource,
+} from '../definitions';
 import CodemagicPatch from '../nativeCodemagicPatch';
 
-import { recordEvent } from './events';
+import { emitActiveIfDue, recordEvent } from './events';
 import { commonFailurePayload, networkFailurePayload, readDataString } from './failurePayload';
-import { isBinaryRevert, isNoOp, selectTarget } from './manifest';
+import { isBinaryRevert, isNoOp, isOlderThanBinary, parseReleasedAt, selectTarget } from './manifest';
 import { parseManifestJson, parseStoreUpdateMetadata, type StoreUpdateMetadata } from './parser';
 import { computeRolloutHash } from './rollout';
-import { ensureHydrated, state } from './runtime';
+import { clearSuspendActivationTimer, ensureHydrated, queueRunningPackageReport, state } from './runtime';
 import type { ManifestResponse, RemotePackage, RuntimeRemotePackage, UpdateCheckResult } from './types';
+
+// The last instant a Date can express; a build time is never later.
+const MAX_DATE_MS = 8_640_000_000_000_000;
+
+// The key becomes one URL path segment: unreserved characters only, never a dot segment.
+const DEPLOYMENT_KEY_PATTERN = /^[A-Za-z0-9_.~-]+$/;
+
+/**
+ * The per-call deployment key, or `undefined` when none was given. Any other
+ * value that is not a usable key is an error, never a fallback to the configured key.
+ */
+export function parseDeploymentKeyOption(value: unknown): string | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (typeof value !== 'string' || !DEPLOYMENT_KEY_PATTERN.test(value) || value === '.' || value.includes('..')) {
+    throw new CodemagicPatchError(
+      CodemagicPatchErrorCode.InvalidArgument,
+      'deploymentKey is not a valid deployment key. A key contains only ASCII letters, digits, "-", "_", ".", and "~". Copy it from the Patch dashboard or CLI, or omit deploymentKey to use the default.',
+    );
+  }
+  return value;
+}
+
+function warnOnDeploymentKeyChange(deploymentKey: string): void {
+  const previous = state.lastCheckDeploymentKey;
+  state.lastCheckDeploymentKey = deploymentKey;
+  if (previous === null || previous === deploymentKey || state.deploymentKeySwitchWarned) {
+    return;
+  }
+  state.deploymentKeySwitchWarned = true;
+  console.warn(
+    '[codemagic-patch] This update check uses a different deployment key from the previous check, ' +
+      'which switches the device between deployments. Pass the same deploymentKey on every call.',
+  );
+}
+
+/** Drops a pending package that a check up to date at the running package no longer offers. */
+async function discardStalePendingPackage(runningPackageHash: string): Promise<void> {
+  const pending = state.pendingPackage;
+  if (!pending || pending.packageHash === runningPackageHash) {
+    return;
+  }
+  try {
+    await CodemagicPatch.discardPendingUpdate({ packageHash: pending.packageHash });
+  } catch {
+    // Disk still names the package as pending, so memory keeps it too.
+    return;
+  }
+  // An install that finished meanwhile is not the package that was discarded.
+  if (state.pendingPackage === pending) {
+    state.pendingPackage = null;
+    state.pendingInstallMode = null;
+    state.pendingMinimumBackgroundDuration = 0;
+    clearSuspendActivationTimer();
+    state.blockedActivation = false;
+  }
+}
+
+/**
+ * Moves the confirmed running package's metrics to the deployment that just served its
+ * hash: its stored key becomes `deploymentKey` and `Active` is due again. `Applied` is
+ * never resent, so a package still awaiting confirmation is left alone.
+ */
+async function restampRunningPackage(deploymentKey: string): Promise<void> {
+  const running = state.runningPackage;
+  if (!running || state.pendingPackage || state.pendingEmbeddedRevert || running.deploymentKey === deploymentKey) {
+    return;
+  }
+  try {
+    await CodemagicPatch.setPackageDeploymentKey({ packageHash: running.packageHash, deploymentKey });
+  } catch {
+    return;
+  }
+  for (const runtimePackage of new Set([running, state.confirmedPackage])) {
+    if (runtimePackage?.packageHash === running.packageHash) {
+      runtimePackage.deploymentKey = deploymentKey;
+      runtimePackage.lastActiveReportedAt = null;
+    }
+  }
+  await emitActiveIfDue(running);
+}
+
+/** The manifest names the running package's hash: nothing to install under `deploymentKey`. */
+function settleUpToDateAtRunningPackage(deploymentKey: string): Promise<void> {
+  return queueRunningPackageReport(() => reconcile(deploymentKey));
+}
+
+async function reconcile(deploymentKey: string): Promise<void> {
+  const running = state.runningPackage;
+  if (!running) {
+    return;
+  }
+  await discardStalePendingPackage(running.packageHash);
+  await restampRunningPackage(deploymentKey);
+}
 
 function createRemotePackageView(remotePackage: RuntimeRemotePackage, previouslyFailed: boolean): RemotePackage {
   return {
@@ -83,11 +198,15 @@ function embeddedRevertResult(): UpdateCheckResult {
 }
 
 function applyNativeManifestContext(context: ManifestContext): void {
-  state.deploymentKey = context.deploymentKey;
   // Native may report `null` when it cannot determine the binary version for
   // the current process — propagate as-is so downstream consumers can decide
   // how to handle the absence rather than receiving a fabricated value.
   state.binaryVersion = context.binaryVersion;
+  const { buildTime } = context;
+  state.buildTime =
+    typeof buildTime === 'number' && Number.isInteger(buildTime) && buildTime > 0 && buildTime <= MAX_DATE_MS
+      ? buildTime
+      : null;
   // Never let an empty native deviceId clobber the hydrated id.
   if (context.deviceId) {
     state.deviceId = context.deviceId;
@@ -110,6 +229,7 @@ function applyStoreUpdateMetadata(metadata: StoreUpdateMetadata): void {
 async function getManifestSignatureError(
   signature: string | null | undefined,
   packageHash: string,
+  deploymentKey: string,
 ): Promise<string | null> {
   if (!state.publicKeyConfigured) {
     return null;
@@ -118,6 +238,7 @@ async function getManifestSignatureError(
   if (!signature) {
     await recordEvent('Failed', {
       packageHash,
+      deploymentKey,
       status: 'check',
       reason: 'signature_verification',
     });
@@ -135,15 +256,29 @@ async function getManifestSignatureError(
 
   await recordEvent('Failed', {
     packageHash,
+    deploymentKey,
     status: 'check',
     reason: 'signature_verification',
   });
   return 'Manifest signature verification failed (public key mismatch)';
 }
 
+/**
+ * The hash the no-op tests compare with: the running package, or the embedded bundle
+ * when nothing is running or pending (a pending package must stay replaceable).
+ */
+function currentBundleHash(embeddedPackageHash: string | null): string {
+  if (state.runningPackage) {
+    return state.runningPackage.packageHash;
+  }
+  return state.pendingPackage ? '' : (embeddedPackageHash ?? '');
+}
+
 async function evaluateManifest(
   manifest: ManifestResponse | null,
-  source: 'running-package' | 'binary-version',
+  source: ManifestSource,
+  embeddedPackageHash: string | null,
+  deploymentKey: string,
 ): Promise<UpdateCheckResult> {
   if (!manifest) {
     throw new CodemagicPatchError(CodemagicPatchErrorCode.InvalidManifest, 'Manifest schema validation failed');
@@ -153,9 +288,17 @@ async function evaluateManifest(
     return state.runningPackage ? embeddedRevertResult() : upToDateResult();
   }
 
-  const runningHash = state.runningPackage?.packageHash ?? '';
+  // A root older than the binary is handled like a null target, whatever the
+  // rollout and the running package: the root is the newest release, so every
+  // release for this binary version is older than the embedded bundle.
+  if (isOlderThanBinary(parseReleasedAt(manifest.released_at), state.buildTime)) {
+    return state.runningPackage ? embeddedRevertResult() : upToDateResult();
+  }
+
+  const runningHash = currentBundleHash(embeddedPackageHash);
 
   if (isNoOp(manifest, runningHash)) {
+    await settleUpToDateAtRunningPackage(deploymentKey);
     return upToDateResult();
   }
 
@@ -166,9 +309,20 @@ async function evaluateManifest(
     manifest.rollout_percentage >= 100 ||
     computeRolloutHash(state.deviceId, manifest.release_label) < manifest.rollout_percentage;
 
-  const target = selectTarget(manifest, runningHash, rolloutEligible);
+  const target = selectTarget(manifest, rolloutEligible);
 
   if (!target) {
+    return upToDateResult();
+  }
+
+  // Only the rollout fallback reaches this: the root is not older, but the
+  // previous release this device would take is.
+  if (isOlderThanBinary(target.releasedAt, state.buildTime)) {
+    return state.runningPackage ? embeddedRevertResult() : upToDateResult();
+  }
+
+  if (target.isPreviousFallback && target.packageHash === runningHash) {
+    await settleUpToDateAtRunningPackage(deploymentKey);
     return upToDateResult();
   }
 
@@ -179,7 +333,7 @@ async function evaluateManifest(
     return upToDateResult();
   }
 
-  const signatureError = await getManifestSignatureError(target.signature, target.packageHash);
+  const signatureError = await getManifestSignatureError(target.signature, target.packageHash, deploymentKey);
 
   if (signatureError) {
     if (target.isPreviousFallback) {
@@ -196,7 +350,7 @@ async function evaluateManifest(
   const runtimeRemote: RuntimeRemotePackage = {
     packageHash: target.packageHash,
     label: target.releaseLabel,
-    deploymentKey: state.deploymentKey,
+    deploymentKey,
     releaseNotes: target.releaseNotes ?? null,
     isMandatory: target.isMandatory,
     fullBundleUrl: target.fullBundleUrl,
@@ -208,23 +362,37 @@ async function evaluateManifest(
     fullBundleSize: target.fullBundleSize,
     patchSize: source === 'binary-version' ? null : (target.patchSize ?? null),
     signature: target.signature ?? null,
+    releasedAt: target.releasedAt,
   };
 
   state.remotePackage = runtimeRemote;
   return otaUpdateResult(runtimeRemote);
 }
 
-export async function checkForUpdate(): Promise<UpdateCheckResult> {
+/**
+ * Checks the server for an update without downloading it.
+ *
+ * @param deploymentKey Optional deployment key for this check. Not stored between calls.
+ *   Omit to use the configured default key. An invalid value throws `INVALID_ARGUMENT`
+ *   instead of falling back to the default key. An unknown key returns `{ action: "up-to-date" }`.
+ */
+export async function checkForUpdate(deploymentKey?: string): Promise<UpdateCheckResult> {
+  const requestedDeploymentKey = parseDeploymentKeyOption(deploymentKey);
   await ensureHydrated();
 
   try {
-    const result = await CodemagicPatch.fetchManifest();
+    const result = await CodemagicPatch.fetchManifest(
+      requestedDeploymentKey === undefined ? {} : { deploymentKey: requestedDeploymentKey },
+    );
     // A successful fetch ends any run of identical check-failure events this
     // process was suppressing (see the catch block below) — the next failure,
     // whenever it comes, is a fresh outage, not a continuation of the last one.
     state.lastCheckFailureCode = null;
+    state.lastCheckFailureDeploymentKey = null;
     applyNativeManifestContext(result.context);
     applyStoreUpdateMetadata(parseStoreUpdateMetadata(result.metaJson, result.context.binaryVersion));
+    const checkDeploymentKey = result.context.deploymentKey;
+    warnOnDeploymentKeyChange(checkDeploymentKey);
 
     if (state.binaryVersion === null) {
       // Native did not report a binary version for this process. Without a
@@ -232,6 +400,7 @@ export async function checkForUpdate(): Promise<UpdateCheckResult> {
       // `meta.json`, so the round becomes a no-op. Surface the condition
       // through a Failed metric event so the gap is visible in telemetry.
       await recordEvent('Failed', {
+        deploymentKey: checkDeploymentKey,
         status: 'check',
         reason: 'missing_binary_version',
         payload: commonFailurePayload(),
@@ -245,7 +414,14 @@ export async function checkForUpdate(): Promise<UpdateCheckResult> {
 
     // `result` is narrowed to the "ok" branch of ManifestFetchResult here, so
     // `result.source` is already `ManifestSource` — no upstream-style cast needed.
-    return await evaluateManifest(parseManifestJson(result.manifestJson), result.source);
+    const embeddedPackageHash =
+      typeof result.context.embeddedPackageHash === 'string' ? result.context.embeddedPackageHash : null;
+    return await evaluateManifest(
+      parseManifestJson(result.manifestJson),
+      result.source,
+      embeddedPackageHash,
+      checkDeploymentKey,
+    );
   } catch (error) {
     if (error instanceof CodemagicPatchError) {
       throw error;
@@ -260,16 +436,14 @@ export async function checkForUpdate(): Promise<UpdateCheckResult> {
     // records for a download failure — read from the native rejection itself,
     // before it's wrapped below, since that's where detail_code/detail_message
     // (PROTOCOL.md § Metric Event `Failed` Payload) actually live.
-    // state.deploymentKey/state.binaryVersion have no source until a manifest
-    // fetch actually resolves once (see applyNativeManifestContext below) — for
-    // a device where this is the first check of the process, or one stuck in a
-    // sustained outage, that may never have happened yet. Native attaches its
-    // own local config's deploymentKey/binaryVersion (resolved before it ever
-    // attempted the fetch) onto the rejection for exactly this reason, under
-    // the same `data` channel as detail_code/detail_message — read here rather
-    // than left to fall back to a blank state.deploymentKey, which the server's
-    // required-field validation would silently drop the event over.
-    const deploymentKey = readDataString(error, 'deployment_key');
+    // state.binaryVersion has no source until a manifest fetch actually resolves
+    // once (see applyNativeManifestContext below) — for a device where this is
+    // the first check of the process, or one stuck in a sustained outage, that
+    // may never have happened yet. Native attaches the key it resolved for this
+    // fetch and its binaryVersion onto the rejection for exactly this reason,
+    // under the same `data` channel as detail_code/detail_message; a blank key
+    // would make the server's required-field validation drop the event.
+    const failedDeploymentKey = readDataString(error, 'deployment_key') ?? requestedDeploymentKey ?? '';
     const binaryVersion = readDataString(error, 'binary_version');
     const payload = networkFailurePayload(error);
     // `networkFailurePayload` always sets `code` in practice (`MetricsFailurePayload.code`
@@ -285,16 +459,17 @@ export async function checkForUpdate(): Promise<UpdateCheckResult> {
     // WAL's 100-event cap with near-identical reports of the same failure —
     // oldest-first eviction (enforceEventQueueCap) would then push out genuinely
     // distinct earlier events (Downloaded/Installed) first. Only the first
-    // occurrence of a given failure code is recorded; a change in code (a
-    // different failure mode) or a successful check in between (which resets
-    // `lastCheckFailureCode` above) starts recording again.
-    if (state.lastCheckFailureCode !== failureCode) {
+    // occurrence of a given failure code under a given key is recorded; a change
+    // in code (a different failure mode), in key (another deployment), or a
+    // successful check in between (which resets both above) starts recording again.
+    if (state.lastCheckFailureCode !== failureCode || state.lastCheckFailureDeploymentKey !== failedDeploymentKey) {
       state.lastCheckFailureCode = failureCode;
+      state.lastCheckFailureDeploymentKey = failedDeploymentKey;
       await recordEvent('Failed', {
         status: 'check',
         reason: 'network',
         payload,
-        ...(deploymentKey ? { deploymentKey } : {}),
+        deploymentKey: failedDeploymentKey,
         ...(binaryVersion ? { binaryVersion } : {}),
       });
     }

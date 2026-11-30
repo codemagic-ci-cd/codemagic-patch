@@ -106,12 +106,13 @@ import { sync } from "@codemagic/react-native-patch";
 import { bootstrapApp } from "./bootstrap"; // Your app's initialization routine.
 
 await bootstrapApp(); // If initialization fails, do not confirm the bundle.
-const status = await sync();
-// "update-installed" | "up-to-date" | "embedded-revert-applied"
-// | "sync-in-progress" | "error"
+const { status, failure } = await sync();
+// status: "update-installed" | "up-to-date" | "embedded-revert-applied"
+//   | "sync-in-progress" | "error"
+// failure: { code, message } when status is "error", otherwise null
 ```
 
-`sync()` never throws. It checks for an update, downloads and installs when appropriate, and reports app readiness so a bad package can roll back.
+`sync()` never throws. It checks for an update, downloads and installs when appropriate, and reports app readiness so a bad package can roll back. When the status is `"error"`, `failure` gives the reason as `{ code, message }`, in release builds too; with `wrap()`, pass `onSyncComplete: ({ status, failure }) => …` to receive each result.
 
 For check / download / install as separate steps, restart timing helpers (`restartApp`, `allowRestart` / `disallowRestart`), `getRunningBundleUpdateMetadata()` to read which OTA release is running, or `isNextVersionReady()` to learn whether an installed update is waiting for the next reload, see the [SDK types](https://github.com/codemagic-ci-cd/codemagic-patch/blob/main/client/src/types.ts).
 
@@ -121,7 +122,7 @@ Codemagic Patch is configured through **native resources**, not a JS API — the
 
 | Resource | Required | Meaning |
 | --- | --- | --- |
-| `CodemagicPatchDeploymentKey` | yes | Deployment key for this app/track |
+| `CodemagicPatchDeploymentKey` | yes | Default deployment key for this app and track. To check another deployment for a call, pass `deploymentKey` to `sync()`, `wrap()`, or `checkForUpdate()`. See [Test a release in production with selected users](https://patch.codemagic.io/docs/using-patch/preparing-for-production#test-with-selected-users) |
 | `CodemagicPatchApiUrl` | yes | API server origin (the server's `SERVER_URL`), e.g. `https://updates.example.com`. The SDK appends `/v1/...` |
 | `CodemagicPatchDownloadBaseUrl` | yes | Artifact origin (the server's `PUBLIC_BASE_URL`), e.g. `https://storage.example.com/codemagic-patch`. May include a bucket/path prefix; the SDK appends manifest/artifact paths |
 | `CodemagicPatchPublicKey` | no | PEM public key; required only when enforcing client-side signature verification |
@@ -146,7 +147,9 @@ The two URLs point at different systems (API server vs. object storage / CDN), w
    <string>https://updates.example.com</string>
    <!-- optional, only when enforcing code signing -->
    <key>CodemagicPatchPublicKey</key>
-   <string>-----BEGIN PUBLIC KEY-----\n...\n-----END PUBLIC KEY-----</string>
+   <string>-----BEGIN PUBLIC KEY-----
+   MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA...
+   -----END PUBLIC KEY-----</string>
    <!-- optional, defaults to 2 -->
    <key>CodemagicPatchMaxLaunchAttempts</key>
    <integer>2</integer>
@@ -234,7 +237,7 @@ The two URLs point at different systems (API server vs. object storage / CDN), w
 
 3. **Register the native module** for your architecture — the TurboModule (New Architecture) or the bridge module/package (Old Architecture). Autolinking handles this in most apps.
 
-4. **Add the build metadata step.** Every native build can record the project's native fingerprint and the embedded bundle's hash in `CodemagicPatchBuild.json` inside the app. Run `cmpatch wire` to add it: an Xcode run-script phase named `Codemagic Patch build metadata` after `Bundle React Native code and images`, and one line in the app module's Gradle script. See [Build metadata step](https://patch.codemagic.io/docs/setup/native-setup#build-metadata-step).
+4. **Add the build metadata step.** Every native build can record the project's native fingerprint, embedded bundle hash, and (from SDK 0.9.0) build time in `CodemagicPatchBuild.json` inside the app. Run `cmpatch wire` to add it: an Xcode run-script phase named `Codemagic Patch build metadata` after `Bundle React Native code and images`, and one line in the app module's Gradle script. See [Build metadata step](https://patch.codemagic.io/docs/setup/native-setup#build-metadata-step).
 
 ### Expo apps
 
@@ -255,16 +258,17 @@ The plugin writes the native resources, wires bundle selection and adds the buil
 
 ## Usage
 
-The simplest integration is `Patch.wrap(App)`, which renders your root component immediately and runs `sync()` after it mounts. `sync()` checks for an update, downloads it, installs it, and reports app readiness in one call. It never throws — it resolves to a status string. Call it directly when you need to pick the moment yourself, for example after an asynchronous bootstrap:
+The simplest integration is `Patch.wrap(App)`, which renders your root component immediately and runs `sync()` after it mounts. `sync()` checks for an update, downloads it, installs it, and reports app readiness in one call. It never throws — it resolves to `{ status, failure }`. Call it directly when you need to pick the moment yourself, for example after an asynchronous bootstrap:
 
 ```ts
 import { sync } from "@codemagic/react-native-patch";
 import { bootstrapApp } from "./bootstrap"; // Your app's initialization routine.
 
 await bootstrapApp(); // If initialization fails, do not confirm the bundle.
-const status = await sync();
-// "update-installed" | "up-to-date" | "embedded-revert-applied"
-// | "sync-in-progress" | "error"
+const { status, failure } = await sync();
+// status: "update-installed" | "up-to-date" | "embedded-revert-applied"
+//   | "sync-in-progress" | "error"
+// failure: { code, message } when status is "error", otherwise null
 ```
 
 For finer control, drive the steps yourself and call `notifyAppReady()` once the app has started successfully (so the update is not rolled back):
@@ -313,7 +317,7 @@ test('reports the running release', async () => {
 test('an update is ready for the next launch', async () => {
   installPatchFake({ server: { release: { label: 'v5' } } });
   const Patch = await loadSdk();
-  const status = await Patch.sync({
+  const { status } = await Patch.sync({
     installMode: Patch.InstallMode.ON_NEXT_RESTART,
     mandatoryInstallMode: Patch.InstallMode.ON_NEXT_RESTART,
   });
@@ -344,7 +348,7 @@ export default defineConfig({
 });
 ```
 
-Not covered yet: code signing (the fake reports no signing key), download progress, rollout percentages, and inspecting the metric events the SDK sends.
+Not covered yet: code signing (the fake reports no signing key), download progress, rollout percentages, per-deployment server responses (`server.release` returns the same release for every `deploymentKey`), and inspecting the metric events the SDK sends.
 
 ## Documentation
 

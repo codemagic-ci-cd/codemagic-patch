@@ -76,11 +76,11 @@ test('the server offers the release that failed on this device', async () => {
   const Patch = await loadSdk();
   const check = await Patch.checkForUpdate();
   expect(check.remotePackage?.previouslyFailed).toBe(true);
-  expect(await Patch.sync()).toBe('up-to-date');
+  expect((await Patch.sync()).status).toBe('up-to-date');
 });
 ```
 
-The seed also takes `binaryVersion`, `deploymentKey`, `isMandatory` on a package, and `server.latestBinaryVersion` for a store update. For the full shape, see [`client/src/fake/types.ts`](https://github.com/codemagic-ci-cd/codemagic-patch/blob/main/client/src/fake/types.ts).
+The seed also takes `binaryVersion`, `deploymentKey`, `isMandatory` on a package, `server.latestBinaryVersion` for a store update, and `buildTime` (Unix ms) with `server.release.releasedAt` (ISO 8601) for a release made before the build, which the SDK skips. For the full shape, see [`client/src/fake/types.ts`](https://github.com/codemagic-ci-cd/codemagic-patch/blob/main/client/src/fake/types.ts).
 
 ### An update ready for the next launch
 
@@ -90,7 +90,7 @@ A device never cold-boots into "update ready", so there is no seed for it. Reach
 test('an update is ready for the next launch', async () => {
   installPatchFake({ server: { release: { label: 'v5' } } });
   const Patch = await loadSdk();
-  const status = await Patch.sync({
+  const { status } = await Patch.sync({
     installMode: Patch.InstallMode.ON_NEXT_RESTART,
     // A mandatory release installs IMMEDIATE unless this says otherwise.
     mandatoryInstallMode: Patch.InstallMode.ON_NEXT_RESTART,
@@ -111,11 +111,11 @@ test('a download error', async () => {
   const fake = installPatchFake({ server: { release: { label: 'v5' } } });
   fake.fail('downloadUpdate', new Error('Connection reset'));
   const Patch = await loadSdk();
-  expect(await Patch.sync()).toBe('error');
+  expect((await Patch.sync()).status).toBe('error');
 
   fake.fail('downloadUpdate', null);
   fake.setServer({ release: null });
-  expect(await Patch.sync()).toBe('up-to-date');
+  expect((await Patch.sync()).status).toBe('up-to-date');
 });
 ```
 
@@ -147,4 +147,4 @@ Then use `installPatchFake` and `loadSdk` from `@codemagic/react-native-patch/vi
 
 ## Not covered yet
 
-The fake covers the React Native SDK only, not Capacitor. It does not cover code signing (it reports no signing key), download progress, rollout percentages, reverting to the store binary's bundle, or activating an installed update on restart.
+The fake covers the React Native SDK only, not Capacitor. It does not cover code signing (it reports no signing key), download progress, rollout percentages, reverting to the store binary's bundle, or activating an installed update on restart. Per-deployment server responses are not modeled, so `server.release` returns the same release for every `deploymentKey`. You can still check `result.remotePackage.deploymentKey` from `checkForUpdate()` or verify that an invalid `deploymentKey` fails.

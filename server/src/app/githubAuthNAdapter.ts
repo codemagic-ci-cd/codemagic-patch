@@ -3,7 +3,7 @@ import {
   DEFAULT_GITHUB_API_BASE_URL,
   DEFAULT_GITHUB_OAUTH_BASE_URL,
   fetchGitHubUser,
-  fetchVerifiedPrimaryEmail,
+  fetchVerifiedEmails,
   hasScope,
   postForm,
   providerError,
@@ -98,7 +98,7 @@ export function createGitHubAuthNAdapter(
         return user;
       }
 
-      const email = await fetchVerifiedPrimaryEmail(
+      const email = await fetchVerifiedEmails(
         fetchImpl,
         apiBaseUrl,
         accessToken,
@@ -124,6 +124,7 @@ export function createGitHubAuthNAdapter(
           emailVerified: true,
           provider: "github",
           subject: user.subject,
+          verifiedEmails: email.verifiedEmails,
         },
         outcome: "success",
       };

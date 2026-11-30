@@ -37,6 +37,10 @@ export function materializeManifestContent(
     resolved.signature = content.signature;
   }
 
+  if (content.releasedAt) {
+    resolved.releasedAt = content.releasedAt;
+  }
+
   if (content.previousPackageInfo) {
     resolved.previousPackageInfo = materializePreviousPackageInfo(
       content.previousPackageInfo,
@@ -58,6 +62,7 @@ function materializePreviousPackageInfo(
     packageHash: info.packageHash,
     releaseLabel: info.releaseLabel,
     releaseNotes: info.releaseNotes,
+    releasedAt: info.releasedAt,
     rolloutPercentage: info.rolloutPercentage,
   };
 

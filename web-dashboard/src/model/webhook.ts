@@ -15,6 +15,7 @@ export const WEBHOOK_EVENT_TYPES = [
   "release.disabled",
   "release.enabled",
   "release.failed",
+  "release.health_alert",
 ] as const;
 
 export type WebhookEventType = (typeof WEBHOOK_EVENT_TYPES)[number];
@@ -28,6 +29,8 @@ export const WEBHOOK_EVENT_DESCRIPTIONS: Record<WebhookEventType, string> = {
   "release.disabled": "A release was disabled",
   "release.enabled": "A release was enabled again",
   "release.failed": "Publishing or changing a release failed",
+  "release.health_alert":
+    "A release's crash-rollback rate exceeded the warning threshold",
 };
 
 /**
@@ -60,6 +63,11 @@ export interface WebhookLastDelivery {
   status: WebhookDeliveryStatus;
 }
 
+export interface WebhookOverdueDeliveries {
+  count: number;
+  oldestDueAt: string | null;
+}
+
 export interface Webhook {
   createdAt: string;
   description: string | null;
@@ -67,6 +75,7 @@ export interface Webhook {
   eventTypes: string[];
   id: string;
   lastDelivery: WebhookLastDelivery | null;
+  overdueDeliveries: WebhookOverdueDeliveries;
   status: WebhookStatus;
   teamId: string;
   url: string;
@@ -83,8 +92,43 @@ export interface WebhookDelivery {
   lastError: string | null;
   lastResponseStatus: number | null;
   nextAttemptAt: string | null;
+  overdue: boolean;
   status: WebhookDeliveryStatus;
   webhookId: string;
+}
+
+export interface OverdueWebhookSummary {
+  endpointCount: number;
+  oldestDueAt: string | null;
+  totalCount: number;
+}
+
+/** Rolls up overdue unattempted deliveries across a team's webhooks. */
+export function summarizeOverdueWebhooks(
+  webhooks: readonly Webhook[],
+): OverdueWebhookSummary {
+  let totalCount = 0;
+  let endpointCount = 0;
+  let oldestDueAt: string | null = null;
+  let oldestDueMs = Number.POSITIVE_INFINITY;
+
+  for (const webhook of webhooks) {
+    const { count, oldestDueAt: dueAt } = webhook.overdueDeliveries;
+    if (count <= 0) {
+      continue;
+    }
+    totalCount += count;
+    endpointCount += 1;
+    if (dueAt !== null) {
+      const dueMs = Date.parse(dueAt);
+      if (Number.isFinite(dueMs) && dueMs < oldestDueMs) {
+        oldestDueMs = dueMs;
+        oldestDueAt = dueAt;
+      }
+    }
+  }
+
+  return { endpointCount, oldestDueAt, totalCount };
 }
 
 const ERROR_LABELS: Record<string, string> = {

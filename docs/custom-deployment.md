@@ -174,6 +174,12 @@ The artifact origin may point directly at object storage, a CDN, or a reverse
 proxy in front of object storage. Do not proxy artifact downloads through the
 CodemagicPatch API server.
 
+If the CLI and mobile SDKs reach the API at a different origin than the
+dashboard, set `PUBLIC_API_URL` to that bare API origin (for example
+`https://api.example.com`). The server returns it as `api_url` from
+`GET /v1/sdk-config`, and the dashboard prints it in CLI snippets and SDK
+settings.
+
 ## First admin
 
 There is no token-minting bootstrap step. The single team is provisioned on boot

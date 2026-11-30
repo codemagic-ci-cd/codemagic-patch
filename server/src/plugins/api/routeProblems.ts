@@ -1,10 +1,25 @@
 import { createProblem, type ProblemDetails } from "../../app/problemDetails";
+import {
+  platformMismatchDetail,
+  type PlatformMismatch,
+} from "../../platformMismatch";
 import { MANAGEMENT_NOT_ENABLED_ERROR } from "./routeConstants";
 
 export function createManagementNotEnabledProblem(): ProblemDetails {
   return createProblem({
     detail: MANAGEMENT_NOT_ENABLED_ERROR,
     status: 501,
+  });
+}
+
+/** A metric read hit the read pool's statement timeout or its wait for a connection. */
+export function createMetricsReadTimeoutProblem(): ProblemDetails {
+  return createProblem({
+    detail: "metrics read timed out; try again later",
+    extensions: {
+      reason: "metrics_read_timeout",
+    },
+    status: 503,
   });
 }
 
@@ -105,5 +120,20 @@ export function createReleaseNotFoundProblem(): ProblemDetails {
     },
     status: 404,
     typeSuffix: "not-found",
+  });
+}
+
+export function createPlatformMismatchProblem(
+  mismatch: PlatformMismatch,
+  operation: "promote" | "request",
+): ProblemDetails {
+  return createProblem({
+    detail: platformMismatchDetail(mismatch, operation),
+    extensions: {
+      app_platform: mismatch.appPlatform,
+      request_platform: mismatch.requestPlatform,
+    },
+    status: 409,
+    typeSuffix: "platform-mismatch",
   });
 }

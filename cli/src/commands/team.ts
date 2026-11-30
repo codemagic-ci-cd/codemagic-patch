@@ -1,11 +1,27 @@
 // `cmpatch team list` / `cmpatch team show`: the teams this principal can see,
 // as `GET /v1/teams` and `GET /v1/teams/:teamId` report them. Teams are not
-// created or disabled from the CLI; these only read.
+// created or disabled from the CLI; these only read. `cmpatch team access` is
+// the caller's own roles and permissions on one team
+// (`GET /v1/teams/:teamId/access`).
 
-import type { TeamListCommand, TeamShowCommand } from "../commandTypes";
+import type {
+  TeamAccessCommand,
+  TeamListCommand,
+  TeamShowCommand,
+} from "../commandTypes";
 import { authenticatedRequest } from "../authenticatedRequest";
+import { isRecord } from "../output";
+import type { ObjectField } from "../resultView";
+import { readPath } from "../resultView";
 import { resolveTeamId } from "./resolveNames";
-import { buildApiUrl, type CommandDeps } from "./shared";
+import {
+  buildApiUrl,
+  type CommandDeps,
+  withRequiredServerRoute,
+} from "./shared";
+
+export const TEAM_ACCESS_UNSUPPORTED_MESSAGE =
+  "This server does not report your team access (server too old). Upgrade the server to use `cmpatch team access`.";
 
 export async function executeTeamList(
   command: TeamListCommand,
@@ -45,4 +61,72 @@ export async function executeTeamShow(
     token: command.token,
     url: buildApiUrl(command.serverUrl, `/v1/teams/${encodeURIComponent(teamId)}`),
   });
+}
+
+export async function executeTeamAccess(
+  command: TeamAccessCommand,
+  deps: CommandDeps,
+): Promise<unknown> {
+  const teamId = await resolveTeamId(
+    command.team,
+    command.serverUrl,
+    command.token,
+    deps,
+  );
+
+  // The server decides what the caller may do; this prints its answer.
+  return withRequiredServerRoute(
+    authenticatedRequest(deps, {
+      init: {
+        method: "GET",
+      },
+      serverUrl: command.serverUrl,
+      token: command.token,
+      url: buildApiUrl(
+        command.serverUrl,
+        `/v1/teams/${encodeURIComponent(teamId)}/access`,
+      ),
+    }),
+    TEAM_ACCESS_UNSUPPORTED_MESSAGE,
+    command.serverUrl,
+  );
+}
+
+/**
+ * Roles by key, as `--role` takes them, and permissions as the server names
+ * them. An empty list is `-`; a list the server did not send leaves its row out.
+ */
+export const TEAM_ACCESS_FIELDS: readonly ObjectField[] = [
+  ["Team ID", "access.team_id"],
+  {
+    cell: (record) =>
+      joinList(readPath(record, "access.roles"), (role) =>
+        isRecord(role) && typeof role.key === "string" ? role.key : undefined,
+      ),
+    label: "Roles",
+    reads: ["access.roles"],
+  },
+  {
+    cell: (record) =>
+      joinList(readPath(record, "access.permissions"), (permission) =>
+        typeof permission === "string" ? permission : undefined,
+      ),
+    label: "Permissions",
+    reads: ["access.permissions"],
+  },
+];
+
+function joinList(
+  value: unknown,
+  label: (item: unknown) => string | undefined,
+): string | undefined {
+  if (!Array.isArray(value)) {
+    return undefined;
+  }
+
+  const labels = value
+    .map(label)
+    .filter((item): item is string => item !== undefined);
+
+  return labels.length === 0 ? "-" : labels.join(", ");
 }

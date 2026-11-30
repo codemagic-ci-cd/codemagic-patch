@@ -27,7 +27,10 @@ export {
   type InstallOptions,
   type LocalPackage,
   type RemotePackage,
+  type SyncFailure,
+  type SyncFailureCode,
   type SyncOptions,
+  type SyncResult,
   type SyncStatus,
   type UpdateCheckResult,
 } from "./types";

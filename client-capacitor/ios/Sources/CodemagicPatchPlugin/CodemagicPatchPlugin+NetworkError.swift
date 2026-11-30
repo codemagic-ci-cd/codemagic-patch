@@ -14,14 +14,11 @@ extension CodemagicPatchPlugin {
     /// specs/UPSTREAM-DIVERGENCE.md's "Native rejection detail" row).
     ///
     /// `context` merges additional string fields onto the same `data` object —
-    /// `fetchManifest()` uses this to carry `deployment_key`/`binary_version` (resolved
-    /// from local config before the fetch was ever attempted) onto a *rejected* call
-    /// too, not just a resolved one: `state.deploymentKey`/`state.binaryVersion`
-    /// (src/protocol/runtime.ts) have no other source before a manifest fetch first
-    /// succeeds, so without this, a device's first check of the process — or every
-    /// check, for a sustained outage — would record a `Failed(reason=network)` event
-    /// with a blank `deployment_key`, which the server's required-field validation
-    /// silently drops rather than persists (a code-review follow-up finding).
+    /// `fetchManifest()` uses this to carry `deployment_key` (the key the fetch used) and
+    /// `binary_version` onto a *rejected* call too, not just a resolved one:
+    /// `state.binaryVersion` (src/protocol/runtime.ts) has no other source before a
+    /// manifest fetch first succeeds, and a `Failed(reason=network)` event with a blank
+    /// `deployment_key` is silently dropped by the server's required-field validation.
     func rejectNetworkError(_ call: CAPPluginCall, method: String, error: Error, context: [String: Any] = [:]) {
         var data: [String: Any] = [
             CodemagicPatchFailure.detailCodeKey: CodemagicPatchFailure.httpStatusCode(error),

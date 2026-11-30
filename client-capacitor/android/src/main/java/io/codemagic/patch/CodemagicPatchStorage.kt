@@ -7,6 +7,12 @@
 // location) rather than always derived from `context.filesDir`, so tests can point it
 // at an isolated temp directory without touching the real app storage — see
 // CodemagicPatchStateMachineTest.kt.
+//
+// The release-time condition in `metadataMatchesBinary`
+// (`codemagicPatchMetadataMatchesBinary`) is ported from the same upstream file at the
+// internal monorepo's commit a91334717c3e925095746946c6ce768bf36bb34a (CMP-176). The build time
+// is a constructor parameter for the same reason `root` is; it defaults to the app's own
+// build record.
 package io.codemagic.patch
 
 import android.system.Os
@@ -20,8 +26,30 @@ import java.util.UUID
 internal class CodemagicPatchStorage(
     private val context: android.content.Context,
     val root: File = File(context.filesDir, "codemagic-patch"),
+    private val buildTime: () -> Long? = { CodemagicPatchBuildRecord.buildTime(context) },
 ) {
     private val stateDir = File(root, "state")
+    private val clearLock = Any()
+
+    /** Advanced by `clearUpdatesForTests()`; a check started before a clear writes no memory. */
+    private var clearGeneration = 0
+
+    val currentClearGeneration: Int
+        get() = synchronized(clearLock) { clearGeneration }
+
+    fun advanceClearGeneration() {
+        synchronized(clearLock) { clearGeneration += 1 }
+    }
+
+    /** Runs [body] only while no clear has happened since [generation] was read. */
+    fun withClearGeneration(
+        generation: Int,
+        body: () -> Unit,
+    ) {
+        synchronized(clearLock) {
+            if (generation == clearGeneration) body()
+        }
+    }
 
     init {
         root.mkdirs()
@@ -183,9 +211,12 @@ internal class CodemagicPatchStorage(
         binaryVersion: String,
     ): Boolean {
         if (!isSafePackageHash(packageHash)) return false
-        val metadata = readJson("packages/$packageHash/update.json") ?: return false
-        return metadata.optString("package_hash") == packageHash &&
-            metadata.optString("binary_version") == binaryVersion
+        return codemagicPatchMetadataMatchesBinary(
+            readJson("packages/$packageHash/update.json"),
+            packageHash,
+            binaryVersion,
+            buildTime,
+        )
     }
 
     /**
@@ -223,4 +254,26 @@ internal class CodemagicPatchStorage(
         prefs.edit().putString("device_id", generated).apply()
         return generated
     }
+}
+
+/**
+ * Whether an installed package may still boot on this binary: same binary version, and
+ * not released before the binary was built. [buildTime] is read only for a package that
+ * has a stored release time.
+ */
+internal fun codemagicPatchMetadataMatchesBinary(
+    metadata: JSONObject?,
+    packageHash: String,
+    binaryVersion: String,
+    buildTime: () -> Long?,
+): Boolean {
+    if (metadata == null ||
+        metadata.optString("package_hash") != packageHash ||
+        metadata.optString("binary_version") != binaryVersion
+    ) {
+        return false
+    }
+    val releasedAt = codemagicPatchPositiveMillis(metadata.opt("released_at_ms")) ?: return true
+    val builtAt = buildTime() ?: return true
+    return releasedAt >= builtAt
 }

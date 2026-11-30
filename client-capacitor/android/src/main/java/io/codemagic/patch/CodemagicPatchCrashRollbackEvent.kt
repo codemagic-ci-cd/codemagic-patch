@@ -24,6 +24,12 @@ package io.codemagic.patch
  * an empty object when there's nothing to put in it.
  */
 internal object CodemagicPatchCrashRollbackEvent {
+    /** The failed package's own key, or the configured one when its `update.json` has none. */
+    fun deploymentKey(
+        packageDeploymentKey: String?,
+        configDeploymentKey: String?,
+    ): String = packageDeploymentKey?.takeIf { it.isNotBlank() } ?: configDeploymentKey ?: ""
+
     fun envelope(
         binaryVersion: String,
         deviceId: String,

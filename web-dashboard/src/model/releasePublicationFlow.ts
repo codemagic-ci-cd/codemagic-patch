@@ -15,8 +15,11 @@ export type ReleasePublicationConflict =
   | {
       kind: "fingerprint-disagreement";
       binaryVersion: string;
+      releaseEngine: string | null;
       releaseFingerprint: string;
+      storedEngine: string | null;
       storedFingerprint: string;
+      storedSource: string | null;
     };
 
 export interface ReleasePublicationFlowState {
@@ -97,16 +100,25 @@ export function publicationConflictFromError(
     return null;
   }
 
-  const { binary_version, release_fingerprint, stored_fingerprint } =
-    error.extensions;
+  const {
+    binary_version,
+    release_engine,
+    release_fingerprint,
+    stored_engine,
+    stored_fingerprint,
+    stored_source,
+  } = error.extensions;
   return typeof binary_version === "string" &&
     typeof release_fingerprint === "string" &&
     typeof stored_fingerprint === "string"
     ? {
         kind: "fingerprint-disagreement",
         binaryVersion: binary_version,
+        releaseEngine: typeof release_engine === "string" ? release_engine : null,
         releaseFingerprint: release_fingerprint,
+        storedEngine: typeof stored_engine === "string" ? stored_engine : null,
         storedFingerprint: stored_fingerprint,
+        storedSource: typeof stored_source === "string" ? stored_source : null,
       }
     : null;
 }

@@ -5,6 +5,7 @@ import path, { resolve } from "node:path";
 
 import { serializeArtifact } from "@codemagic/patch-shared";
 
+import { resolveReleasePlatform } from "../appPlatform";
 import { buildArtifactFromBundleDir } from "../artifactBuild";
 import {
   findLongNamePaths,
@@ -13,7 +14,16 @@ import {
   formatUnsupportedPathsError,
 } from "../tarLongPaths";
 import { listZipPayloadFiles } from "../zip";
-import { resolveBaseBytecode } from "../baseBytecode";
+import {
+  fetchDeploymentDelivery,
+  fetchEmbeddedBaseline,
+  hasStrippedDebugInfo,
+  isHermesBytecode,
+  resolveBaseBytecode,
+  stageBaseBytecode,
+  type DeploymentDelivery,
+  type EmbeddedBaseline,
+} from "../baseBytecode";
 import type {
   BundleCommand,
   ReactBuildOptions,
@@ -35,7 +45,7 @@ import {
 } from "../projectAnalysis";
 import { enforceMutationSafety } from "./mutationSafety";
 import { executeReleaseCreate } from "./releaseCreate";
-import { formatDeploymentSelector } from "./resolveNames";
+import { formatDeploymentSelector, resolveDeployment } from "./resolveNames";
 import {
   ensureReadableDirectory,
   ensureReadableFile,
@@ -51,7 +61,7 @@ type ReleaseReactDeps = CommandDeps & {
 type ReleaseReactProgress = Pick<Progress, "warn" | "write">;
 
 const PLATFORM_BUNDLE_FILENAMES: Record<
-  ReleaseReactCommand["platform"],
+  ReactBuildOptions["platform"],
   string
 > = {
   android: "index.android.bundle",
@@ -63,6 +73,8 @@ const PLATFORM_BUNDLE_FILENAMES: Record<
 // behind a constant so the exact spelling can be confirmed against the bundled
 // hermesc (`hermesc -help`) during the benchmark.
 const HERMES_BASE_BYTECODE_FLAG = "-base-bytecode";
+
+const HERMES_OPTIMIZATION_FLAGS = new Set(["-O", "-O4", "-Og", "-O0"]);
 
 type ReleaseReactContext = {
   bundler: ReleaseReactBundlerContext;
@@ -95,6 +107,11 @@ type BundlePlan = {
   postSteps: BundlePostStep[];
 };
 
+// Loads the embedded bundle registered for the target version, once per run.
+type EmbeddedBaselineSource = () => Promise<EmbeddedBaseline>;
+
+type DeploymentDeliverySource = () => Promise<DeploymentDelivery>;
+
 type BundlePostStep = {
   baseBytecodePath?: string;
   bundlePath: string;
@@ -103,6 +120,9 @@ type BundlePostStep = {
   optimize?: boolean;
   projectRoot: string;
   sourcemapPath?: string;
+  // -output-source-map moves the debug information out of the bytecode; the
+  // map is deleted unless --sourcemap-output asked for one.
+  stripDebugInfo?: boolean;
 };
 
 type BytecodeDecision = {
@@ -148,10 +168,38 @@ export async function executeReleaseReact(
 }
 
 async function runReleaseReact(
-  command: ReleaseReactCommand,
+  input: ReleaseReactCommand,
   deps: ReleaseReactDeps,
   progress: Progress,
 ): Promise<unknown> {
+  // Checked before the app lookup, so a bad version fails with no request.
+  if (input.targetBinaryVersion !== undefined) {
+    assertExplicitBinaryVersion(input.targetBinaryVersion);
+  }
+  // Before anything is built: the app's platform can supply or refuse it.
+  const target = await resolveReleasePlatform(
+    {
+      deployment: input.deployment,
+      machineOutput: input.machineOutput === true,
+      nonInteractive: input.nonInteractive === true || input.yes === true,
+      ...(input.platform !== undefined ? { platform: input.platform } : {}),
+      ...(input.platformSource !== undefined
+        ? { platformSource: input.platformSource }
+        : {}),
+      projectRoot: input.projectRoot,
+      required: true,
+      // As the deployment lookup below: a team is never asked for here.
+      resolveOptions: { nonInteractive: true },
+      serverUrl: input.serverUrl,
+      ...(input.token !== undefined ? { token: input.token } : {}),
+    },
+    deps,
+  );
+  const command = {
+    ...input,
+    deployment: target.deployment,
+    platform: target.platform!,
+  };
   progress.write("Resolving project and bundler configuration...");
   const context = await resolveReleaseReactContext(command, deps);
   const { projectRoot } = context;
@@ -164,10 +212,16 @@ async function runReleaseReact(
   // fails fast instead of after the user pays the full build cost.
   assertExplicitBinaryVersion(targetBinaryVersion);
   progress.write("Computing native fingerprint...");
-  const fingerprint = await deps.computeFingerprint({
+  const fingerprintDetails = await deps.computeFingerprintDetails({
     platform: command.platform,
     projectRoot,
   });
+  const fingerprint = fingerprintDetails.fingerprint;
+  const fingerprintEngine =
+    typeof fingerprintDetails.engine === "string" &&
+    fingerprintDetails.engine.length > 0
+      ? fingerprintDetails.engine
+      : undefined;
 
   // The guard draws a note and a confirm on the same stream the spinner
   // animates on; the step in flight has to land before either appears.
@@ -189,6 +243,35 @@ async function runReleaseReact(
     yes: command.yes === true,
   });
 
+  const deployment = await resolveDeployment(
+    command.deployment,
+    command.serverUrl,
+    command.token,
+    deps,
+    { nonInteractive: true },
+  );
+  const deploymentId = deployment.id;
+  const delivery: DeploymentDeliverySource = () =>
+    fetchDeploymentDelivery(deps, {
+      deploymentKey: deployment.deploymentKey,
+      serverUrl: command.serverUrl,
+      ...(command.token !== undefined ? { token: command.token } : {}),
+    });
+  const baseline = memoize(() =>
+    fetchEmbeddedBaseline(deps, {
+      binaryVersion: targetBinaryVersion,
+      deploymentId,
+      platform: command.platform,
+      serverUrl: command.serverUrl,
+      ...(command.token !== undefined ? { token: command.token } : {}),
+    }).catch(
+      (error: unknown): EmbeddedBaseline => ({
+        kind: "none",
+        reason: error instanceof Error ? error.message : "unexpected error",
+      }),
+    ),
+  );
+
   const tempRoot = await fs.mkdtemp(
     path.join(tmpdir(), "codemagic-patch-release-react-"),
   );
@@ -200,6 +283,8 @@ async function runReleaseReact(
       progress,
       tempRoot,
       targetBinaryVersion,
+      baseline,
+      delivery,
     );
 
     const releaseCreateCommand: ReleaseCreateCommand = {
@@ -208,11 +293,12 @@ async function runReleaseReact(
         : {}),
       ...(command.machineOutput === true ? { machineOutput: true } : {}),
       bundlePath: payloadRoot,
-      deployment: command.deployment,
+      deployment: { deploymentId },
       disabled: command.disabled,
       ...(command.dryRun ? { dryRunBundleGenerated: true } : {}),
       dryRun: command.dryRun,
       fingerprint,
+      ...(fingerprintEngine !== undefined ? { fingerprintEngine } : {}),
       isMandatory: command.isMandatory,
       kind: "release-create",
       ...(command.nonInteractive === true ? { nonInteractive: true } : {}),
@@ -292,10 +378,16 @@ async function runBundle(
   // fails fast instead of after the user pays the full build cost.
   assertExplicitBinaryVersion(targetBinaryVersion);
   progress.write("Computing native fingerprint...");
-  const fingerprint = await deps.computeFingerprint({
+  const fingerprintDetails = await deps.computeFingerprintDetails({
     platform: command.platform,
     projectRoot,
   });
+  const fingerprint = fingerprintDetails.fingerprint;
+  const fingerprintEngine =
+    typeof fingerprintDetails.engine === "string" &&
+    fingerprintDetails.engine.length > 0
+      ? fingerprintDetails.engine
+      : undefined;
   const bytecode = await resolveBytecodeDecision(context);
 
   const tempRoot = await fs.mkdtemp(path.join(tmpdir(), "codemagic-patch-bundle-"));
@@ -315,6 +407,7 @@ async function runBundle(
       platform: command.platform,
       targetBinaryVersion,
       fingerprint,
+      ...(fingerprintEngine !== undefined ? { fingerprintEngine } : {}),
       bundler: context.bundler.kind,
       hermes: bytecode.enabled,
       defaults: {
@@ -384,6 +477,8 @@ async function bundleReactIntoPayload(
   progress: ReleaseReactProgress,
   tempRoot: string,
   targetBinaryVersion: string,
+  baseline?: EmbeddedBaselineSource,
+  delivery?: DeploymentDeliverySource,
 ): Promise<{ payloadRoot: string; sourcemapPath?: string }> {
   const { command } = context;
   const payloadRoot = path.join(tempRoot, "contents");
@@ -407,6 +502,14 @@ async function bundleReactIntoPayload(
     progress,
     tempRoot,
     targetBinaryVersion,
+    baseline,
+    delivery,
+  );
+  const stripDebugInfo = await shouldStripDebugInfo(
+    context,
+    progress,
+    sourcemapPath,
+    baseline,
   );
 
   const bundlePlan = await createBundlePlan({
@@ -415,6 +518,7 @@ async function bundleReactIntoPayload(
     deps,
     context,
     sourcemapPath,
+    stripDebugInfo,
   });
   await runBundlePlan(bundlePlan, deps, progress);
   progress.write("Verifying bundle output...");
@@ -424,10 +528,13 @@ async function bundleReactIntoPayload(
 }
 
 /**
- * Best-effort acquisition of the previous release's Hermes bytecode to compile
+ * Best-effort acquisition of the previous release's Hermes bytecode, or of the
+ * registered embedded bundle's when there is no previous release, to compile
  * the new bundle against (`-base-bytecode`), shrinking the predecessor patch.
- * Default-on; returns `undefined` and emits at most one quiet info line whenever
- * the optimization cannot apply — it never blocks or slows a release.
+ * The previous release is looked up under the key of the deployment the release
+ * goes to, from the server; the native SDK config stands in when the server
+ * gives none. Default-on; returns `undefined` and emits at most one quiet info
+ * line whenever the optimization cannot apply — it never blocks or slows a release.
  */
 async function resolveBaseBytecodeForBuild(
   context: ReleaseReactContext,
@@ -435,6 +542,8 @@ async function resolveBaseBytecodeForBuild(
   progress: ReleaseReactProgress,
   tempRoot: string,
   targetBinaryVersion: string,
+  baseline: EmbeddedBaselineSource | undefined,
+  delivery: DeploymentDeliverySource | undefined,
 ): Promise<string | undefined> {
   const { command } = context;
   if (command.baseBytecode === "off") {
@@ -448,29 +557,48 @@ async function resolveBaseBytecodeForBuild(
     return undefined;
   }
 
-  const sdkConfig = await readSdkDeliveryConfig(deps, {
-    platform: command.platform,
-    projectRoot: context.projectRoot,
-    ...(command.plistFile !== undefined ? { plistFile: command.plistFile } : {}),
-    ...(command.plistFilePrefix !== undefined
-      ? { plistFilePrefix: command.plistFilePrefix }
-      : {}),
-  });
+  const fromServer =
+    delivery === undefined
+      ? undefined
+      : await delivery().catch(
+          (error: unknown): DeploymentDelivery => ({
+            kind: "none",
+            reason: error instanceof Error ? error.message : "unexpected error",
+          }),
+        );
+  let deploymentKey: string;
+  let downloadBaseUrl: string;
+  if (fromServer?.kind === "found") {
+    ({ deploymentKey, downloadBaseUrl } = fromServer);
+  } else {
+    const sdkConfig = await readSdkDeliveryConfig(deps, {
+      platform: command.platform,
+      projectRoot: context.projectRoot,
+      ...(command.plistFile !== undefined ? { plistFile: command.plistFile } : {}),
+      ...(command.plistFilePrefix !== undefined
+        ? { plistFilePrefix: command.plistFilePrefix }
+        : {}),
+    });
 
-  if (
-    sdkConfig.downloadBaseUrl === undefined ||
-    sdkConfig.deploymentKey === undefined
-  ) {
-    progress.write(
-      "base bytecode optimization skipped: native SDK config (download base URL / deployment key) not found",
-    );
-    return undefined;
+    if (
+      sdkConfig.downloadBaseUrl === undefined ||
+      sdkConfig.deploymentKey === undefined
+    ) {
+      progress.write(
+        fromServer === undefined
+          ? "base bytecode optimization skipped: native SDK config (download base URL / deployment key) not found"
+          : `base bytecode optimization skipped: ${fromServer.reason}, and the native project has no deployment key and download base URL`,
+      );
+      return undefined;
+    }
+    deploymentKey = sdkConfig.deploymentKey;
+    downloadBaseUrl = sdkConfig.downloadBaseUrl;
   }
 
   const resolution = await resolveBaseBytecode(deps, {
     binaryVersion: targetBinaryVersion,
-    deploymentKey: sdkConfig.deploymentKey,
-    downloadBaseUrl: sdkConfig.downloadBaseUrl,
+    deploymentKey,
+    downloadBaseUrl,
     platform: command.platform,
     tempDir: tempRoot,
   }).catch((error: unknown) => ({
@@ -481,13 +609,99 @@ async function resolveBaseBytecodeForBuild(
     reason: error instanceof Error ? error.message : "unexpected error",
   }));
 
-  if (resolution.kind === "skipped") {
-    progress.write(`base bytecode optimization skipped: ${resolution.reason}`);
+  if (resolution.kind === "resolved") {
+    progress.write("Aligning Hermes bytecode to the previous release...");
+    return resolution.path;
+  }
+
+  if (resolution.kind === "no-predecessor" && baseline !== undefined) {
+    const fromBaseline = await resolveBaselineBytecode(
+      await baseline(),
+      command.platform,
+      tempRoot,
+    );
+    if (fromBaseline.kind === "resolved") {
+      progress.write(
+        "Aligning Hermes bytecode to the registered embedded bundle...",
+      );
+      return fromBaseline.path;
+    }
+    progress.write(
+      `base bytecode optimization skipped: ${resolution.reason}; ${fromBaseline.reason}`,
+    );
     return undefined;
   }
 
-  progress.write("Aligning Hermes bytecode to the previous release...");
-  return resolution.path;
+  progress.write(`base bytecode optimization skipped: ${resolution.reason}`);
+  return undefined;
+}
+
+async function resolveBaselineBytecode(
+  baseline: EmbeddedBaseline,
+  platform: ReactBuildOptions["platform"],
+  tempDir: string,
+): Promise<{ kind: "resolved"; path: string } | { kind: "skipped"; reason: string }> {
+  if (baseline.kind === "none") {
+    return { kind: "skipped", reason: baseline.reason };
+  }
+  if (!isHermesBytecode(baseline.bundle)) {
+    return {
+      kind: "skipped",
+      reason: "the registered embedded bundle is not Hermes bytecode",
+    };
+  }
+  const staged = await stageBaseBytecode(baseline.bundle, { platform, tempDir });
+  return staged.kind === "resolved"
+    ? staged
+    : { kind: "skipped", reason: staged.reason };
+}
+
+/**
+ * Metro with Hermes strips the debug information as the store build does: on
+ * Android always, and on iOS when the registered embedded bundle's bytecode has
+ * none. Without a readable baseline, or with --base-bytecode off, the iOS
+ * flags stay as they are.
+ */
+async function shouldStripDebugInfo(
+  context: ReleaseReactContext,
+  progress: ReleaseReactProgress,
+  sourcemapPath: string | undefined,
+  baseline: EmbeddedBaselineSource | undefined,
+): Promise<boolean> {
+  if (context.bundler.kind !== "metro") {
+    return false;
+  }
+  if (context.command.platform === "android") {
+    return true;
+  }
+  // With --sourcemap-output the flag is passed already.
+  if (
+    baseline === undefined ||
+    sourcemapPath !== undefined ||
+    context.command.baseBytecode === "off"
+  ) {
+    return false;
+  }
+  if (!(await resolveBytecodeDecision(context)).enabled) {
+    return false;
+  }
+
+  const loaded = await baseline();
+  if (loaded.kind === "found" && hasStrippedDebugInfo(loaded.bundle)) {
+    progress.write(
+      "Stripping Hermes debug information, as the registered embedded bundle has none...",
+    );
+    return true;
+  }
+  return false;
+}
+
+function memoize<T>(load: () => Promise<T>): () => Promise<T> {
+  let pending: Promise<T> | undefined;
+  return () => {
+    pending ??= load();
+    return pending;
+  };
 }
 
 async function resolveReleaseReactContext(
@@ -588,7 +802,7 @@ async function resolveReleaseReactTargetBinaryVersion(
 function createNativeTargetBinaryVersionInput(context: ReleaseReactContext): {
   buildConfigurationName?: string;
   gradleFile?: string;
-  platform: ReleaseReactCommand["platform"];
+  platform: ReactBuildOptions["platform"];
   plistFile?: string;
   plistFilePrefix?: string;
   projectRoot: string;
@@ -714,14 +928,14 @@ function readExpoVersion(value: unknown): string | null {
 
 function shouldEmitExpoBytecode(
   value: unknown,
-  platform: ReleaseReactCommand["platform"],
+  platform: ReactBuildOptions["platform"],
 ): boolean {
   return readExpoJsEngine(value, platform) !== "jsc";
 }
 
 function readExpoJsEngine(
   value: unknown,
-  platform: ReleaseReactCommand["platform"],
+  platform: ReactBuildOptions["platform"],
 ): string | undefined {
   const expoConfig = readExpoConfigObject(value);
   if (expoConfig === null) {
@@ -782,6 +996,7 @@ async function createBundlePlan(input: {
   context: ReleaseReactContext;
   deps: CommandDeps;
   sourcemapPath?: string;
+  stripDebugInfo: boolean;
 }): Promise<BundlePlan> {
   return input.context.bundler.kind === "expo"
     ? await createExpoBundlePlan(input)
@@ -794,6 +1009,7 @@ async function createMetroBundlePlan(input: {
   context: ReleaseReactContext;
   deps: CommandDeps;
   sourcemapPath?: string;
+  stripDebugInfo: boolean;
 }): Promise<BundlePlan> {
   const { command, projectRoot } = input.context;
   const reactNativeCommand = await resolveReactNativeCommand(projectRoot);
@@ -817,15 +1033,25 @@ async function createMetroBundlePlan(input: {
     args.push("--sourcemap-output", input.sourcemapPath);
   }
 
+  // With Hermes, build as the store build does (react-native-xcode.sh and the
+  // Gradle plugin): unminified, `hermesc -O`, and stripped of debug information
+  // where the store build strips it.
+  const bytecode = await resolveBytecodeDecision(input.context);
+  if (bytecode.enabled && !namesBundlerFlag(command.bundlerArgs, "--minify")) {
+    args.push("--minify", "false");
+  }
+
   args.push(...(command.bundlerArgs ?? []));
 
-  const bytecode = await resolveBytecodeDecision(input.context);
   const postSteps: BundlePostStep[] = bytecode.enabled
     ? [
         {
           bundlePath: input.bundlePath,
           command,
           kind: "hermes-compile",
+          optimize: !command.extraHermesFlags.some((flag) =>
+            HERMES_OPTIMIZATION_FLAGS.has(flag),
+          ),
           projectRoot,
           ...(input.baseBytecodePath !== undefined
             ? { baseBytecodePath: input.baseBytecodePath }
@@ -833,6 +1059,7 @@ async function createMetroBundlePlan(input: {
           ...(input.sourcemapPath !== undefined
             ? { sourcemapPath: input.sourcemapPath }
             : {}),
+          stripDebugInfo: input.stripDebugInfo,
         },
       ]
     : [];
@@ -845,6 +1072,15 @@ async function createMetroBundlePlan(input: {
     outputLabel: "Metro bundle output",
     postSteps,
   };
+}
+
+function namesBundlerFlag(
+  bundlerArgs: readonly string[] | undefined,
+  flag: string,
+): boolean {
+  return (bundlerArgs ?? []).some(
+    (arg) => arg === flag || arg.startsWith(`${flag}=`),
+  );
 }
 
 async function createExpoBundlePlan(input: {
@@ -963,6 +1199,9 @@ async function runBundlePlan(
           ...(postStep.sourcemapPath !== undefined
             ? { sourcemapPath: postStep.sourcemapPath }
             : {}),
+          ...(postStep.stripDebugInfo !== undefined
+            ? { stripDebugInfo: postStep.stripDebugInfo }
+            : {}),
         });
         break;
     }
@@ -1032,38 +1271,49 @@ async function runHermesCompile(input: {
   progress: ReleaseReactProgress;
   projectRoot: string;
   sourcemapPath?: string;
+  stripDebugInfo?: boolean;
 }): Promise<void> {
-  if (
-    input.sourcemapPath === undefined &&
-    input.command.extraHermesFlags.includes("-output-source-map")
-  ) {
-    throw new UsageError(
-      "--extra-hermes-flag=-output-source-map requires --sourcemap-output",
-    );
-  }
+  const stripDebugInfo = input.stripDebugInfo === true;
+  // hermesc refuses -output-source-map given twice. Without --sourcemap-output
+  // the map it writes is deleted below.
+  const userSourceMapFlag = input.command.extraHermesFlags.includes(
+    "-output-source-map",
+  );
 
-  const hermesCommand = await resolveHermesCommand(input.projectRoot);
-  const bytecodePath = `${input.bundlePath}.hbc`;
+  const hermesCommand = path.resolve(
+    await resolveHermesCommand(input.projectRoot),
+  );
+  const bundlePath = path.resolve(input.bundlePath);
+  const bytecodePath = `${bundlePath}.hbc`;
+  const inputBaseBytecodePath =
+    input.baseBytecodePath === undefined
+      ? undefined
+      : path.resolve(input.baseBytecodePath);
+  // hermesc records the input path in the bytecode's debug information, so it
+  // compiles the bundle by base name from its own directory. A relative path in
+  // --extra-hermes-flag therefore resolves against the bundle's directory.
   const runHermes = (baseBytecodePath: string | undefined) =>
     input.deps.runCommand(
       hermesCommand,
       buildHermesArgs({
         baseBytecodePath,
-        bundlePath: input.bundlePath,
         bytecodePath,
         extraHermesFlags: input.command.extraHermesFlags,
+        inputPath: path.basename(bundlePath),
         optimize: input.optimize === true,
-        withSourceMap: input.sourcemapPath !== undefined,
+        withSourceMap:
+          !userSourceMapFlag &&
+          (input.sourcemapPath !== undefined || stripDebugInfo),
       }),
-      { cwd: input.projectRoot },
+      { cwd: path.dirname(bundlePath) },
     );
 
-  let hermesResult = await runHermes(input.baseBytecodePath);
+  let hermesResult = await runHermes(inputBaseBytecodePath);
 
   // The base was acquired and passed, but hermesc rejected it — usually an
   // incompatible Hermes bytecode version (e.g. after an RN upgrade). Retry once
   // without the base so the release still ships, just with a normal-size patch.
-  if (hermesResult.exitCode !== 0 && input.baseBytecodePath !== undefined) {
+  if (hermesResult.exitCode !== 0 && inputBaseBytecodePath !== undefined) {
     input.progress.warn(
       "base bytecode was rejected by hermesc (likely an incompatible Hermes version); compiled without it, so this release ships a normal-size patch",
     );
@@ -1074,13 +1324,15 @@ async function runHermesCompile(input: {
     throw commandFailedError("hermesc", hermesResult);
   }
 
-  await fs.rename(bytecodePath, input.bundlePath);
+  await fs.rename(bytecodePath, bundlePath);
 
+  // hermesc writes its map next to the bytecode, inside the payload directory.
+  const compilerSourceMapPath = `${bytecodePath}.map`;
   if (input.sourcemapPath === undefined) {
+    await fs.rm(compilerSourceMapPath, { force: true });
     return;
   }
 
-  const compilerSourceMapPath = `${bytecodePath}.map`;
   const composeScriptPath = await resolveComposeSourceMapsPath(
     input.projectRoot,
   );
@@ -1117,16 +1369,15 @@ async function runHermesCompile(input: {
 
 function buildHermesArgs(input: {
   baseBytecodePath?: string;
-  bundlePath: string;
   bytecodePath: string;
   extraHermesFlags: string[];
+  inputPath: string;
   optimize: boolean;
   withSourceMap: boolean;
 }): string[] {
   // `-w` and `-max-diagnostic-width=80` are diagnostic-only and do not affect
   // the emitted bytes. `-O` and `-base-bytecode` go among the flags, before the
-  // input path. With neither set (the Metro path), these args are byte-for-byte
-  // identical to before this optimization existed.
+  // input path.
   const args = ["-w", "-emit-binary", "-max-diagnostic-width=80", "-out", input.bytecodePath];
 
   if (input.optimize) {
@@ -1137,7 +1388,7 @@ function buildHermesArgs(input: {
     args.push(HERMES_BASE_BYTECODE_FLAG, input.baseBytecodePath);
   }
 
-  args.push(input.bundlePath, ...input.extraHermesFlags);
+  args.push(input.inputPath, ...input.extraHermesFlags);
 
   if (input.withSourceMap) {
     args.push("-output-source-map");

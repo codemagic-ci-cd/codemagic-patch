@@ -13,6 +13,13 @@ export interface ReleaseMetrics {
    * drill-down has something to show. Reasons with none are absent.
    */
   failureReasonDetailCounts: Record<string, number>;
+  /** Failed counts nested by reason → subtype; failures without a valid subtype are omitted. */
+  failureSubtypes: Record<string, Record<string, number>>;
+  /**
+   * Per reason, failures without a valid subtype, as the server counted them;
+   * reasons with none are absent. Null from servers older than the field.
+   */
+  failureSubtypeUnspecifiedCounts: Record<string, number> | null;
   /** Ready count, including historical Installed events; retained wire key. */
   installed: number;
   /** Applied count, including historical Success events; retained wire key. */
@@ -25,12 +32,15 @@ export interface ReleaseDeliveryLane {
 }
 
 /**
- * Patch vs full-bundle mix for one release. Patch size is the one-step
- * jump (previous published release in the explicit binary-version chain);
- * patch downloads count every patch of this package. Absent on list
- * endpoints; present on the single-release read.
+ * Patch vs full-bundle mix for one release. `patch` is the diff from a
+ * release: its size is the one-step jump (previous published release in the
+ * explicit binary-version chain) and its downloads count every patch of this
+ * package from a release. `embeddedPatch` is the diff from the binary
+ * version's embedded bundle; null when the server does not split it out.
+ * Absent on list endpoints; present on the single-release read.
  */
 export interface ReleaseDelivery {
+  embeddedPatch: ReleaseDeliveryLane | null;
   fullBundle: ReleaseDeliveryLane;
   patch: ReleaseDeliveryLane & {
     fromReleaseLabel: string | null;
@@ -49,8 +59,21 @@ export function hasDeliveryData(
     delivery.fullBundle.downloads > 0 ||
     delivery.patch.downloads > 0 ||
     delivery.fullBundle.sizeBytes !== null ||
-    delivery.patch.sizeBytes !== null
+    delivery.patch.sizeBytes !== null ||
+    (delivery.embeddedPatch !== null &&
+      (delivery.embeddedPatch.downloads > 0 ||
+        delivery.embeddedPatch.sizeBytes !== null))
   );
+}
+
+export interface FailureSubtypeShare {
+  /** Raw subtype value, or null for the unspecified remainder row. */
+  subtype: string | null;
+  /** Human-readable label for known subtypes, raw value otherwise, or "Unspecified". */
+  label: string;
+  count: number;
+  /** This subtype's share of its parent reason's failures as a 0..1 fraction. */
+  share: number;
 }
 
 export interface FailureReasonShare {
@@ -66,18 +89,24 @@ export interface FailureReasonShare {
    * open a dialog that can only say "nothing reported" is a dead end.
    */
   hasDetail: boolean;
+  /** Non-empty only when at least one positive subtype count exists for this reason. */
+  subtypes: FailureSubtypeShare[];
 }
 
 // Reason taxonomy from client/specs/metrics/Spec.md §`Failed` Event Reason
 // Values; "unknown" is the server-side bucket for events without a reason.
 const FAILURE_REASON_LABELS: Record<string, string> = {
-  install_fail: "Install failed (crash rollback)",
+  install_fail: "Install failed",
   integrity: "Integrity check failed",
   invalid_manifest: "Invalid manifest",
   missing_binary_version: "Missing binary version",
   network: "Network error",
   signature_verification: "Signature verification failed",
   unknown: "Unknown reason",
+};
+
+const FAILURE_SUBTYPE_LABELS: Record<string, string> = {
+  crash_rollback: "Crash rollback",
 };
 
 /**
@@ -99,13 +128,71 @@ export function failureReasonShares(
     .sort(([reasonA, countA], [reasonB, countB]) =>
       countB !== countA ? countB - countA : reasonA.localeCompare(reasonB),
     )
-    .map(([reason, count]) => ({
-      reason,
-      label: failureReasonLabel(reason),
-      count,
-      share: totalCount === 0 ? 0 : count / totalCount,
-      hasDetail: (metrics.failureReasonDetailCounts[reason] ?? 0) > 0,
-    }));
+    .map(([reason, count]) => {
+      const detailCount = Object.hasOwn(metrics.failureReasonDetailCounts, reason)
+        ? metrics.failureReasonDetailCounts[reason]
+        : 0;
+      const rawSubtypes = Object.hasOwn(metrics.failureSubtypes, reason)
+        ? metrics.failureSubtypes[reason]
+        : undefined;
+      const subtypeEntries = rawSubtypes
+        ? Object.entries(rawSubtypes)
+            .filter(([, subCount]) => subCount > 0)
+            .sort(([subA, countA], [subB, countB]) =>
+              countB !== countA ? countB - countA : subA.localeCompare(subB),
+            )
+        : [];
+      const subtypes: FailureSubtypeShare[] = subtypeEntries.map(
+        ([subtype, subCount]) => ({
+          subtype,
+          label: failureSubtypeLabel(subtype),
+          count: subCount,
+          share: subCount / count,
+        }),
+      );
+      if (subtypes.length > 0) {
+        const unspecifiedCount = unspecifiedFailureCount(
+          metrics,
+          reason,
+          count,
+          subtypeEntries,
+        );
+        if (unspecifiedCount > 0) {
+          subtypes.push({
+            subtype: null,
+            label: "Unspecified",
+            count: unspecifiedCount,
+            share: unspecifiedCount / count,
+          });
+        }
+      }
+
+      return {
+        reason,
+        label: failureReasonLabel(reason),
+        count,
+        share: totalCount === 0 ? 0 : count / totalCount,
+        hasDetail: detailCount > 0,
+        subtypes,
+      };
+    });
+}
+
+function unspecifiedFailureCount(
+  metrics: ReleaseMetrics,
+  reason: string,
+  reasonCount: number,
+  subtypeEntries: Array<[string, number]>,
+): number {
+  const fromServer = metrics.failureSubtypeUnspecifiedCounts;
+  if (fromServer !== null) {
+    return Object.hasOwn(fromServer, reason) ? fromServer[reason] : 0;
+  }
+  let subtypeSum = 0;
+  for (const [, subCount] of subtypeEntries) {
+    subtypeSum += subCount;
+  }
+  return reasonCount - subtypeSum;
 }
 
 // --- Failure detail (PROTOCOL.md §Metric Event `Failed` Payload) -------------
@@ -127,7 +214,16 @@ export interface FailureCodeBreakdown {
 
 /** Human-readable label for a reason; falls back to the raw value. */
 export function failureReasonLabel(reason: string): string {
-  return FAILURE_REASON_LABELS[reason] ?? reason;
+  return Object.hasOwn(FAILURE_REASON_LABELS, reason)
+    ? FAILURE_REASON_LABELS[reason]
+    : reason;
+}
+
+/** Human-readable label for a failure subtype; falls back to the raw value. */
+export function failureSubtypeLabel(subtype: string): string {
+  return Object.hasOwn(FAILURE_SUBTYPE_LABELS, subtype)
+    ? FAILURE_SUBTYPE_LABELS[subtype]
+    : subtype;
 }
 
 export interface FailureCodeLabel {

@@ -47,6 +47,7 @@ export interface ReleaseDescriptor {
   platform: Platform;
   targetBinaryVersion: string;
   fingerprint: string;
+  fingerprintEngine?: string;
   /** Present only when the build was code-signed (the private key never leaves the CLI). */
   signature?: string;
   signatureHashAlgorithm?: string;
@@ -98,6 +99,10 @@ export function parseDescriptor(value: unknown): ReleaseDescriptor {
   if (sourcemapFile !== undefined) {
     assertSafeEntryName(sourcemapFile, "sourcemapFile");
     descriptor.sourcemapFile = sourcemapFile;
+  }
+  const fingerprintEngine = optionalString(obj, "fingerprintEngine");
+  if (fingerprintEngine !== undefined && fingerprintEngine.length > 0) {
+    descriptor.fingerprintEngine = fingerprintEngine;
   }
   const signature = optionalString(obj, "signature");
   if (signature !== undefined) {

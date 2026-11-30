@@ -1,3 +1,4 @@
+import { isQueryTimeoutError } from "../db";
 import type {
   ReleaseJobTriggerType,
   TeamId,
@@ -16,6 +17,7 @@ import { buildReleaseEventPayload, type WebhookFailureOperation } from "./payloa
 const SAVEPOINT = "webhook_release_event";
 
 const SUCCESS_EVENT_TYPE: Record<ReleaseJobTriggerType, WebhookReleaseEventType> = {
+  binary_version_registered: "release.updated",
   release_created: "release.published",
   release_disabled: "release.disabled",
   release_enabled: "release.enabled",
@@ -25,6 +27,7 @@ const SUCCESS_EVENT_TYPE: Record<ReleaseJobTriggerType, WebhookReleaseEventType>
 };
 
 const FAILURE_OPERATION: Record<ReleaseJobTriggerType, WebhookFailureOperation> = {
+  binary_version_registered: "update",
   release_created: "publish",
   release_disabled: "disable",
   release_enabled: "enable",
@@ -105,6 +108,11 @@ export function createReleaseWebhookRecorder(
       await client.query("SET LOCAL statement_timeout TO DEFAULT");
       await client.query(`RELEASE SAVEPOINT ${SAVEPOINT}`);
     } catch (error) {
+      if (isQueryTimeoutError(error)) {
+        // A timed-out connection cannot be trusted to roll back the savepoint;
+        // let withTransaction drop it so the worker retries the settle.
+        throw error;
+      }
       // Undo first, report second: reporting must not be able to leave the
       // transaction aborted.
       await client.query(`ROLLBACK TO SAVEPOINT ${SAVEPOINT}`);
@@ -175,6 +183,13 @@ async function record(
     now,
     payload: buildReleaseEventPayload({
       app: { id: releaseRow.app_id, name: nameRow.app_name },
+      autoDisable:
+        type === "release.disabled" && releaseRow.auto_disabled_at
+          ? {
+              reports: releaseRow.auto_disabled_reports ?? 0,
+              rate: releaseRow.auto_disabled_rate ?? 0,
+            }
+          : null,
       changes: type === "release.updated" ? orderedChanges(jobRow.patch_changes) : null,
       deployment: { id: releaseRow.deployment_id, name: nameRow.deployment_name },
       failure: failure

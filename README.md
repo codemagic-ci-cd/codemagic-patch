@@ -51,7 +51,7 @@ The command finds your ngrok address, walks you through the OAuth app with that 
 #### Connect your app
 
 - **React Native:** run `cmpatch login`, then `cmpatch init` from your project root, as the installer prints them. `init` creates one app per platform and writes the URLs and deployment keys into your native projects. Build a release build, then publish with `cmpatch release-react`. Guides: [Native setup](https://patch.codemagic.io/docs/setup/native-setup) · [First release](https://patch.codemagic.io/docs/setup/first-release?sdk=react-native).
-- **Capacitor:** install the SDK (`@codemagic/capacitor-patch`) in your app and the CLI (`@codemagic/capacitor-patch-cli`) globally. Sign in with `cmpatch-capacitor login --server-url https://<address>`, create one app per platform with `cmpatch-capacitor app create`, and copy each app's deployment key from `cmpatch-capacitor deployment list`. Put the two URLs and the keys in `capacitor.config.ts` (one block per platform), run `npx cap sync`, and build. Publish with `cmpatch-capacitor release create`. Guides: [Native setup](https://patch.codemagic.io/docs/setup/native-setup-capacitor) · [First release](https://patch.codemagic.io/docs/setup/first-release?sdk=capacitor).
+- **Capacitor:** install the SDK (`@codemagic/capacitor-patch`) in your app and the CLI (`@codemagic/capacitor-patch-cli`) globally. Sign in with `cmpatch-capacitor login --server-url https://<address>`, create one app per platform with `cmpatch-capacitor app create`, and copy each app's deployment key from `cmpatch-capacitor deployment list`. Put the two URLs and the keys in `capacitor.config.ts` (one block per platform), build your web app, run `npx cap sync`, and build the native app. Publish with `cmpatch-capacitor release create`. Guides: [Native setup](https://patch.codemagic.io/docs/setup/native-setup-capacitor) · [First release](https://patch.codemagic.io/docs/setup/first-release?sdk=capacitor).
 
 This is for testing: ngrok's free plan carries 1 GB and 20,000 requests a month, and apps keep the address they were built with, so install on your own domain before you ship. See [Local quickstart](https://patch.codemagic.io/docs/local-quickstart#ngrok).
 
@@ -92,6 +92,7 @@ The full documentation is at **[patch.codemagic.io/docs](https://patch.codemagic
 | Reference         | [SDK](https://patch.codemagic.io/docs/reference/sdk-reference) · [`cmpatch` CLI](https://patch.codemagic.io/docs/reference/cli-reference) · [`cmpatch-capacitor` CLI](cli-capacitor/README.md) · [Configuration](https://patch.codemagic.io/docs/reference/configuration) · [Delivery protocol](PROTOCOL.md) |
 | Migrate           | [From CodePush](https://patch.codemagic.io/docs/migration/migrating-from-codepush) · [From Expo Updates](https://patch.codemagic.io/docs/migration/migrating-from-expo-updates) · [From Appflow Live Updates](https://patch.codemagic.io/docs/migration/migrating-from-appflow) |
 | Release notes     | [All components](https://patch.codemagic.io/docs/releases) |
+| Coding agents     | [Install the Patch skill](https://patch.codemagic.io/docs/#install-the-patch-skill) · [llms.txt](https://patch.codemagic.io/docs/llms.txt) |
 
 ---
 

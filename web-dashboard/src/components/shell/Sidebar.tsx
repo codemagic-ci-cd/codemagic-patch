@@ -3,8 +3,9 @@
 // for `iam.manage`, GitHub repo link) above Collapse.
 // against the route map — the DOM/class structure is ported, its hardcoded
 // `.html` hrefs and global `DB` are not. Members is HIDDEN, not disabled,
-// when the resolved role lacks `iam.manage` (useTeamRole — inferred developer
-// and still-loading states both hide it, so forbidden links never flash).
+// when the server does not grant `iam.manage` (useTeamRole — a failed access
+// read and the still-loading state both hide it, so forbidden links never
+// flash).
 // Profile (`/account/profile`) and Status (`/account/server`) are
 // account-scoped; Profile is always shown, Status only once
 // `GET /v1/server/status` has answered anything but 501 (a deployment
@@ -23,7 +24,7 @@ import type { ReactElement, ReactNode } from "react";
 import { useApps } from "../../api/hooks/apps";
 import { useDeployments } from "../../api/hooks/deployments";
 import { useServerStatusAvailability } from "../../api/hooks/serverStatus";
-import { PRODUCT_NAME, SOURCE_REPO_URL } from "../../branding";
+import { PATCH_DOCS_SITE_URL, PRODUCT_NAME } from "../../branding";
 import { useTeamRole } from "../../rbac/useTeamRole";
 import { paletteShortcutLabel } from "../palette/commands";
 import { PatchBrand } from "../brand/PatchBrand";
@@ -173,15 +174,16 @@ interface TeamNavItem {
   icon: ReactElement;
 }
 
-const WEBHOOKS_NAV_ITEM: TeamNavItem = {
-  key: "webhooks",
-  label: "Webhooks",
-  segment: "webhooks",
+const CONNECTORS_NAV_ITEM: TeamNavItem = {
+  key: "connectors",
+  label: "Connectors",
+  segment: "connectors",
   icon: (
     <NavIcon>
-      <path d="M18 16.98h-5.99c-1.1 0-1.95.94-2.48 1.9A4 4 0 0 1 2 17c.01-.7.2-1.4.57-2" />
-      <path d="m6 17 3.13-5.78c.53-.97.1-2.18-.5-3.1a4 4 0 1 1 6.89-4.06" />
-      <path d="m12 6 3.13 5.73C15.66 12.7 16.9 13 18 13a4 4 0 0 1 0 8" />
+      <path d="M12 22v-5" />
+      <path d="M9 8V2" />
+      <path d="M15 8V2" />
+      <path d="M18 8v5a6 6 0 0 1-12 0V8Z" />
     </NavIcon>
   ),
 };
@@ -385,17 +387,17 @@ function SidebarFoot({
           <MembersNavLink teamId={teamId} onNavigate={onNavigate} />
         ) : null}
         {teamId !== null ? (
-          <WebhooksNavLink teamId={teamId} onNavigate={onNavigate} />
+          <ConnectorsNavLink teamId={teamId} onNavigate={onNavigate} />
         ) : null}
         <a
-          href={SOURCE_REPO_URL}
+          href={PATCH_DOCS_SITE_URL}
           target="_blank"
           rel="noopener noreferrer"
           className={`${NAV_ITEM} ${NAV_ITEM_IDLE}`}
           onClick={onNavigate}
         >
-          <GitHubNavIcon />
-          <span>Repo</span>
+          <DocsNavIcon />
+          <span>Docs</span>
         </a>
       </nav>
     </div>
@@ -470,8 +472,8 @@ function MembersNavLink({
   );
 }
 
-/** Hidden from members without `webhook.manage`, like Members without `iam.manage`. */
-function WebhooksNavLink({
+/** Hidden from members with neither `webhook.manage` nor `slack.manage`, like Members without `iam.manage`. */
+function ConnectorsNavLink({
   teamId,
   onNavigate,
 }: {
@@ -479,14 +481,14 @@ function WebhooksNavLink({
   onNavigate?: () => void;
 }) {
   const { can } = useTeamRole(teamId);
-  if (!can("webhook.manage")) {
+  if (!can("webhook.manage") && !can("slack.manage")) {
     return null;
   }
 
   return (
     <SidebarNavLink
       teamId={teamId}
-      item={WEBHOOKS_NAV_ITEM}
+      item={CONNECTORS_NAV_ITEM}
       onNavigate={onNavigate}
     />
   );
@@ -533,10 +535,11 @@ function NavIcon({ children }: { children: ReactNode }) {
   );
 }
 
-function GitHubNavIcon() {
+function DocsNavIcon() {
   return (
     <NavIcon>
-      <path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22" />
+      <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
+      <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />
     </NavIcon>
   );
 }

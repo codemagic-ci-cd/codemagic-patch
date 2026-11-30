@@ -1,0 +1,15 @@
+{
+  // The Node-only build tools (build-tools/): what the SDK's Capacitor CLI hooks run.
+  // Kept apart from tsconfig.json, which type-checks the WebView sources without
+  // @types/node on purpose.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "lib": ["es2022"],
+    "target": "es2022",
+    "types": ["node"],
+    // Vitest's own declarations name DOM types, and these sources must not see any.
+    "skipLibCheck": true,
+    "noEmit": true
+  },
+  "include": ["build-tools/**/*.ts"]
+}

@@ -20,7 +20,7 @@ import NativeCodemagicPatch, {
 export function createInitialRuntimeState(): RuntimeState {
   return {
     binaryVersion: null,
-    deploymentKey: "",
+    buildTime: null,
     deviceId: "default-device-id",
     androidPreviousProcessExit: null,
     remotePackage: null,
@@ -39,9 +39,12 @@ export function createInitialRuntimeState(): RuntimeState {
     failedInstall: null,
     downloadedPackages: new Map(),
     lastUpdateCheckResult: null,
+    lastCheckDeploymentKey: null,
+    deploymentKeySwitchWarned: false,
     hydrated: false,
     hydrationPromise: null,
     appReadyPromise: null,
+    runningPackageReportQueue: Promise.resolve(),
     publicKeyConfigured: false,
     syncInProgress: false,
     downloadInProgress: false,
@@ -63,6 +66,19 @@ export function nowMs(): number {
 
 export function nowIso(): string {
   return new Date(nowMs()).toISOString();
+}
+
+/**
+ * Runs `report` once every earlier report about the running package has settled
+ * (Spec §Reports About the Running Package). `report` must not queue another.
+ */
+export function queueRunningPackageReport<T>(report: () => Promise<T>): Promise<T> {
+  const run = state.runningPackageReportQueue.then(report);
+  state.runningPackageReportQueue = run.then(
+    () => {},
+    () => {},
+  );
+  return run;
 }
 
 // ---------------------------------------------------------------------------

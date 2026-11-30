@@ -40,6 +40,19 @@ export async function executeServerStatus(
  * how a person reads it.
  */
 export const SERVER_STATUS_FIELDS: readonly ObjectField[] = [
+  ["Health", "verdict"],
+  {
+    label: "Warnings",
+    reads: ["warnings"],
+    cell: (record) => {
+      const warnings = readPath(record, "warnings");
+      if (!Array.isArray(warnings)) return undefined;
+      if (warnings.length === 0) return "None";
+      return warnings.flatMap((warning) =>
+        isRecord(warning) && typeof warning.detail === "string" ? [warning.detail] : [],
+      ).join(", ") || undefined;
+    },
+  },
   {
     cell: (record) =>
       probeCell(readPath(record, "checks.database"), {

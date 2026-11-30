@@ -94,8 +94,8 @@ export function networkFailurePayload(error: unknown): MetricsFailurePayload {
  * this same defensive unwrapping — see `checkForUpdate.ts`'s use for
  * `deployment_key`/`binary_version`, attached to a rejected `fetchManifest()`
  * call so its `Failed(reason=network)` event can carry them even though
- * `state.deploymentKey`/`state.binaryVersion` have no other source before a
- * manifest fetch first succeeds.
+ * the key this fetch used is not known to JS and `state.binaryVersion` has no
+ * other source before a manifest fetch first succeeds.
  */
 export function readDataString(error: unknown, key: string): string | null {
   if (typeof error !== 'object' || error === null) {

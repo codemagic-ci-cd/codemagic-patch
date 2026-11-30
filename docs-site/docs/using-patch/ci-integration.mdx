@@ -43,7 +43,7 @@ Your pipeline needs:
 
 <div>
 
-1. Node.js `>=20` and the `cmpatch` CLI installed (see below)
+1. Node.js `20.19+` or `22.12+` and the `cmpatch` CLI installed (see below)
 2. A Patch API token (`cm_pat_…`) with permission to publish
 3. Your server URL reachable from the CI runner (not `localhost` unless the runner is on the same host)
 
@@ -124,19 +124,23 @@ With remote EAS Build, the native binary takes its variables from the build prof
   env:
     EXPO_PUBLIC_API_URL: https://api.example.com
     CODEMAGIC_PATCH_TOKEN: ${{ secrets.CODEMAGIC_PATCH_TOKEN }}
-  run: cmpatch release-react --platform ios --deployment Production --yes
+  run: |
+    npx expo prebuild --platform ios --no-install
+    cmpatch release-react --platform ios --deployment Production --yes
 ```
+
+With `@codemagic/react-native-patch` 0.8.0 or later, `release-react` computes the fingerprint from the native project. Projects using [Continuous Native Generation](https://docs.expo.dev/workflow/continuous-native-generation/) that do not commit `ios/` and `android/` need `npx expo prebuild --platform <ios|android> --no-install` in the same job before `release-react`; projects that commit their native directories can omit that line.
 
 A committed dotenv file also works: `release-react` bundles with `--dev false`, so Expo's bundler loads `.env.production.local`, `.env.local`, `.env.production`, and `.env` (highest priority first), and variables already set in the shell win over file values. Remote EAS Build only sees dotenv files that are committed and not gitignored.
 
-Anything that changes the native binary itself (deployment keys, native config) still needs a new store build; see [Build for different deployments](/docs/setup/native-setup#build-for-different-deployments).
+Anything that changes the native binary itself (the default deployment key, native config) still needs a new store build. See [Build for different deployments](/docs/setup/native-setup#build-for-different-deployments). To check another deployment at runtime from an installed binary, see [Test a release in production with selected users](/docs/using-patch/preparing-for-production#test-with-selected-users). When EAS Build makes the store build, download the `.ipa` or `.aab` it produced from EAS and pass it to [`cmpatch binary register --artifact`](#register-store-builds-in-ci). The Expo config plugin adds the [build metadata step](/docs/setup/native-setup#build-metadata-step) during prebuild, so the remote build carries the build record.
 
   </TabItem>
   <TabItem value="capacitor" label="Capacitor">
 
 Build-time values, such as Vite `VITE_*` variables or Angular environment files, are compiled into the web assets when CI builds `webDir`. Build OTA bundles with the same environment and configuration as the web assets in the store binary. Otherwise the update ships different values than the binary.
 
-Changes to the native binary (deployment keys, native config, plugins) require a new store build; see [Build for different deployments](/docs/setup/native-setup-capacitor#build-for-different-deployments).
+Changes to the native binary (the default deployment key, native config, plugins) require a new store build. See [Build for different deployments](/docs/setup/native-setup-capacitor#build-for-different-deployments). To check another deployment at runtime from an installed binary, see [Test a release in production with selected users](/docs/using-patch/preparing-for-production#test-with-selected-users).
 
   </TabItem>
 </SdkTabs>
@@ -301,7 +305,7 @@ Configure these in GitLab project Settings > CI/CD > Variables:
 - `CODEMAGIC_PATCH_SERVER_URL` — e.g. `https://updates.example.com`
 - `PATCH_APP`, `PATCH_DEPLOYMENT`, `PATCH_PLATFORM` — regular variables
 
-The CLI reads the token from the environment, so no `--token` flag is needed. `--non-interactive` keeps the job from hanging on a prompt. For a monorepo, run the job from the React Native project directory or pass `--project-root`. On tag pipelines, pass `--target-binary-version` explicitly.
+The CLI reads the token from the environment, so no `--token` flag is needed. `--non-interactive` keeps the job from hanging on a prompt. When the named app records its platform, `--platform` can be dropped (keeping it is also fine and is checked against the app before building); a call using only `--deployment-id` still needs `--platform`. For a monorepo, run the job from the React Native project directory or pass `--project-root`. On tag pipelines, pass `--target-binary-version` explicitly.
 
   </TabItem>
   <TabItem value="capacitor" label="Capacitor">
@@ -341,7 +345,7 @@ Configure these in GitLab project Settings > CI/CD > Variables:
 - `CODEMAGIC_PATCH_SERVER_URL` — e.g. `https://updates.example.com`
 - `PATCH_APP`, `PATCH_DEPLOYMENT`, `APP_VERSION` — regular variables
 
-The CLI reads the token and server URL from the environment, so `--token` and `--server-url` are not needed. In CI, commands that need confirmation fail without `--yes`. There is no `--platform` flag; each app is a single platform.
+The CLI reads the token and server URL from the environment, so `--token` and `--server-url` are not needed. In CI, commands that need confirmation fail without `--yes`. `release create` takes no `--platform` flag; each app is a single platform.
 
   </TabItem>
 </SdkTabs>
@@ -449,6 +453,38 @@ version="$(cmpatch fingerprint --artifact "$PUBLISHED_AAB_PATH" --format json | 
 
 It reads a literal `versionName` only and fails when the version is a string resource reference. See [Inspect a binary](/docs/using-patch/fingerprinting#inspect-a-binary) for the rest of what it reports.
 
+## Register store builds in CI {#register-store-builds-in-ci}
+
+Register each store build from the built `.ipa`, `.xcarchive`, `.apk`, or `.aab`. The registration carries the bundle the build embedded, so a device on that build gets its first update as a patch instead of the full bundle. For React Native apps it also records the shipped binary's fingerprint before any OTA release runs. **Patch treats the last build registered for a version as the one users have.** A release to a version with no registered build prints the warning `embedded_bundle_not_registered`.
+
+**A pipeline that builds only what ships** (a release branch or tag): register with `--yes` and without `--force`. A `409` conflict there means another build of that version was already registered (different native code or a different embedded bundle), the artifact's platform does not match the app's recorded platform (`platform-mismatch`), or the deployment already holds a registered build of the other platform (`platform_differs`). If an earlier build of the same platform was rejected in store review and rebuilt under the same version before reaching users, re-run with `--force` for the rebuilt artifact.
+
+```bash
+cmpatch binary register \
+  --app MyApp-iOS --deployment Production \
+  --artifact "$BUILT_ARTIFACT_PATH" \
+  --yes
+```
+
+**A pipeline that keeps building test builds of the same version:**
+
+- Register each test build with `--force --yes`.
+- When you submit a build to the store, register that exact artifact again (a later test build may have overwritten it).
+- Before releasing, run `cmpatch binary list --platform ios` (or `--app MyApp-iOS --deployment Production` outside a project set up with `cmpatch init`) and compare the registered build number with the build submitted to the store.
+
+**Capacitor apps** register the store build with `cmpatch-capacitor`, which reads the web bundle and its binary version from the artifact. It needs a build made with `@codemagic/capacitor-patch` 0.2.0 or later:
+
+```bash
+cmpatch-capacitor binary register \
+  --app MyApp-iOS --deployment Production \
+  --artifact "$BUILT_ARTIFACT_PATH" \
+  --yes
+```
+
+The same pipeline rules apply: register what ships, and use `--force` only where each build is meant to replace the last (test tracks, or a rebuild after a store rejection before users received the earlier build).
+
+**Next to a release in the same job:** a deployment runs one release job at a time. A registration that sets or changes a version's fingerprint or embedded bundle is refused (`409 active-release-job`) while a release job is active, even when delivery would not change; registering the same build again (same fingerprint and embedded bundle) is not. A registration also queues its own job when it changes which releases a version receives, or when the current release needs a patch built from the newly registered bundle—even if delivery does not change. This applies to Capacitor as well, where there is no fingerprint. Both CLIs return the job's release id as `job.release_id` in `--format json` (or `job: null` when no job was queued). If your pipeline publishes right after registering, check `job` and wait whenever it is non-null—with `cmpatch release inspect --release-id "$job_release_id" --wait` (or `cmpatch-capacitor release inspect --release-id "$job_release_id" --wait` for Capacitor). If you register after publishing, wait on the release's job first.
+
 ## Sequential release changes
 
 A release is processed by a worker after the upload returns, and a deployment accepts one queued or running release job at a time. A pipeline that changes the same deployment twice in a row (publish, then mark mandatory, promote, or roll back) should wait for the first job before the second command. `--format json` prints the new release's id, so a script can capture it and wait on it:
@@ -516,7 +552,7 @@ Developer runs the workflow when ready to ship an OTA update.
 - Store tokens as CI secrets; never commit them
 - Restrict who can trigger release pipelines
 - Release to `Staging` first; [promote to Production](/docs/using-patch/releasing-updates) after validation
-- On each store build, register that binary's fingerprint with a [disabled release](/docs/using-patch/fingerprinting#register-each-store-build)
+- On each store build, register that binary's fingerprint and embedded bundle with [`cmpatch binary register`](/docs/using-patch/fingerprinting#register-each-store-build)
 - Run `cmpatch doctor` in CI before publishing when debugging integration issues
 - [Monitor metrics](/docs/using-patch/analytics) after deployment
 
@@ -531,6 +567,7 @@ Developer runs the workflow when ready to ship an OTA update.
 - Restrict who can trigger release pipelines
 - Release to `Staging` first; [promote to Production](/docs/using-patch/releasing-updates) after validation
 - Target the binary version of the store build you are updating, and bump the native version whenever native code or configuration changes. See [Binary version compatibility](/docs/using-patch/binary-version-capacitor)
+- On each store build, [register it](#register-store-builds-in-ci) with `cmpatch-capacitor binary register`, so the first update is a patch
 - Run `npx codemagic-patch-check-config` in the native build job to detect a deployment key shared by iOS and Android. See [Native setup](/docs/setup/native-setup-capacitor#validate-the-config-in-ci)
 - [Monitor metrics](/docs/using-patch/analytics) after deployment
 

@@ -66,7 +66,7 @@ object CodemagicPatch {
 
   private fun selectJSBundleFile(context: Context, binaryVersion: String): String? {
     val storage = CodemagicPatchStorage(context)
-    prepareBootState(context, storage, binaryVersion) { packageHash, failedAt ->
+    prepareBootState(context, storage, binaryVersion) { packageHash, failedAt, packageDeploymentKey ->
       // The static path runs before React exists, so it has no activity to
       // read E2E launch arguments from and resolves every value from
       // resources and storage alone. CodemagicPatchModule supplies its own
@@ -74,7 +74,7 @@ object CodemagicPatch {
       writeCrashRollbackEvent(
         storage = storage,
         binaryVersion = binaryVersion,
-        deploymentKey = config(context, "CodemagicPatchDeploymentKey"),
+        deploymentKey = packageDeploymentKey ?: config(context, "CodemagicPatchDeploymentKey"),
         deviceId = storage.getDeviceId(),
         packageHash = packageHash,
         emittedAt = failedAt,
@@ -125,23 +125,24 @@ object CodemagicPatch {
    * device id, and the two callers resolve those differently: the static path
    * has no activity and therefore no E2E launch arguments to consult. Handing
    * the write back through [onCrashRollback] keeps that difference visible at
-   * the call site instead of forking this function.
+   * the call site instead of forking this function. The key of the failed
+   * package's `update.json` is read here, so both callers report it and fall
+   * back to their native key only when it names none.
    */
   internal fun prepareBootState(
     context: Context,
     storage: CodemagicPatchStorage,
     binaryVersion: String,
-    onCrashRollback: (packageHash: String, failedAt: String) -> Unit
+    onCrashRollback: (packageHash: String, failedAt: String, packageDeploymentKey: String?) -> Unit
   ) {
     if (hasCompletedLaunchSelection()) {
       return
     }
 
-    val state = storage.readState()
-    val hashes = state.packageHashes
-    if (hashes.any { !storage.metadataMatchesBinary(it, binaryVersion) }) {
-      storage.writeState(CodemagicPatchState())
-      return
+    val stored = storage.readState()
+    val state = codemagicPatchPruneBootState(stored) { storage.bootEligibility(it, binaryVersion) }
+    if (state != stored) {
+      storage.writeState(state)
     }
 
     val started = state.pendingStarted ?: return
@@ -162,6 +163,7 @@ object CodemagicPatch {
     }
 
     val failedAt = CodemagicPatchUtil.currentIsoTimestamp()
+    val packageDeploymentKey = codemagicPatchPackageDeploymentKey(storage.packageMetadata(pending))
     storage.mutateState {
       it.failedInstall = CodemagicPatchFailedInstall(
         packageHash = pending,
@@ -171,7 +173,7 @@ object CodemagicPatch {
       it.pending = null
       it.clearPendingLaunchTracking()
     }
-    onCrashRollback(pending, failedAt)
+    onCrashRollback(pending, failedAt, packageDeploymentKey)
   }
 
   /**

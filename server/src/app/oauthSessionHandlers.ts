@@ -4,6 +4,7 @@ import type {
   AuthNAdapter,
   OAuthProviderIdentity,
 } from "./authNAdapter";
+import { invitationEmailsForIdentity } from "./email";
 import type {
   OAuthAccessTokenId,
   OAuthSessionId,
@@ -49,6 +50,8 @@ export interface OAuthInvitationFulfillmentInput {
   oauthSubject: string;
   userEmail: string;
   userId: UserId;
+  /** Canonical emails this sign-in may match invitations with. */
+  verifiedEmails: readonly string[];
 }
 
 export interface OAuthInvitationFulfillmentService {
@@ -278,6 +281,7 @@ export function createOAuthSessionRouteHandlers(
           oauthSubject: identity.subject,
           userEmail: resolved.user.email,
           userId: resolved.user.id,
+          verifiedEmails: invitationEmailsForIdentity(identity),
         },
       );
     } catch (error) {

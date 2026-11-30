@@ -30,6 +30,17 @@ export class HttpProblemError extends Error {
 }
 
 /**
+ * A refusal that came after the command changed something outside Patch (a
+ * Slack app it created), so signing in and running it again would repeat that.
+ */
+export class NonReplayableHttpProblemError extends HttpProblemError {
+  constructor(problem: ProblemDetails, responseStatus: number, serverUrl?: string) {
+    super(problem, responseStatus, serverUrl);
+    this.name = "NonReplayableHttpProblemError";
+  }
+}
+
+/**
  * A 501 for a route this CLI knows: the server has nothing behind it, because
  * it predates the feature or the deployment turned it off. That is one fact
  * about the server, so a person reads it as the one sentence in `message`
@@ -44,6 +55,28 @@ export class ServerFeatureUnavailableError extends HttpProblemError {
     this.message = message;
   }
 }
+
+/**
+ * A registration refused because another build is registered. A person reads
+ * `lines` in place of the server's detail; `--format json` keeps the problem.
+ */
+export class BinaryVersionConflictError extends HttpProblemError {
+  readonly lines: readonly string[];
+
+  constructor(source: HttpProblemError, lines: readonly string[]) {
+    super(source.problem, source.responseStatus, source.serverUrl);
+    this.name = "BinaryVersionConflictError";
+    this.lines = lines;
+  }
+}
+
+/**
+ * A metric read the server gave up on (`503`). One sentence: there is nothing
+ * in the record a person can act on beyond trying again.
+ */
+export const METRICS_READ_TIMEOUT_REASON = "metrics_read_timeout";
+export const METRICS_READ_TIMEOUT_MESSAGE =
+  "The server timed out reading metrics (503). Try again later.";
 
 export function exitCodeForProblemDetails(
   problem: ProblemDetails,
@@ -61,12 +94,14 @@ export function exitCodeForProblemDetails(
       return 3;
     case "account-disabled":
       return 4;
+    case "binary-version-conflict":
     case "duplicate-release":
     case "fingerprint-disagreement":
     case "forbidden":
     case "idempotency-mismatch":
     case "last-owner":
     case "not-found":
+    case "platform-mismatch":
     case "rate-limited":
     case "release-conflict":
       return 1;

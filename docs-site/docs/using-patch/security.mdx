@@ -17,7 +17,7 @@ Patch separates who can publish updates (CLI and dashboard auth) from whether cl
 
 ### Dashboard sign-in
 
-Sign-in uses GitHub, Bitbucket Cloud, or GitLab OAuth. Installs with domains require at least one configured provider; the first admin email must match the verified primary address on that account when `REGISTRATION_MODE=invite_only`.
+Sign-in uses GitHub, Bitbucket Cloud, or GitLab OAuth. Installs with domains require at least one configured provider; the first admin email (`INITIAL_ADMIN_EMAILS`) must match the verified primary address on that account when `REGISTRATION_MODE=invite_only`. Team invitations match **any verified email address** on a GitHub account, and the confirmed primary email on Bitbucket Cloud or GitLab.
 
 The [installer](/docs/install) walks you through creating the OAuth app.
 
@@ -75,7 +75,7 @@ cmpatch-capacitor token create --name ci --expires-in-days 365
 - Supply via `CODEMAGIC_PATCH_TOKEN` or `--token`
 - Revoke with `token revoke` (or from the dashboard) when compromised
 
-An API token can manage apps, deployments, and releases, but it cannot create credentials, grant access, or move an app. These need a browser sign-in (the dashboard, or `login` without `--token`): `token create`, `member add`, `member invite`, `member update`, `member provision`, `member rotate-token`, and `app transfer`. So do `webhook create`, `webhook update`, and `webhook rotate-secret`, which decide where release events are sent. A token can still remove members, invitations, and tokens. Through the API a token can also create a team and name its owner in the same request (`POST /v1/teams` with `owner`); the invited account gets that new team and none of your existing ones. The server logs each refused token request with the token's ID, so a leaked token trying these commands shows up in the server log.
+An API token can manage apps, deployments, and releases, but it cannot create credentials, grant access, or move an app. These need a browser sign-in (the dashboard, or `login` without `--token`): `token create`, `member add`, `member invite`, `member update`, `member provision`, `member rotate-token`, `app transfer`, `logout --all`, `webhook create`, `webhook update`, `webhook rotate-secret`, and `slack connect`. A token can still remove members, invitations, tokens, webhooks, and Slack connections. Through the API a token can also create a team and name its owner in the same request (`POST /v1/teams` with `owner`); the invited account gets that new team and none of your existing ones. The server logs each refused token request with the token's ID, so a leaked token trying these commands shows up in the server log.
 
 Revoking a token ends the access the token itself had. Roles and invitations it granted to other accounts earlier stay until you remove them, and so do teams it created and the owners it named for them: an owner signs in on their own and can invite others. After a leak, review the teams, members, and pending invitations the token's account can see. On a server with `REGISTRATION_MODE=invite_only`, a pending invitation also lets the invited address create an account.
 
@@ -94,6 +94,10 @@ Treat `cm_pat_…` tokens like production credentials. Scope pipeline access and
 ### Auth precedence
 
 `--token` → `CODEMAGIC_PATCH_TOKEN` → the credential stored by `login`
+
+### Team access and roles
+
+Check your own effective roles and permissions on a team with `cmpatch team access` (`GET /v1/teams/:teamId/access`), and list the role catalogue with `cmpatch role list`. Every team keeps at least one owner: the sole owner is marked `last_owner` on `cmpatch member list` and the dashboard's **Members** page, and cannot be removed or given another role (`409 last-owner`) until another owner is added.
 
 ## Code signing (update integrity)
 

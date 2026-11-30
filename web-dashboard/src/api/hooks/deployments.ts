@@ -86,16 +86,16 @@ export function useCreateDeployment() {
   });
 }
 
-export interface DeploymentRenameVariables {
+export interface DeploymentUpdateVariables {
   deploymentId: string;
   body: DeploymentUpdateBody;
 }
 
-/** `PATCH /v1/deployments/:deploymentId` (`app.manage`) — rename. */
-export function useRenameDeployment() {
+/** `PATCH /v1/deployments/:deploymentId` (`app.manage`) — rename or auto-disable. */
+export function useUpdateDeployment() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: async ({ deploymentId, body }: DeploymentRenameVariables) => {
+    mutationFn: async ({ deploymentId, body }: DeploymentUpdateVariables) => {
       const { deployment } = await authenticatedRequest<DeploymentWireResponse>({
         method: "PATCH",
         path: `/deployments/${encodeURIComponent(deploymentId)}`,
@@ -110,6 +110,11 @@ export function useRenameDeployment() {
     },
   });
 }
+
+/** Kept as the rename call site's name. */
+export const useRenameDeployment = useUpdateDeployment;
+
+export type DeploymentRenameVariables = DeploymentUpdateVariables;
 
 export interface DeploymentDeleteVariables {
   deploymentId: string;

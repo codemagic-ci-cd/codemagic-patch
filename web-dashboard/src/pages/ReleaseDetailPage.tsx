@@ -32,6 +32,7 @@ import { useState } from "react";
 import { Link, useParams } from "react-router";
 import type { ReactNode } from "react";
 
+import { useApp } from "../api/hooks/apps";
 import { useReleaseMetrics } from "../api/hooks/metrics";
 import { RELEASE_POLL_INTERVAL_MS, useRelease } from "../api/hooks/releases";
 import { useUserLabel } from "../api/hooks/userLabels";
@@ -49,14 +50,20 @@ import { JobBadge } from "../components/ui/JobBadge";
 import { RolloutBar } from "../components/ui/RolloutBar";
 import { Skeleton } from "../components/ui/Skeleton";
 import { StatusChip } from "../components/ui/StatusChip";
+import { DEFAULT_FRAMEWORK } from "../model/framework";
 import { hasDeliveryData } from "../model/metrics";
 import type { ReleaseMetrics } from "../model/metrics";
+import {
+  formatAutoDisabledBanner,
+  isAutoDisabled,
+} from "../model/autoDisable";
 import {
   canDisable,
   canEnable,
   canPatchRollout,
   isTerminalJobStatus,
 } from "../model/release";
+import { TeamAccessErrorNotice } from "../rbac/TeamAccessErrorNotice";
 import { useTeamRole } from "../rbac/useTeamRole";
 import { useReleaseActions } from "./release/modals/useReleaseActions";
 import type { ReleaseBinaryVersionMetrics } from "../api/types";
@@ -136,7 +143,8 @@ function ReleaseDetail({
   // Always poll while the latest job is non-terminal; the hook stops on
   // its own once the job is terminal or absent.
   const releaseQuery = useRelease(releaseId, { poll: true });
-  const { can, isLoading: roleLoading } = useTeamRole(teamId);
+  const appQuery = useApp(appId);
+  const { can, resolved: roleResolved } = useTeamRole(teamId);
   // Resolves release.createdBy (an opaque user id) to a member name where the
   // bindings are readable; falls back to a shortened id otherwise.
   const resolveUser = useUserLabel(teamId);
@@ -176,12 +184,18 @@ function ReleaseDetail({
     );
   }
 
-  const { release, job } = releaseQuery.data;
+  const { release, job, targets } = releaseQuery.data;
+  // Wait for the app record before showing fingerprint copy so a Capacitor
+  // release never flashes fingerprint wording on a deep link.
+  const showsFingerprint =
+    !appQuery.isPending &&
+    (appQuery.data?.framework ?? DEFAULT_FRAMEWORK) !== "capacitor";
 
   const canDeploy = can("release.deploy");
-  // Tooltip only once the role is resolved (no misleading hint mid-load);
+  // Tooltip only once the server answered (no misleading hint mid-load or
+  // after a failed access read);
   // every action here is `release.deploy` → developer+ (RBAC matrix).
-  const deployTip = !canDeploy && !roleLoading ? "Requires developer" : undefined;
+  const deployTip = !canDeploy && roleResolved ? "Requires developer" : undefined;
 
   // Links to other releases are built from the DTO's own scope fields (not
   // the URL params) so a deep-linked page still points at the right place.
@@ -220,6 +234,7 @@ function ReleaseDetail({
 
   return (
     <>
+      <TeamAccessErrorNotice teamId={teamId} />
       <div className="mb-6 flex flex-wrap items-start gap-[18px] max-shell:flex-col">
         {/* Floor is the status line, or the full row when that line does not fit,
             so the actions wrap below instead of crushing the labels. */}
@@ -256,6 +271,11 @@ function ReleaseDetail({
               )}
             </span>
           </div>
+          {isAutoDisabled(release) ? (
+            <div className={`${CALLOUT} ${CALLOUT_TONE.warn} mt-3`}>
+              <div>{formatAutoDisabledBanner(release)}</div>
+            </div>
+          ) : null}
         </div>
         <div className="flex max-w-full flex-wrap items-center gap-2.5 max-shell:w-full max-shell:grid-cols-2 max-shell:gap-2 max-shell:[display:grid]">
           {actions.map((action) => (
@@ -318,13 +338,20 @@ function ReleaseDetail({
                   // Null while fingerprint support is deferred (model note).
                   <span className="text-fg-3">— not recorded</span>
                 ) : (
-                  <Copyable
-                    value={release.fingerprint}
-                    display="masked"
-                    maskHead={7}
-                    maskTail={4}
-                    ariaLabel="Copy fingerprint"
-                  />
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Copyable
+                      value={release.fingerprint}
+                      display="masked"
+                      maskHead={7}
+                      maskTail={4}
+                      ariaLabel="Copy fingerprint"
+                    />
+                    {release.fingerprintEngine != null ? (
+                      <span className="mono text-[12px] text-fg-3">
+                        {release.fingerprintEngine}
+                      </span>
+                    ) : null}
+                  </div>
                 )}
               </dd>
               <dt className={DL_DT}>Package hash</dt>
@@ -385,6 +412,53 @@ function ReleaseDetail({
           />
         </div>
 
+        {targets.length > 0 ? (
+          <div className={`${CARD} ${CARD_PAD}`}>
+            <div className={`${SECTION_TITLE} mb-3`}>Binary version targets</div>
+            <ul className="m-0 flex flex-col gap-2 list-none p-0">
+              {targets.map((target) => {
+                const matchLabel =
+                  target.storedFingerprintMatches === true
+                    ? target.storedSource !== null
+                      ? `Matches ${target.storedSource} fingerprint`
+                      : "Matches stored fingerprint"
+                    : target.storedFingerprintMatches === false
+                      ? target.storedSource !== null
+                        ? `Differs from ${target.storedSource} fingerprint`
+                        : "Differs from stored fingerprint"
+                      : "No stored fingerprint";
+                return (
+                  <li
+                    key={`${target.binaryVersion}:${target.resolutionSource}`}
+                    className="flex flex-wrap items-center gap-2 text-[13px]"
+                  >
+                    <code className="mono font-semibold">
+                      {target.binaryVersion}
+                    </code>
+                    <span
+                      className={`${CHIP} ${
+                        target.delivered ? CHIP_TONE.green : CHIP_TONE.neutral
+                      }`}
+                    >
+                      {target.delivered ? "Delivered" : "Not delivered"}
+                    </span>
+                    {showsFingerprint ? (
+                      <>
+                        <span className={`${CHIP} ${CHIP_TONE.neutral}`}>
+                          {target.resolutionSource === "fingerprint"
+                            ? "fingerprint match"
+                            : "explicit"}
+                        </span>
+                        <span className="text-fg-3">{matchLabel}</span>
+                      </>
+                    ) : null}
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        ) : null}
+
         <ReleaseMetricsRegion
           deploymentId={depId}
           releaseId={release.id}
@@ -413,6 +487,7 @@ const JOB_TRIGGER_LABEL: Record<ReleaseJob["triggerType"], string> = {
   release_patched: "Patched",
   release_disabled: "Disabled",
   release_enabled: "Enabled",
+  binary_version_registered: "Binary versions changed",
 };
 
 /** Triggers that mint the release row (later jobs are updates). */
@@ -774,9 +849,10 @@ function MetricsPanel({
                 }}
                 reason={openReason}
                 reasonTotal={
-                  openReason === null
+                  openReason === null ||
+                  !Object.hasOwn(metrics.failureReasons, openReason)
                     ? 0
-                    : (metrics.failureReasons[openReason] ?? 0)
+                    : metrics.failureReasons[openReason]
                 }
                 scope={{ id: releaseId, kind: "release" }}
                 scopeNote="Each failure event counted once, for this release's package hash."
@@ -916,8 +992,11 @@ function Counter({
 }
 
 // ---------------------------------------------------------------------------
-// Downloads: patch vs full-bundle (one-step size, all patch downloads)
+// Downloads: diff from a release, diff from the embedded bundle, full bundle
 // ---------------------------------------------------------------------------
+
+const DOWNLOADS_DIVIDER =
+  "w-px self-stretch bg-border max-cols:col-span-2 max-cols:h-px max-cols:w-auto";
 
 function DownloadsPanel({
   metricsQuery,
@@ -934,11 +1013,29 @@ function DownloadsPanel({
   }
 
   const fromLabel = delivery.patch.fromReleaseLabel;
+  // Hidden until the embedded bundle has a diff size or a download.
+  const embedded =
+    delivery.embeddedPatch !== null &&
+    (delivery.embeddedPatch.downloads > 0 ||
+      delivery.embeddedPatch.sizeBytes !== null)
+      ? delivery.embeddedPatch
+      : null;
+  const fullSize = delivery.fullBundle.sizeBytes;
+  const embeddedShare =
+    embedded?.sizeBytes == null || fullSize === null || fullSize === 0
+      ? null
+      : Math.round((embedded.sizeBytes / fullSize) * 100);
 
   return (
     <div className={`${CARD} ${CARD_PAD}`}>
       <div className={`${SECTION_TITLE} mb-[18px]`}>Downloads</div>
-      <div className="grid-cols-[1fr_1fr_auto_1fr_1fr] items-stretch gap-x-5 [display:grid] max-cols:grid-cols-2 max-cols:gap-y-5">
+      <div
+        className={`${
+          embedded === null
+            ? "grid-cols-[1fr_1fr_auto_1fr_1fr]"
+            : "grid-cols-[1fr_1fr_auto_1fr_1fr_auto_1fr_1fr]"
+        } items-stretch gap-x-5 [display:grid] max-cols:grid-cols-2 max-cols:gap-y-5`}
+      >
         <Counter
           label="Diff downloads"
           value={delivery.patch.downloads}
@@ -952,10 +1049,30 @@ function DownloadsPanel({
               : formatBytes(delivery.patch.sizeBytes)
           }
         />
-        <div
-          className="w-px self-stretch bg-border max-cols:col-span-2 max-cols:h-px max-cols:w-auto"
-          aria-hidden="true"
-        />
+        <div className={DOWNLOADS_DIVIDER} aria-hidden="true" />
+        {embedded === null ? null : (
+          <>
+            <Counter
+              caption="from embedded bundle"
+              label="Diff downloads"
+              value={embedded.downloads}
+            />
+            <Counter
+              caption={
+                embeddedShare === null
+                  ? undefined
+                  : `${embeddedShare}% of full`
+              }
+              label="Diff size"
+              value={
+                embedded.sizeBytes === null
+                  ? null
+                  : formatBytes(embedded.sizeBytes)
+              }
+            />
+            <div className={DOWNLOADS_DIVIDER} aria-hidden="true" />
+          </>
+        )}
         <Counter
           label="Full downloads"
           value={delivery.fullBundle.downloads}

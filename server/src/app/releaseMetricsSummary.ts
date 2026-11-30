@@ -32,8 +32,9 @@ export function summarizeDeploymentMetrics(page: {
     active: 0,
     downloaded: 0,
     failed: 0,
-    failureReasonDetailCounts: {},
-    failureReasons: {},
+    failureReasonDetailCounts: Object.create(null) as Record<string, number>,
+    failureReasons: Object.create(null) as Record<string, number>,
+    failureSubtypes: Object.create(null) as Record<string, Record<string, number>>,
     installed: 0,
     success: 0,
   };
@@ -53,6 +54,7 @@ export function summarizeDeploymentMetrics(page: {
       metrics.failureReasonDetailCounts,
       row.metrics.failureReasonDetailCounts,
     );
+    addNestedCounts(metrics.failureSubtypes, row.metrics.failureSubtypes);
   }
 
   return {
@@ -70,8 +72,18 @@ function addCounts(
   from: Record<string, number>,
 ): void {
   for (const [key, count] of Object.entries(from)) {
-    // Reasons are client-reported strings; "constructor" must not read the
-    // inherited property as an existing count.
-    into[key] = (Object.hasOwn(into, key) ? into[key] : 0) + count;
+    into[key] = (into[key] ?? 0) + count;
+  }
+}
+
+function addNestedCounts(
+  into: Record<string, Record<string, number>>,
+  from: Record<string, Record<string, number>>,
+): void {
+  for (const [reason, subtypes] of Object.entries(from)) {
+    if (Object.keys(subtypes).length === 0) {
+      continue;
+    }
+    addCounts((into[reason] ??= Object.create(null) as Record<string, number>), subtypes);
   }
 }

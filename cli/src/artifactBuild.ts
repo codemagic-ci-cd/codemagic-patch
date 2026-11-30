@@ -30,6 +30,7 @@ export type BuildArtifactInput = {
   platform: Platform;
   targetBinaryVersion: string;
   fingerprint: string;
+  fingerprintEngine?: string;
   bundler: Bundler;
   hermes: boolean;
   defaults: ReleasePolicyDefaults;
@@ -93,6 +94,9 @@ export async function buildArtifactFromBundleDir(
       platform: input.platform,
       targetBinaryVersion: input.targetBinaryVersion,
       fingerprint: input.fingerprint,
+      ...(input.fingerprintEngine !== undefined
+        ? { fingerprintEngine: input.fingerprintEngine }
+        : {}),
       defaults: input.defaults,
       provenance,
     };

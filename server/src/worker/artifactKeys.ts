@@ -4,6 +4,14 @@ export function makeBundleInternalKey(releaseId: ReleaseId): string {
   return `_internal/releases/${releaseId}/bundle.tar.zst`;
 }
 
+// A registered binary's embedded bundle, the zip as uploaded; one key per upload.
+export function makeEmbeddedBundleInternalKey(
+  deploymentId: string,
+  bundleId: string,
+): string {
+  return `_internal/binary-versions/${deploymentId}/${bundleId}/bundle.zip`;
+}
+
 export function makeBundlePublicKey(
   deploymentKey: string,
   binaryVersion: string,

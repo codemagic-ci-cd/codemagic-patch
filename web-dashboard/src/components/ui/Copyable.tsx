@@ -154,7 +154,7 @@ export function Copyable({
 
   return (
     <span
-      className={`inline-flex items-center gap-2 rounded-sm border py-1 pr-1.5 pl-[11px] font-mono text-[12.5px] text-fg-2 ${
+      className={`inline-flex min-w-0 max-w-full items-center gap-2 rounded-sm border py-1 pr-1.5 pl-[11px] font-mono text-[12.5px] text-fg-2 ${
         copied ? "border-green bg-green-tint" : "border-border bg-surface-2"
       }`}
     >
@@ -175,11 +175,13 @@ export function Copyable({
           <b className="font-semibold text-fg">{value.slice(-maskTail)}</b>
         </>
       ) : (
-        <b className="font-semibold text-fg">{value}</b>
+        <b className="min-w-0 flex-1 break-all whitespace-normal font-semibold text-fg">
+          {value}
+        </b>
       )}
       <button
         type="button"
-        className={`grid h-6 w-[26px] place-items-center rounded-[7px] border-0 bg-transparent [transition:.13s] hover:bg-surface-3 ${
+        className={`grid h-6 w-[26px] shrink-0 place-items-center rounded-[7px] border-0 bg-transparent [transition:.13s] hover:bg-surface-3 ${
           copied ? "text-green-deep" : "text-fg-3 hover:text-blue"
         }`}
         aria-label={copyButtonLabel}

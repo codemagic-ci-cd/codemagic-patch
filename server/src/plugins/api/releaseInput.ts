@@ -14,6 +14,7 @@ import type {
   ReleasePatchHandlerInput,
   ReleasePromoteHandlerInput,
 } from "../../app/types";
+import type { AppPlatform } from "../../domain";
 import {
   INVALID_BINARY_VERSION_ERROR,
   INVALID_RELEASE_LIST_LIMIT_ERROR,
@@ -35,6 +36,7 @@ import {
   fieldError,
   isJsonObject,
   parseBoundedIntegerQueryParam,
+  parseOptionalAppPlatform,
   parseRequiredTrimmedString,
   requiredStringFieldError,
   requiredStringReason,
@@ -52,8 +54,10 @@ import { createReleaseId, createReleaseJobId } from "./releaseIds";
 export interface ReleaseCreationMetadata {
   disabled: boolean;
   fingerprint: string | null;
+  fingerprintEngine: string | null;
   isMandatory: boolean;
   noDuplicateReleaseError: boolean;
+  platform: AppPlatform | null;
   releaseNotes: string | null;
   rolloutPercentage: number;
   safetyPolicy: {
@@ -168,14 +172,47 @@ export function parseReleaseCreationMetadata(
     };
   }
 
+  if (
+    metadataBody.fingerprint_engine !== undefined &&
+    metadataBody.fingerprint_engine !== null &&
+    (typeof metadataBody.fingerprint_engine !== "string" ||
+      metadataBody.fingerprint_engine.trim().length === 0)
+  ) {
+    return {
+      kind: "error",
+      problem: singleFieldValidationProblem(
+        "fingerprint_engine must be a non-empty string when provided",
+        "metadata.fingerprint_engine",
+        typeof metadataBody.fingerprint_engine === "string"
+          ? "invalid_value"
+          : "invalid_type",
+      ),
+    };
+  }
+
+  const fingerprintEngine =
+    typeof metadataBody.fingerprint_engine === "string"
+      ? metadataBody.fingerprint_engine.trim()
+      : null;
+
+  const platform = parseOptionalAppPlatform(
+    metadataBody.platform,
+    "metadata.platform",
+  );
+  if (platform.kind === "error") {
+    return platform;
+  }
+
   return {
     kind: "success",
     value: {
       disabled: metadataBody.disabled === true,
       fingerprint,
+      fingerprintEngine,
       isMandatory: metadataBody.is_mandatory === true,
       noDuplicateReleaseError:
         metadataBody.no_duplicate_release_error === true,
+      platform: platform.value,
       releaseNotes:
         typeof metadataBody.release_notes === "string"
           ? metadataBody.release_notes
@@ -209,9 +246,11 @@ export function buildReleaseCreationInput(
     deploymentId,
     disabled: metadata.disabled,
     fingerprint: metadata.fingerprint,
+    fingerprintEngine: metadata.fingerprintEngine,
     isMandatory: metadata.isMandatory,
     jobId,
     noDuplicateReleaseError: metadata.noDuplicateReleaseError,
+    platform: metadata.platform,
     releaseId,
     releaseNotes: metadata.releaseNotes,
     rolloutPercentage: metadata.rolloutPercentage,
@@ -573,6 +612,12 @@ export function parseDeploymentRollbackInput(
     };
   }
 
+  const expected = body?.expected_target_release_id;
+  if (expected !== undefined && (typeof expected !== "string" || !expected.trim())) {
+    return { kind: "error", problem: singleFieldValidationProblem(
+      "expected_target_release_id must be a non-empty string", "expected_target_release_id", requiredStringReason(expected),
+    ) };
+  }
   const label = body?.target_release_label;
   if (label !== undefined && (typeof label !== "string" || label.trim() === "")) {
     return {
@@ -592,6 +637,7 @@ export function parseDeploymentRollbackInput(
       deploymentId,
       jobId: createReleaseJobId(),
       releaseId: createReleaseId(),
+      ...(typeof expected === "string" ? { expectedTargetReleaseId: expected.trim() } : {}),
       targetReleaseLabel: typeof label === "string" ? label.trim() : null,
     },
   };
@@ -678,7 +724,7 @@ export function parseDeploymentMetricsInput(
   };
 }
 
-function parsePaginationQuery(query: PaginationQuery):
+export function parsePaginationQuery(query: PaginationQuery):
   | {
       kind: "error";
       problem: ProblemDetails;

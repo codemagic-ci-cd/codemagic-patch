@@ -65,12 +65,12 @@ export function registerDashboardStatic(
     cacheControl: false,
     index: "index.html",
     root,
-    setHeaders: (res, filePath) => {
+    setHeaders: (reply, filePath) => {
       const relativePath = path
         .relative(root, filePath)
         .split(path.sep)
         .join("/");
-      res.setHeader(
+      reply.header(
         "cache-control",
         isHashedDashboardAsset(relativePath)
           ? HASHED_ASSET_CACHE_CONTROL

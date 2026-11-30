@@ -1,5 +1,6 @@
 import { teamAppsPath } from "../appFramework";
 import { prepareDoctorFix, applyDoctorFix, type DoctorFix } from "../doctor/fixes";
+import { readSdkApiUrl } from "./localConfig";
 import { canPromptOnStderr } from "./shared";
 import { doctorBlockers } from "../doctor/report";
 import { inspectBuildMetadataSteps } from "../doctor/buildMetadata";
@@ -126,6 +127,8 @@ type DeploymentResource = NamedResource & {
 };
 
 type DoctorExecutionState = {
+  /** The API URL the server advertises (`api_url`), when it advertises one. */
+  apiUrl?: string;
   appId?: string;
   downloadBaseUrl?: string;
   deployment?: DeploymentResource;
@@ -316,7 +319,10 @@ async function runDoctorChecks(
         : !!command.appId)),
     checkBundler(deps, command, projectContext),
   ]);
-  const sdkConfigCheck = await checkServerSdkConfig(deps, state);
+  const [sdkConfigCheck, webhookDeliveriesCheck] = await Promise.all([
+    checkServerSdkConfig(deps, state),
+    checkWebhookDeliveries(deps, state),
+  ]);
   const groups: DoctorCheckGroup[] = [
     contextGroup,
     {
@@ -327,7 +333,7 @@ async function runDoctorChecks(
     {
       id: "control-plane",
       title: "Control Plane",
-      checks: [...baseChecks, sdkConfigCheck],
+      checks: [...baseChecks, sdkConfigCheck, webhookDeliveriesCheck],
     },
     { id: "bundler", title: "Bundler", checks: [bundlerCheck] },
   ];
@@ -578,11 +584,15 @@ async function checkServerSdkConfig(
       };
     }
     state.downloadBaseUrl = response.download_base_url;
+    state.apiUrl = readSdkApiUrl(response);
     return {
       ...base,
       status: "pass",
       detail: "Server download configuration was retrieved.",
-      evidence: { downloadBaseUrl: safeUrl(state.downloadBaseUrl) },
+      evidence: {
+        ...(state.apiUrl !== undefined ? { apiUrl: safeUrl(state.apiUrl) } : {}),
+        downloadBaseUrl: safeUrl(state.downloadBaseUrl),
+      },
     };
   } catch (error) {
     return {
@@ -598,6 +608,162 @@ async function checkServerSdkConfig(
       ],
     };
   }
+}
+
+interface OverdueWebhookEvidence {
+  id: string;
+  oldestDueAt: string | null;
+  overdueCount: number;
+  url: string;
+}
+
+/**
+ * Checks the selected team's webhooks for pending deliveries waiting past due
+ * with 0 attempts. Non-applicable skips (unauthenticated, no resolved team,
+ * missing webhook.manage permission, no webhooks, or an older server) keep
+ * setup coverage complete and never fail SDK diagnostics.
+ */
+async function checkWebhookDeliveries(
+  deps: CommandDeps,
+  state: DoctorExecutionState,
+): Promise<DoctorCheckResult> {
+  const base = { id: "webhook-deliveries", title: "Webhook deliveries" };
+  if (!state.serverUrl || !state.token || !state.teamId) {
+    return {
+      ...base,
+      status: "skip",
+      reason: "not_applicable",
+      detail: !state.serverUrl || !state.token
+        ? "Webhook delivery check needs an authenticated server session."
+        : "No team was selected; webhook delivery check skipped.",
+    };
+  }
+
+  let response: unknown;
+  try {
+    response = await doctorGet(
+      deps,
+      state.serverUrl,
+      `/v1/teams/${encodeURIComponent(state.teamId)}/webhooks`,
+      state.token,
+    );
+  } catch (error) {
+    if (error instanceof HttpProblemError) {
+      if (error.responseStatus === 403) {
+        return {
+          ...base,
+          status: "skip",
+          reason: "not_applicable",
+          detail: "Current principal does not have webhook.manage permission for this team.",
+        };
+      }
+      if (error.responseStatus === 404 || error.responseStatus === 501) {
+        return {
+          ...base,
+          status: "skip",
+          reason: "not_applicable",
+          detail: "This server does not expose the webhooks endpoint.",
+        };
+      }
+    }
+    return {
+      ...base,
+      status: "warn",
+      detail: formatRequestError(error),
+      issues: ["Could not inspect team webhooks for overdue deliveries."],
+      advice: ["Run `cmpatch webhook list` to inspect webhook delivery status."],
+    };
+  }
+
+  if (!isRecord(response) || !Array.isArray(response.webhooks)) {
+    return {
+      ...base,
+      status: "skip",
+      reason: "not_applicable",
+      detail: "The webhooks endpoint returned an unexpected response shape.",
+    };
+  }
+
+  const webhooks = response.webhooks.filter(isRecord);
+  if (webhooks.length === 0) {
+    return {
+      ...base,
+      status: "skip",
+      reason: "not_applicable",
+      detail: "No webhooks are configured for this team.",
+      evidence: {
+        teamId: state.teamId,
+        totalOverdueCount: 0,
+        webhookCount: 0,
+        webhooks: [],
+      },
+    };
+  }
+
+  // Older servers return webhooks without `overdue_deliveries`.
+  if (!webhooks.some((item) => isRecord(item.overdue_deliveries))) {
+    return {
+      ...base,
+      status: "skip",
+      reason: "not_applicable",
+      detail: "This server does not report overdue webhook deliveries yet.",
+    };
+  }
+
+  const overdue: OverdueWebhookEvidence[] = [];
+  let totalOverdueCount = 0;
+  for (const item of webhooks) {
+    const summary = isRecord(item.overdue_deliveries) ? item.overdue_deliveries : null;
+    const count = typeof summary?.count === "number" ? summary.count : 0;
+    if (count > 0 && typeof item.id === "string" && typeof item.url === "string") {
+      totalOverdueCount += count;
+      overdue.push({
+        id: item.id,
+        oldestDueAt: typeof summary?.oldest_due_at === "string" ? summary.oldest_due_at : null,
+        overdueCount: count,
+        url: safeUrl(item.url),
+      });
+    }
+  }
+
+  const evidence = {
+    teamId: state.teamId,
+    totalOverdueCount,
+    webhookCount: webhooks.length,
+    webhooks: overdue,
+  };
+
+  if (totalOverdueCount === 0) {
+    return {
+      ...base,
+      status: "pass",
+      detail: `Checked ${webhooks.length} ${webhooks.length === 1 ? "webhook" : "webhooks"}; no deliveries are overdue with 0 attempts.`,
+      evidence,
+    };
+  }
+
+  const affectedSummary = overdue
+    .map(
+      (entry) =>
+        `${entry.id} (${entry.url}): ${entry.overdueCount} waiting${entry.oldestDueAt ? `, oldest due ${entry.oldestDueAt}` : ""}`,
+    )
+    .join("; ");
+
+  return {
+    ...base,
+    status: "warn",
+    detail: `Affected webhooks: ${affectedSummary}.`,
+    evidence,
+    issues: [
+      `${totalOverdueCount} webhook ${totalOverdueCount === 1 ? "delivery is" : "deliveries are"} waiting past due with 0 attempts across ${overdue.length} ${overdue.length === 1 ? "endpoint" : "endpoints"}.`,
+    ],
+    advice: [
+      "Check server logs for webhook delivery errors, confirm a worker process is running (MODE=all or MODE=worker), and inspect pending deliveries.",
+    ],
+    nextCommands: overdue.map(
+      (entry) => `cmpatch webhook deliveries --webhook-id ${entry.id} --status pending`,
+    ),
+  };
 }
 
 function compareApplicationSettings(
@@ -617,7 +783,9 @@ function compareApplicationSettings(
       compareUrl(
         `sdk-${kind}-api-comparison`,
         value("apiUrl"),
-        state.serverUrl,
+        // An app is configured with the URL the server advertises, which may
+        // not be the one this run reached it at.
+        state.apiUrl ?? state.serverUrl,
         settings.apiUrl.source,
       ),
     );

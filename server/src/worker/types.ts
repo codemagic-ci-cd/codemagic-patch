@@ -11,6 +11,7 @@
  */
 
 import type {
+  BinaryVersionFingerprintSource,
   Deployment,
   Release,
   ReleaseId,
@@ -35,6 +36,8 @@ interface ManifestContentBase {
   releaseNotes: string | null;
   rolloutPercentage: number;
   signature?: string;
+  /** The release row's `created_at` as ISO 8601 UTC; absent when targetPackageHash is null. */
+  releasedAt?: string;
   previousPackageInfo?: PreviousPackageInfo;
 }
 
@@ -61,6 +64,7 @@ export interface PreviousPackageInfo {
   releaseNotes: string | null;
   rolloutPercentage: number;
   signature?: string;
+  releasedAt: string;
 }
 
 /**
@@ -80,6 +84,7 @@ export interface ManifestContentDraft {
   releaseNotes: string | null;
   rolloutPercentage: number;
   signature?: string;
+  releasedAt?: string;
   previousPackageInfo?: PreviousPackageInfoDraft;
 }
 
@@ -94,6 +99,7 @@ export interface PreviousPackageInfoDraft {
   releaseNotes: string | null;
   rolloutPercentage: number;
   signature?: string;
+  releasedAt: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -129,6 +135,7 @@ interface ManifestWireFormatBase {
   release_notes: string | null;
   rollout_percentage: number;
   signature?: string;
+  released_at?: string;
   previous_package_info?: PreviousPackageInfoWireFormat;
 }
 
@@ -155,6 +162,7 @@ export interface PreviousPackageInfoWireFormat {
   release_notes: string | null;
   rollout_percentage: number;
   signature?: string;
+  released_at: string;
 }
 
 export interface DeploymentMetaWireFormat {
@@ -371,6 +379,19 @@ export interface ReconcilePlan {
 // Reconcile context — input to the reconciler
 // ---------------------------------------------------------------------------
 
+export interface BinaryVersionRegistryEntry {
+  binaryVersion: string;
+  fingerprint: string | null;
+  source: BinaryVersionFingerprintSource;
+  expansionFloor: Date | null;
+  engine: string | null;
+  buildTime: Date | null;
+  /** The current embedded baseline: the bundle the registered binary was built with. */
+  embeddedPackageHash: string | null;
+  /** Names the stored zip of the current baseline; set exactly when embeddedPackageHash is. */
+  embeddedBundleId: string | null;
+}
+
 /**
  * All context the reconciler loads once at the start of Phase 1.
  * Assembled by the `loadContext` step from DB queries.
@@ -391,14 +412,15 @@ export interface ReconcileContext {
    */
   publishedReleases: Release[];
   /**
-   * Active release targets for published releases in this deployment,
-   * grouped by binary version.
+   * Latest active release targets for published releases in this deployment,
+   * grouped by binary version. Used for chain selection, rollout fallback,
+   * and effective versions.
    */
   activeTargetsByBinaryVersion: Map<string, ReleaseTarget[]>;
   /**
-   * Historical release targets for releases that were successfully
-   * published into this deployment, including currently disabled
-   * historical releases. Used for known-hash construction.
+   * Active release targets from every generation for published and disabled
+   * releases in this deployment (one row per release and version), grouped by
+   * binary version. Used for known-hash construction and patch source lookup.
    */
   historicalTargetsByBinaryVersion: Map<string, ReleaseTarget[]>;
   /**
@@ -407,10 +429,20 @@ export interface ReconcileContext {
    */
   previousActiveTargets: ReleaseTarget[];
   /**
-   * Known fingerprints for binary versions in this deployment,
+   * Known binary-version fingerprint registry entries in this deployment,
    * keyed by binary version.
    */
-  inferredFingerprints: Map<string, string>;
+  binaryVersionRegistry: Map<string, BinaryVersionRegistryEntry>;
+  /**
+   * Embedded hashes that a job has planned a manifest for, current or retired,
+   * keyed by binary version.
+   */
+  recordedEmbeddedHashesByBinaryVersion: Map<string, string[]>;
+  /**
+   * Binary versions whose current baseline's stored bundle was found by this
+   * attempt's check. A baseline outside it is not a patch source.
+   */
+  embeddedBundlesPresent: ReadonlySet<string>;
   /** App-level settings relevant to the worker. */
   appSettings: {
     requireCodeSigning: boolean;
@@ -439,10 +471,22 @@ export interface ResolvedTarget {
  */
 export interface KnownHashSet {
   binaryVersion: string;
-  /** All known hashes (binary baseline + published releases + self). */
+  /** All known hashes (published releases + self + embedded baselines). */
   hashes: string[];
-  /** Subset of hashes eligible for diff patch generation (within patch window). */
+  /** Subset of hashes that are release hashes; a release is their patch source. */
+  releaseHashes: string[];
+  /**
+   * Subset of hashes eligible for diff patch generation to this job's release
+   * (within the patch window, plus the current embedded baseline).
+   */
   patchEligibleHashes: string[];
+}
+
+/** A current embedded baseline this job would build a patch from. */
+export interface EmbeddedBundleSource {
+  binaryVersion: string;
+  packageHash: string;
+  bundleId: string;
 }
 
 // ---------------------------------------------------------------------------

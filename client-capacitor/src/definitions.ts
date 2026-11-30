@@ -1,8 +1,8 @@
 /**
  * The native contract for `@codemagic/capacitor-patch`.
  *
- * This mirrors the 13-row table in `specs/ARCHITECTURE.md` § 4 ("The native contract"),
- * itself derived from the 12-method `Spec` in upstream
+ * This mirrors the table in `specs/ARCHITECTURE.md` § 4 ("The native contract"),
+ * itself derived from the `Spec` in upstream
  * `codemagic-ci-cd/codemagic-patch`'s `client/src/NativeCodemagicPatch.ts`. Native owns
  * storage, boot selection, artifact I/O, package finalisation, metrics WAL/delivery and
  * crypto resources; JS consumes only these package-scoped and lifecycle-specific
@@ -52,12 +52,22 @@ export interface BootState {
 }
 
 /** Which manifest path rule produced a result. `PROTOCOL.md` § `manifest.json` › Path Rule. */
-export type ManifestSource = 'running-package' | 'binary-version';
+export type ManifestSource = 'running-package' | 'embedded-package' | 'binary-version';
 
 export interface ManifestContext {
   deploymentKey: string;
   binaryVersion: string | null;
+  /**
+   * `buildTime` from the app's `public/CodemagicPatchBuild.json`, Unix ms. Null when
+   * the record or the member is missing. `PROTOCOL.md` § Releases Older Than the Binary.
+   */
+  buildTime: number | null;
   runningPackageHash: string | null;
+  /**
+   * `embeddedPackageHash` from the app's build record when the embedded bundle is
+   * running and the record carries a usable embedded pair; null otherwise.
+   */
+  embeddedPackageHash: string | null;
   deviceId: string;
   publicKeyConfigured: boolean;
 }
@@ -107,6 +117,13 @@ export interface PendingUpdateMetadataInput {
   isMandatory: boolean;
   releaseNotes: string | null;
   signatureVerified?: boolean;
+  /** Release time, Unix ms; native stores it as `update.json.released_at_ms`. */
+  releasedAt?: number;
+}
+
+export interface FetchManifestRequest {
+  /** Overrides the configured deployment key for this fetch. */
+  deploymentKey?: string;
 }
 
 export interface DownloadUpdateRequest {
@@ -114,10 +131,26 @@ export interface DownloadUpdateRequest {
   artifactType: UpdateArtifactType;
   url: string;
   expectedBytes?: number;
+  /** Deployment key from the check that offered the package. Stored in `update.json` as `deployment_key`. */
+  deploymentKey: string;
   metadata: PendingUpdateMetadataInput;
 }
 
 export interface InstallUpdateRequest {
+  packageHash: string;
+  /**
+   * Deployment key used to download the package. Native rejects with `NOT_DOWNLOADED` if
+   * a later download replaced the package under another key.
+   */
+  deploymentKey: string;
+}
+
+export interface SetPackageDeploymentKeyRequest {
+  packageHash: string;
+  deploymentKey: string;
+}
+
+export interface DiscardPendingUpdateRequest {
   packageHash: string;
 }
 
@@ -157,20 +190,13 @@ export enum CodemagicPatchErrorCode {
   DownloadInProgress = 'DOWNLOAD_IN_PROGRESS',
   /** `sync()` called while a previous `sync()` call is still in flight. */
   SyncInProgress = 'SYNC_IN_PROGRESS',
-  /** `installUpdate()` called for a package that was never downloaded. */
+  /** `installUpdate()` was called for a package with no completed download, or whose download was replaced by a later one. */
   NotDownloaded = 'NOT_DOWNLOADED',
   /** `downloadUpdate()`/`installUpdate()` called with a target that isn't the current update-check result. */
   InvalidUpdateTarget = 'INVALID_UPDATE_TARGET',
   /**
-   * A required argument to a native plugin call was missing or blank (e.g. an empty
-   * `packageHash`). Added by a code-review finding: native already rejected with the
-   * literal string `"INVALID_ARGUMENT"` for this case on both platforms
-   * (`CodemagicPatchPlugin.kt`/`.swift`'s `getPackageMetadata`/`downloadUpdate`/
-   * `installUpdate`), but this enum had no matching member — an app catching
-   * `CodemagicPatchError` and switching on `CodemagicPatchErrorCode` had no case to
-   * handle it. `src/protocol/*` itself never triggers this (it validates arguments
-   * before ever calling native), so this is reachable only by a caller using the raw
-   * native bridge (`../nativeCodemagicPatch`) directly rather than the public API.
+   * An argument was missing or invalid. Thrown for an invalid `deploymentKey` in
+   * `checkForUpdate()`, or for a blank required field on a direct native plugin call.
    */
   InvalidArgument = 'INVALID_ARGUMENT',
 }
@@ -206,8 +232,10 @@ export interface CodemagicPatchPlugin extends Plugin {
    * @phase 4 — fetches `manifest.json` (and `meta.json` in parallel) from the static
    * delivery origin. Native performs the fetch so the configured URLs and device id
    * never cross into JS; the returned JSON strings are parsed by `src/protocol/manifest.ts`.
+   * When `deploymentKey` is set, it replaces the configured key for the request URLs,
+   * embedded-manifest memory, `context.deploymentKey`, and rejection data.
    */
-  fetchManifest(): Promise<ManifestFetchResult>;
+  fetchManifest(options: FetchManifestRequest): Promise<ManifestFetchResult>;
 
   /** @phase 4 — a stable per-install identifier, used for rollout bucketing. */
   getDeviceId(): Promise<{ deviceId: string }>;
@@ -236,6 +264,18 @@ export interface CodemagicPatchPlugin extends Plugin {
    * native plugin's `load()` on every cold boot. Called at the start of `sync()`.
    */
   confirmPendingUpdate(): Promise<void>;
+
+  /**
+   * Updates `update.json.deployment_key` on an installed package and clears
+   * `last_active_reported_at` when a check under another deployment key finds the package current.
+   */
+  setPackageDeploymentKey(options: SetPackageDeploymentKeyRequest): Promise<void>;
+
+  /**
+   * Clears `state.json.pending` and its launch counters if the pending package matches
+   * `packageHash`. Does nothing otherwise.
+   */
+  discardPendingUpdate(options: DiscardPendingUpdateRequest): Promise<void>;
 
   /** @phase 3 — handles `target_package_hash: null` by reverting to the embedded bundle. */
   stageEmbeddedRevert(): Promise<void>;

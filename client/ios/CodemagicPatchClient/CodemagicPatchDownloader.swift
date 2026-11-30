@@ -6,9 +6,25 @@ final class CodemagicPatchDownloader {
     let packageHash: String
     let artifactType: String           // "patch" or "full_bundle"
     let url: URL
+    /// Recorded in `download.json`; an install must name the same key.
+    let deploymentKey: String
     let expectedBytes: Int64?
     let metadata: [String: Any]
-    let patchBaseHash: String?
+    let patchBase: PatchBase?
+  }
+
+  enum PatchBase {
+    /// The running OTA package.
+    case package(String)
+    /// The app's embedded bundle, when no OTA package is running.
+    case embedded(String)
+
+    var hash: String {
+      switch self {
+      case .package(let hash), .embedded(let hash):
+        return hash
+      }
+    }
   }
 
   private let storage: CodemagicPatchStorage
@@ -19,9 +35,15 @@ final class CodemagicPatchDownloader {
 
   func download(request: Request, onProgress: @escaping (Int64) -> Void) throws {
     if request.artifactType == "patch" {
-      let baseExists = request.patchBaseHash.map {
-        FileManager.default.fileExists(atPath: storage.packageContentsDir($0).path)
-      } ?? false
+      let baseExists: Bool
+      switch request.patchBase {
+      case .package(let hash)?:
+        baseExists = FileManager.default.fileExists(atPath: storage.packageContentsDir(hash).path)
+      case .embedded(let hash)?:
+        baseExists = CodemagicPatchBuildRecord.embeddedPair?.packageHash == hash
+      case nil:
+        baseExists = false
+      }
       if !baseExists {
         throw makeError("patch download requires a current OTA base")
       }
@@ -42,11 +64,12 @@ final class CodemagicPatchDownloader {
       "package_hash": request.packageHash,
       "artifact_type": request.artifactType,
       "payload": payload,
+      "deployment_key": request.deploymentKey,
       "downloaded_at": CodemagicPatchUtil.currentIsoTimestamp(),
       "metadata": request.metadata
     ]
     if request.artifactType == "patch" {
-      record["base_package_hash"] = request.patchBaseHash ?? NSNull()
+      record["base_package_hash"] = request.patchBase?.hash ?? NSNull()
     }
     try storage.writeJson("downloads/\(request.packageHash)/download.json", record)
   }

@@ -34,9 +34,10 @@ Appflow is a hosted service. Patch is self-hosted by default, and Codemagic can 
 | | Appflow Live Updates | Codemagic Patch |
 | --- | --- | --- |
 | Hosting | Hosted by Ionic | Self-hosted, or Codemagic-hosted on request |
-| Payload | Capacitor `webDir` | Capacitor `webDir` |
+| Payload | Capacitor `webDir` | Capacitor `webDir` (with binary diffs, including first OTA from a registered store build) |
 | Publishing | Appflow dashboard / Ionic CLI | `cmpatch-capacitor release create --bundle-path www` |
-| Channels | Appflow channels | Deployments (`Staging` and `Production` by default) |
+| Channels | Appflow channels | Deployments (`Staging` and `Production` by default, plus per-call runtime `deploymentKey`) |
+| Safety & alerts | Rollback | Rollback, opt-in crash-rollback auto-disable, code signing, webhooks, and Slack `/patch` |
 | Dashboard | Appflow web UI | Patch web dashboard |
 | React Native support | No | Yes, from the same server |
 

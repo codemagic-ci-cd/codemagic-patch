@@ -26,6 +26,7 @@ It is the only command-line tool a Capacitor team needs for this.
 | `release create` | [Publish](#publish-a-release) built web assets. A bare `release` means the same |
 | `release list \| show \| inspect \| metrics` | [Look at releases](#operate-releases) and at how they are being adopted |
 | `release patch \| disable \| enable \| promote \| rollback` | [Change what devices receive](#operate-releases) |
+| `binary register \| list \| remove` | [Register the web bundle a store build embeds](#register-a-store-build), so releases can be built as patches from it |
 | `doctor` | [Diagnose](#diagnose-a-setup) why an app may not receive updates |
 
 `cmpatch-capacitor --help` lists them, and `cmpatch-capacitor <command> --help` documents
@@ -43,8 +44,9 @@ Two things to know before the first release:
   [The binary version is the compatibility boundary](#the-binary-version-is-the-compatibility-boundary)
   — it decides what `--target-binary-version` means for you.
 
-What it does not do: manage team members (that is the dashboard's Members page), or
-install and maintain a Patch server. There is no project config file either — the
+What it does not do: install and maintain a Patch server (`cmpatch selfhost`), manage team
+members/roles, configure webhooks, Slack `/patch`, or deployment auto-disable settings, or
+transfer apps — use the dashboard or `cmpatch` for those. There is no project config file either — the
 deployment is always named by flags, and the server by a flag, an environment variable or
 [this machine's default server](#from-nothing-to-a-published-update); nothing is asked
 interactively except the [confirmation](#confirmation) before a change; and the output is
@@ -87,8 +89,8 @@ alias cmpatch-capacitor="node $PWD/cli-capacitor/dist/cmpatch-capacitor.js"
 export CODEMAGIC_PATCH_SERVER_URL=https://patch.example.com
 cmpatch-capacitor login                                   # opens the browser
 
-cmpatch-capacitor app create --name MyApp-iOS             # each app gets Staging + Production
-cmpatch-capacitor app create --name MyApp-Android
+cmpatch-capacitor app create --name MyApp-iOS --platform ios         # each app gets Staging + Production
+cmpatch-capacitor app create --name MyApp-Android --platform android
 cmpatch-capacitor deployment list --app MyApp-iOS         # the keys for the SDK's config
 cmpatch-capacitor deployment list --app MyApp-Android
 
@@ -148,6 +150,10 @@ let iOS and Android share a deployment: a release's delivery path carries no pla
 the two would overwrite each other.
 
 `app create` gives the new app a `Staging` and a `Production` deployment.
+`--platform ios` or `--platform android` records which platform the app is for (optional;
+`app setting --platform` sets or clears it later, and `app list --platform` filters by
+it). A recorded platform is checked: `binary register` refuses a build of the other
+platform, and `release promote` refuses an app of the other platform.
 `deployment list --app <name>` prints each deployment's **deployment key**, which is what
 the SDK's `deploymentKey` setting takes (see
 [Configuration](../client-capacitor/README.md#configuration) in the SDK README).
@@ -230,16 +236,47 @@ cmpatch-capacitor release show --app MyApp-iOS --deployment Production --label v
   `start({ checkFrequency: CheckFrequency.ON_APP_RESUME })`) — and `release enable`
   undoes that. `release rollback` does the same thing as a recorded
   step: it publishes a new release, with a label of its own, from the bundle of the
-  previous one (or of `--label <label>`).
+  previous one (or of `--label <label>`). Pass `--dry-run` to preview the target release
+  first, and `--expected-target-release-id` in scripts to guard against concurrent changes.
 - **Adoption.** `release metrics` for one release, `deployment metrics` for all of a
   deployment's: active, downloaded, ready (installed, waiting to take effect), applied
   (running and reported healthy), failed. `deployment timeseries --range 30d` gives the
   same counters per day.
 - **Failures.** `failure_reasons` in `release metrics --format json` counts failures by
-  reason. `release failures --reason <reason>` breaks one down by code (for `network`,
+  reason, and `failure_subtypes` breaks a reason down by subtype when reported (for
+  example `crash_rollback` under `install_fail`), with
+  `failure_subtype_unspecified_counts` counting each reason's failures reported
+  without one. `release failures --reason <reason>` breaks one down by code (for `network`,
   the HTTP status); adding `--code <code>` (or `--no-code`) shows that code's most common
   messages, and `release failure-events` lists the single events. The `deployment`
   forms do the same across a deployment.
+
+## Register a store build
+
+```sh
+cmpatch-capacitor binary register --artifact build/App.ipa --app MyApp-iOS --deployment Production
+cmpatch-capacitor binary list --app MyApp-iOS --deployment Production
+```
+
+`binary register` reads the web bundle a store build packaged, and its binary version,
+from the build itself: an `.ipa`, `.apk` or `.aab` file, or an `.xcarchive` directory.
+It needs a build made with `@codemagic/capacitor-patch` 0.2.0 or newer, whose
+`npx cap sync` writes the build record (`CodemagicPatchBuild.json`) the command reads;
+an older build has nothing to register. The bundle is checked against the record
+before it is uploaded, and the server then builds each later release of that binary
+version as a patch from it. A device on that store build asks for its update by the
+bundle's hash, so its first update is a patch of a few kilobytes instead of the full web
+build. Register the build you upload to the store: without a registration, devices on
+it download their first update as a full bundle. The build's platform goes with the
+registration; registering never records the app's platform, `app setting --platform` does.
+
+`binary list` shows each binary version of the deployment with its embedded bundle; a
+version that releases named but no build was registered for shows as not registered.
+`binary remove --target-binary-version <version>` removes a version's entry and its
+embedded bundle. To remove unattended only what a `--dry-run` showed, pass its
+`preview_token` with `--yes --preview-token <token>`; if delivery changed since, nothing
+is removed. Registering a build whose bundle differs from the one a version
+already has asks first on a terminal, and needs `--force` elsewhere.
 
 ## Diagnose a setup
 
@@ -329,7 +366,7 @@ Keep the private key out of the repository. The public half — the whole PEM te
 
 Commands that change what devices receive, or delete something — `release create`,
 `patch`, `disable`, `enable`, `promote`, `rollback`, `app remove`, `deployment remove`,
-`deployment clear`, `token revoke` — show what they are about to do and ask first. The question is only
+`deployment clear`, `token revoke`, `binary register`, `binary remove` — show what they are about to do and ask first. The question is only
 asked on a terminal; anywhere else — a CI job (`CI` set to a non-empty value other than
 `0` or `false`), stdin or stderr that is not a terminal, `--format json` — the command
 refuses to run without `-y` / `--yes`.
@@ -368,6 +405,11 @@ terminal }`), the removals and `token revoke` (`{ "deleted": true, … }`), and 
 `release patch`, `disable` or `enable` that found nothing to change
 (`{ "changed": false, "id": … }`). A warning the server attaches to a release it accepted
 is part of the result: the last lines of the text output, `warnings` in the JSON.
+`release create` adds one of its own, `embedded_bundle_not_registered`, when the target
+binary version has no registered store build (see [Register a store build](#register-a-store-build)).
+It never changes the exit code. When output is JSON (explicit `--format json` or piped
+stdout), server problems and rejected stored credentials print as `{ "error": { ... } }`
+on stdout with a `hint`; usage, local validation, and network errors stay on stderr.
 
 ### Exit codes
 

@@ -10,14 +10,22 @@ internal class CodemagicPatchDownloader(private val storage: CodemagicPatchStora
     val packageHash: String,
     val artifactType: String,           // "patch" or "full_bundle"
     val url: String,
+    /** Recorded in `download.json`; an install must name the same key. */
+    val deploymentKey: String,
     val expectedBytes: Long?,
     val metadata: Map<String, Any?>,
-    val patchBaseHash: String?,
+    val runningPackageHash: String?,
+    /** The app's usable embedded hash, set only while no OTA package runs. */
+    val embeddedPackageHash: String?,
   )
 
   fun download(request: Request, onProgress: (receivedBytes: Long) -> Unit) {
-    if (request.artifactType == "patch" &&
-        request.patchBaseHash?.let { storage.packageContentsDir(it).isDirectory } != true) {
+    val patchBaseHash = request.runningPackageHash ?: request.embeddedPackageHash
+    val hasPatchBase = when {
+      request.runningPackageHash != null -> storage.packageContentsDir(request.runningPackageHash).isDirectory
+      else -> request.embeddedPackageHash != null
+    }
+    if (request.artifactType == "patch" && !hasPatchBase) {
       error("patch download requires a current OTA base")
     }
     val downloadDir = File(storage.root, "downloads/${request.packageHash}")
@@ -71,10 +79,11 @@ internal class CodemagicPatchDownloader(private val storage: CodemagicPatchStora
       .put("package_hash", request.packageHash)
       .put("artifact_type", request.artifactType)
       .put("payload", payloadName)
+      .put("deployment_key", request.deploymentKey)
       .put("metadata", JSONObject(request.metadata))
       .put("downloaded_at", CodemagicPatchUtil.currentIsoTimestamp())
     if (request.artifactType == "patch") {
-      record.put("base_package_hash", request.patchBaseHash)
+      record.put("base_package_hash", patchBaseHash)
     }
     storage.writeJson("downloads/${request.packageHash}/download.json", record)
   }

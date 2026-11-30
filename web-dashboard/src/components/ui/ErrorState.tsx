@@ -79,6 +79,11 @@ const BEHAVIOR_COPY: Record<ProblemBehavior, BehaviorCopy> = {
     description: "The destination already has this content.",
     retryable: false,
   },
+  "platform-mismatch": {
+    headline: "Wrong platform for this app",
+    description: "The release is for a different platform than the app.",
+    retryable: false,
+  },
   "rollback-no-op": {
     headline: "Target content already live",
     description: "There is nothing to roll back to.",

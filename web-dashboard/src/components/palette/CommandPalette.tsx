@@ -149,7 +149,8 @@ interface CatalogOptions {
   teamId: string | null;
   canCreateApp: boolean;
   canManageIam: boolean;
-  canManageWebhooks: boolean;
+  /** `webhook.manage` or `slack.manage`: either one has something on Connectors. */
+  canOpenConnectors: boolean;
   /** False until `GET /v1/server/status` answers anything but 501. */
   statusAvailable: boolean;
   appTargets: readonly AppTarget[];
@@ -305,22 +306,32 @@ function buildCommands(
       });
     }
 
-    if (options.canManageWebhooks) {
+    if (options.canOpenConnectors) {
       commands.push({
-        id: "nav-webhooks",
-        label: "Webhooks",
+        id: "nav-connectors",
+        label: "Connectors",
         group: "Navigate",
-        subtitle: "Release events sent to your systems",
-        keywords: ["webhook", "notify", "notifications", "events", "integrations"],
+        subtitle: "Webhooks and chat bots",
+        keywords: [
+          "webhook",
+          "connectors",
+          "slack",
+          "bot",
+          "notify",
+          "notifications",
+          "events",
+          "integrations",
+        ],
         icon: (
           <Glyph>
-            <path d="M18 16.98h-5.99c-1.1 0-1.95.94-2.48 1.9A4 4 0 0 1 2 17c.01-.7.2-1.4.57-2" />
-            <path d="m6 17 3.13-5.78c.53-.97.1-2.18-.5-3.1a4 4 0 1 1 6.89-4.06" />
-            <path d="m12 6 3.13 5.73C15.66 12.7 16.9 13 18 13a4 4 0 0 1 0 8" />
+            <path d="M12 22v-5" />
+            <path d="M9 8V2" />
+            <path d="M15 8V2" />
+            <path d="M18 8v5a6 6 0 0 1-12 0V8Z" />
           </Glyph>
         ),
         run: () => {
-          context.go(`/teams/${teamId}/webhooks`);
+          context.go(`/teams/${teamId}/connectors`);
         },
       });
     }
@@ -515,7 +526,7 @@ function AccountPalette({ onClose }: BranchProps) {
         teamId: null,
         canCreateApp: false,
         canManageIam: false,
-        canManageWebhooks: false,
+        canOpenConnectors: false,
         statusAvailable,
         appTargets: NO_APP_TARGETS,
         otherTeams: NO_TEAMS,
@@ -567,7 +578,8 @@ function TeamPalette({ teamId, onClose }: BranchProps & { teamId: string }) {
   // While the role resolves, gated rows stay out rather than flashing in.
   const canCreateApp = !roleLoading && can("app.create");
   const canManageIam = !roleLoading && can("iam.manage");
-  const canManageWebhooks = !roleLoading && can("webhook.manage");
+  const canOpenConnectors =
+    !roleLoading && (can("webhook.manage") || can("slack.manage"));
 
   const commands = useMemo(
     () =>
@@ -575,7 +587,7 @@ function TeamPalette({ teamId, onClose }: BranchProps & { teamId: string }) {
         teamId,
         canCreateApp,
         canManageIam,
-        canManageWebhooks,
+        canOpenConnectors,
         statusAvailable,
         appTargets,
         otherTeams,
@@ -585,7 +597,7 @@ function TeamPalette({ teamId, onClose }: BranchProps & { teamId: string }) {
       teamId,
       canCreateApp,
       canManageIam,
-      canManageWebhooks,
+      canOpenConnectors,
       statusAvailable,
       appTargets,
       otherTeams,

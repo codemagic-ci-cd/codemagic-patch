@@ -4,9 +4,14 @@ import { nowIso, nowMs, state } from "./runtime";
 
 const ACTIVE_DEDUPE_WINDOW_MS = 24 * 60 * 60 * 1000;
 
+/** Every event names its deployment: the check's key, or the package's. */
+type MetricEventFields = Omit<MetricsEvent, "name" | "at" | "deploymentKey"> & {
+  deploymentKey: string;
+};
+
 function createMetricEvent(
   name: string,
-  fields: Omit<MetricsEvent, "name" | "at">,
+  fields: MetricEventFields,
 ): MetricsEvent {
   return {
     name,
@@ -17,8 +22,6 @@ function createMetricEvent(
 
 function serializeMetricEvent(event: MetricsEvent): string {
   const attributes: Record<string, string> = {};
-  const deploymentKey =
-    event.deploymentKey !== undefined ? event.deploymentKey : state.deploymentKey;
   const binaryVersion =
     event.binaryVersion !== undefined ? event.binaryVersion : state.binaryVersion;
   const runningPackageHash =
@@ -39,7 +42,7 @@ function serializeMetricEvent(event: MetricsEvent): string {
     event_name: event.name,
     emitted_at: event.at,
     device_id: state.deviceId,
-    deployment_key: deploymentKey,
+    deployment_key: event.deploymentKey ?? "",
     binary_version: binaryVersion,
     running_package_hash: runningPackageHash,
     target_package_hash: event.packageHash ?? null,
@@ -60,7 +63,7 @@ export async function enqueueMetricEvent(
 
 export async function recordEvent(
   name: string,
-  fields: Omit<MetricsEvent, "name" | "at"> = {},
+  fields: MetricEventFields,
 ): Promise<MetricsEvent> {
   const event = createMetricEvent(name, fields);
 
@@ -70,7 +73,7 @@ export async function recordEvent(
 }
 
 export function packageMetricFields(runtimePackage: RuntimePackage): Pick<
-  MetricsEvent,
+  MetricEventFields,
   "binaryVersion" | "deploymentKey" | "packageHash" | "runningPackageHash"
 > {
   return {

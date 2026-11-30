@@ -11,6 +11,7 @@ import {
   readDeploymentSelector,
   readFormat,
   readInteger,
+  readReleaseNotes,
   readString,
   requireString,
   YES_FLAG,
@@ -74,6 +75,7 @@ export const releaseCreate: CommandDefinition = {
     const privateKeyPath = readString(values, "private-key-path");
     const serverUrl = readString(values, "server-url");
     const token = readString(values, "token");
+    const releaseNotes = readReleaseNotes(values);
 
     return executeRelease(
       {
@@ -85,9 +87,9 @@ export const releaseCreate: CommandDefinition = {
         mandatory: readBoolean(values, "mandatory"),
         noDuplicateReleaseError: readBoolean(values, "no-duplicate-release-error"),
         ...(privateKeyPath !== undefined ? { privateKeyPath } : {}),
-        ...(typeof values["release-notes"] === "string"
-          ? { releaseNotes: values["release-notes"] }
-          : {}),
+        // No artifact defaults to inherit here, so clearing ("") is the same
+        // as omitting the flag: the release has no notes.
+        ...(typeof releaseNotes === "string" ? { releaseNotes } : {}),
         rolloutPercentage:
           readInteger(values, "rollout-percentage", { max: 100, min: 1 }) ?? 100,
         ...(serverUrl !== undefined ? { serverUrl } : {}),

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-import type { DatabasePool } from "../db";
+import { QUERY_TIMEOUT_MS, queryWithTimeout, type DatabasePool } from "../db";
 
 /**
  * Reads behind the daily usage report (`app/telemetryReport.ts`). Everything
@@ -66,14 +66,16 @@ export async function readReportDay(
 ): Promise<TelemetryReportDayCounts> {
   const params = [day];
   const [activeDevices, events, releases] = await Promise.all([
-    pool.query<{ active_devices: number }>(ACTIVE_DEVICES_SQL, params),
+    pool.query<{ active_devices: number }>(
+      queryWithTimeout(ACTIVE_DEVICES_SQL, QUERY_TIMEOUT_MS.bulk, params),
+    ),
     pool.query<{
       active_apps: number;
       active_teams: number;
       applied: number;
       failed: number;
       failed_unattributed: number;
-    }>(EVENTS_SQL, params),
+    }>(queryWithTimeout(EVENTS_SQL, QUERY_TIMEOUT_MS.bulk, params)),
     pool.query<{ releases: number; rollbacks: number }>(RELEASES_SQL, params),
   ]);
   const deviceRow = activeDevices.rows[0];

@@ -21,6 +21,16 @@ import { serverInstanceMigration } from "./0020_serverInstance";
 import { credentialGenerationMigration } from "./0021_credentialGeneration";
 import { serviceAccountOwnerTeamMigration } from "./0022_serviceAccountOwnerTeam";
 import { webhooksMigration } from "./0023_webhooks";
+import { metricProvisionalDailyAggregatesMigration } from "./0024_metricProvisionalDailyAggregates";
+import { binaryVersionRegistrationMigration } from "./0025_binaryVersionRegistration";
+import { embeddedBundleRegistrationMigration } from "./0026_embeddedBundleRegistration";
+import { slackConnectionMigration } from "./0027_slackConnection";
+import { appPlatformMigration } from "./0028_appPlatform";
+import { metricPatchBaseMigration } from "./0029_metricPatchBase";
+import { binaryVersionPlatformMigration } from "./0030_binaryVersionPlatform";
+import { systemCreatedInvitationsMigration } from "./0031_systemCreatedInvitations";
+import { metricFailureSubtypeMigration } from "./0032_metricFailureSubtype";
+import { autoDisableMigration } from "./0033_autoDisable";
 
 export interface SqlMigration {
   name: string;
@@ -51,4 +61,14 @@ export const dbMigrations: readonly SqlMigration[] = [
   credentialGenerationMigration,
   serviceAccountOwnerTeamMigration,
   webhooksMigration,
+  metricProvisionalDailyAggregatesMigration,
+  binaryVersionRegistrationMigration,
+  embeddedBundleRegistrationMigration,
+  slackConnectionMigration,
+  appPlatformMigration,
+  metricPatchBaseMigration,
+  binaryVersionPlatformMigration,
+  systemCreatedInvitationsMigration,
+  metricFailureSubtypeMigration,
+  autoDisableMigration,
 ];

@@ -1,4 +1,5 @@
 import type {
+  AppPlatform,
   AppSelector,
   DeploymentSelector,
   ReleaseSelector,
@@ -17,8 +18,23 @@ import {
 } from "./shared";
 
 type NamedResource = {
+  /** Listed for a deployment. */
+  deploymentKey?: string;
   id: string;
   name: string;
+  /** Listed for an app; see {@link TargetApp.platform}. */
+  platform?: AppPlatform | null;
+};
+
+/** The app a deployment selector names, as the release commands need it. */
+export type TargetApp = {
+  id: string;
+  name: string;
+  /**
+   * `null`: the app has no platform recorded. Absent: the server predates the
+   * field and records none.
+   */
+  platform?: AppPlatform | null;
 };
 
 type ReleaseResource = {
@@ -67,8 +83,19 @@ export async function resolveDeploymentId(
   deps: CommandDeps,
   options: ResolveOptions = {},
 ): Promise<string> {
+  return (await resolveDeployment(deployment, serverUrl, token, deps, options)).id;
+}
+
+/** The deployment's id, and its key when it was looked up by name (not for --deployment-id). */
+export async function resolveDeployment(
+  deployment: DeploymentSelector,
+  serverUrl: string,
+  token: string | undefined,
+  deps: CommandDeps,
+  options: ResolveOptions = {},
+): Promise<{ deploymentKey?: string; id: string }> {
   if (deployment.deploymentId !== undefined) {
-    return deployment.deploymentId;
+    return { id: deployment.deploymentId };
   }
 
   const appId = await resolveAppId(
@@ -109,7 +136,12 @@ export async function resolveDeploymentId(
     );
   }
 
-  return resolvedDeployment.id;
+  return {
+    id: resolvedDeployment.id,
+    ...(resolvedDeployment.deploymentKey !== undefined
+      ? { deploymentKey: resolvedDeployment.deploymentKey }
+      : {}),
+  };
 }
 
 /** Options threaded down the resolver chain to the team prompt gate. */
@@ -356,6 +388,70 @@ export async function resolveAppId(
     return app.appId;
   }
 
+  return (await resolveAppByName(app, serverUrl, token, deps, options)).id;
+}
+
+/**
+ * The app a deployment selector names, with its platform: from the team's
+ * list when named, from `GET /v1/apps/:appId` when given by id. `null` for a
+ * bare `--deployment-id`: no route leads from a deployment to its app.
+ */
+export async function resolveTargetApp(
+  deployment: DeploymentSelector,
+  serverUrl: string,
+  token: string | undefined,
+  deps: CommandDeps,
+  options: ResolveOptions = {},
+): Promise<TargetApp | null> {
+  if (deployment.deploymentId !== undefined) {
+    return null;
+  }
+
+  if (deployment.appId !== undefined) {
+    const response = await authenticatedRequest(deps, {
+      init: { method: "GET" },
+      serverUrl,
+      token,
+      url: buildApiUrl(
+        serverUrl,
+        `/v1/apps/${encodeURIComponent(deployment.appId)}`,
+      ),
+    });
+    const app = isRecord(response) ? response.app : undefined;
+    if (!isRecord(app) || typeof app.id !== "string" || typeof app.name !== "string") {
+      throw new UsageError(
+        'Malformed app response: expected { "app": { "id": string, "name": string } }',
+      );
+    }
+    return { id: app.id, name: app.name, ...readListedPlatform(app) };
+  }
+
+  const resolved = await resolveAppByName(
+    deployment.teamId !== undefined
+      ? { appName: deployment.appName, teamId: deployment.teamId }
+      : deployment.teamName !== undefined
+        ? { appName: deployment.appName, teamName: deployment.teamName }
+        : { appName: deployment.appName },
+    serverUrl,
+    token,
+    deps,
+    options,
+  );
+
+  return {
+    id: resolved.id,
+    name: resolved.name,
+    ...("platform" in resolved ? { platform: resolved.platform } : {}),
+  };
+}
+
+async function resolveAppByName(
+  app: Extract<AppSelector, { appName: string }>,
+  serverUrl: string,
+  token: string | undefined,
+  deps: CommandDeps,
+  options: ResolveOptions,
+): Promise<NamedResource> {
   const teamId =
     app.teamId !== undefined
       ? app.teamId
@@ -391,7 +487,7 @@ export async function resolveAppId(
     );
   }
 
-  return resolvedApp.id;
+  return resolvedApp;
 }
 
 export async function resolveReleaseId(
@@ -514,10 +610,28 @@ function parseNamedResourceList(
     }
 
     return {
+      ...(typeof resource.deployment_key === "string" &&
+      resource.deployment_key.length > 0
+        ? { deploymentKey: resource.deployment_key }
+        : {}),
       id: resource.id,
       name: resource.name,
+      ...(wrapperKey === "apps" ? readListedPlatform(resource) : {}),
     };
   });
+}
+
+/** An unknown value reads as no platform; an absent key stays absent. */
+function readListedPlatform(
+  app: Record<string, unknown>,
+): { platform?: AppPlatform | null } {
+  if (!("platform" in app)) {
+    return {};
+  }
+  return {
+    platform:
+      app.platform === "ios" || app.platform === "android" ? app.platform : null,
+  };
 }
 
 function parseReleaseListResponse(response: unknown): {

@@ -17,6 +17,8 @@ import {
 
 export interface RuntimeSnapshot {
   binaryVersion: string | null;
+  /** Build time (Unix ms) from the last manifest fetch context; null when unknown. */
+  buildTime: number | null;
   deviceId: string;
   /** Package executing in this process. Mirrors `RuntimeState.runningPackage`. */
   runningPackage: UpdateMetadata | null;
@@ -46,6 +48,7 @@ export interface RuntimeResetPackageSeed {
 
 export interface RuntimeResetOptions {
   binaryVersion?: string | null;
+  /** Deployment key of seeded packages that do not name one. */
   deploymentKey?: string;
   deviceId?: string;
   /**
@@ -81,11 +84,12 @@ export interface RuntimeResetOptions {
 
 function createRuntimePackageFromResetSeed(
   seed: RuntimeResetPackageSeed,
+  defaultDeploymentKey: string,
 ): RuntimePackage {
   return {
     packageHash: seed.packageHash,
     label: seed.label ?? "v1",
-    deploymentKey: seed.deploymentKey ?? state.deploymentKey,
+    deploymentKey: seed.deploymentKey ?? defaultDeploymentKey,
     releaseNotes: seed.releaseNotes ?? null,
     isMandatory: seed.isMandatory ?? false,
     fullBundleUrl: null,
@@ -107,7 +111,6 @@ export function __resetRuntimeForTests(options: RuntimeResetOptions = {}): void 
   const nextState = createInitialRuntimeState();
 
   nextState.binaryVersion = options.binaryVersion ?? null;
-  nextState.deploymentKey = options.deploymentKey ?? "";
   nextState.deviceId = options.deviceId ?? "default-device-id";
   nextState.latestBinaryVersion = options.latestBinaryVersion ?? null;
   nextState.storeUpdateAvailable = options.storeUpdateAvailable ?? false;
@@ -135,16 +138,17 @@ export function __resetRuntimeForTests(options: RuntimeResetOptions = {}): void 
 
   // Boot-seed sugar: synchronously hydrate the in-memory slots so hydration
   // tests can snapshot without awaiting.
+  const seedKey = options.deploymentKey ?? "";
   applyBootHydration({
     bootSource: options.bootSource,
     confirmed: options.confirmedPackage
-      ? createRuntimePackageFromResetSeed(options.confirmedPackage)
+      ? createRuntimePackageFromResetSeed(options.confirmedPackage, seedKey)
       : null,
     pending: options.pendingPackage
-      ? createRuntimePackageFromResetSeed(options.pendingPackage)
+      ? createRuntimePackageFromResetSeed(options.pendingPackage, seedKey)
       : null,
     previous: options.previousPackage
-      ? createRuntimePackageFromResetSeed(options.previousPackage)
+      ? createRuntimePackageFromResetSeed(options.previousPackage, seedKey)
       : null,
     failedInstall: options.failedInstall ?? null,
   });
@@ -154,6 +158,7 @@ export function __resetRuntimeForTests(options: RuntimeResetOptions = {}): void 
 export function __getRuntimeSnapshotForTests(): RuntimeSnapshot {
   return {
     binaryVersion: state.binaryVersion,
+    buildTime: state.buildTime,
     deviceId: state.deviceId,
     runningPackage: state.runningPackage
       ? toUpdateMetadata(

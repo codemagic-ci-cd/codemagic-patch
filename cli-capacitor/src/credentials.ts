@@ -47,6 +47,42 @@ export async function removeStoredCredential(
   return explainingStoreFailures(options, () => removeRaw(serverUrl, options));
 }
 
+/**
+ * Save under the store's lock. A save rewrites the whole file, so an unlocked
+ * one can undo another run's refresh-token rotation for another server, or land
+ * between another run's check and removal. Not for use inside
+ * withCredentialStoreLock, which is not reentrant.
+ */
+export async function saveStoredCredentialLocked(
+  serverUrl: string,
+  credential: StoredCredential,
+  options: CredentialStoreOptions = {},
+): Promise<void> {
+  await withCredentialStoreLock(options, () =>
+    saveStoredCredential(serverUrl, credential, options),
+  );
+}
+
+/**
+ * Forget the stored credential for `serverUrl` only while it still belongs to
+ * `userId`, under the store's lock: another account's sign-in saved meanwhile
+ * was not the one being forgotten. Not for use inside withCredentialStoreLock.
+ */
+export async function removeStoredCredentialOfUser(
+  serverUrl: string,
+  userId: string,
+  options: CredentialStoreOptions = {},
+): Promise<boolean> {
+  return withCredentialStoreLock(options, async () => {
+    const current = await loadStoredCredential(serverUrl, options);
+    if (current?.user.id !== userId) {
+      return false;
+    }
+    await removeStoredCredential(serverUrl, options);
+    return true;
+  });
+}
+
 async function explainingStoreFailures<T>(
   options: CredentialStoreOptions,
   action: () => Promise<T>,

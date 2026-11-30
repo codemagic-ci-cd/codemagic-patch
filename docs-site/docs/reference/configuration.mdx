@@ -41,11 +41,13 @@ The server refuses to boot while `WORKER_SHARED_SECRET` or the CLI OAuth signing
 | `MODE` | `all` | `all` · `api` · `worker`. Self-host Compose hardcodes `MODE=all`; changing `.env.selfhost` alone does not split API/worker |
 | `GITLAB_OAUTH_BASE_URL` | `https://gitlab.com` | GitLab origin; set for self-hosted GitLab |
 | `REGISTRATION_MODE` | `invite_only` | `invite_only` or `open` |
+| `PUBLIC_API_URL` | unset | The URL the dashboard shows as the API URL: as `--server-url` in the commands it prints and in an app's SDK settings. Set it where the CLI and the apps reach the API at a URL other than the dashboard's own. An `http` or `https` origin such as `https://api.example.com`, without credentials, a path, a query or a fragment; the server refuses to start with anything else. Self-host Compose does not pass this through; customize `docker-compose.selfhost.yml` to set it |
 | `OAUTH_SESSION_MAX_AGE_DAYS` | `90` | The longest a browser or CLI sign-in lasts, in days, before the user signs in with the provider again. It cannot be lower than the refresh token lifetime (30 days): the server refuses to start with a lower value |
 | `STORAGE_ADAPTER` | `s3` (self-host) | `s3` · `gcs` · `memory`. When to leave the bundled store is in [Infrastructure](/docs/setup/infrastructure) |
 | `DELIVERY_ADAPTER` | `base-url` | `base-url`, `cloudflare`, or `cloudfront`. See [Infrastructure](/docs/setup/infrastructure) |
 | `MANIFEST_CACHE_CONTROL` | derived from `DELIVERY_ADAPTER` | Cache-Control for `meta.json` and manifest JSON. `base-url` gets `no-cache, must-revalidate` because its purge is a no-op; `cloudflare` and `cloudfront` get `public, max-age=0, s-maxage=300, must-revalidate`, so clients still revalidate while a failed purge is bounded to five minutes. Set it explicitly only to override. Applied when each object is next written, so a deployment that has not published since the change still serves its old header |
 | `MAX_UPLOAD_SIZE` | `200mb` | Max artifact upload size. Self-host Compose does not pass this through; customize `docker-compose.selfhost.yml` to override |
+| `DATABASE_MAX_CONNECTIONS` | `10` | Main Postgres pool size per server process. Server 0.12.0 also opens a dedicated 2-connection pool for metric reads (`DATABASE_MAX_CONNECTIONS + 2` steady-state connections per process, plus 1 while boot migrations run) |
 | `RUN_MIGRATIONS` | `true` | Run DB migrations on boot |
 | `LOGGER` | `true` | Set `false` to silence server logs |
 | `SERVER_TELEMETRY` | `true` | The daily anonymous usage report: aggregate counts only, no identifiers; used only for public statistics, never to enforce the licence's MAU limit. `false` turns it off, as does `DO_NOT_TRACK=1`; `install.sh --no-telemetry` writes `false` |

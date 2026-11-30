@@ -72,6 +72,7 @@ export type ReleaseCreateCommand = {
   dryRunBundlePath?: string;
   dryRun: boolean;
   fingerprint?: string;
+  fingerprintEngine?: string;
   isMandatory: boolean;
   kind: "release-create";
   /**
@@ -84,6 +85,11 @@ export type ReleaseCreateCommand = {
   noDuplicateReleaseError: boolean;
   platform?: "android" | "ios";
   /**
+   * Where `platform` came from: `--platform`, or project config. A platform the
+   * app records wins over neither; a disagreement with it is an error.
+   */
+  platformSource?: PlatformSource;
+  /**
    * The policy flags the caller set explicitly, used only on the artifact path to
    * override the artifact's baked-in defaults. Absent flags fall back to those
    * defaults rather than to the CLI's own defaults.
@@ -91,7 +97,8 @@ export type ReleaseCreateCommand = {
   policyOverrides?: Partial<UploadPolicy>;
   privateKeyPath?: string;
   projectRoot: string;
-  releaseNotes?: string;
+  /** `null`: cleared with an empty `--release-notes`. */
+  releaseNotes?: string | null;
   rolloutPercentage: number;
   serverUrl: string;
   sourcemapPath?: string;
@@ -140,12 +147,19 @@ export type ReleaseReactCommand = {
   machineOutput?: true;
   nonInteractive?: true;
   noDuplicateReleaseError: boolean;
-  platform: "android" | "ios";
+  /** Absent: the app's recorded platform, or asked for. */
+  platform?: "android" | "ios";
+  /**
+   * Where `platform` came from: `--platform`, or project config. A platform the
+   * app records wins over neither; a disagreement with it is an error.
+   */
+  platformSource?: PlatformSource;
   plistFile?: string;
   plistFilePrefix?: string;
   privateKeyPath?: string;
   projectRoot: string;
-  releaseNotes?: string;
+  /** `null`: cleared with an empty `--release-notes`. */
+  releaseNotes?: string | null;
   rolloutPercentage: number;
   serverUrl: string;
   sourcemapOutputPath?: string;
@@ -162,7 +176,8 @@ export type BundleCommand = ReactBuildOptions & {
   kind: "bundle";
   noDuplicateReleaseError: boolean;
   outputPath?: string;
-  releaseNotes?: string;
+  /** `null`: cleared with an empty `--release-notes`. */
+  releaseNotes?: string | null;
   rolloutPercentage: number;
 };
 
@@ -208,9 +223,14 @@ export type AppSelector =
       teamName?: never;
     };
 
+export type AppPlatform = "android" | "ios";
+
+export type PlatformSource = "config" | "flag";
+
 export type AppCreateCommand = {
   kind: "app-create";
   name: string;
+  platform?: AppPlatform;
   requireCodeSigning: boolean;
   serverUrl: string;
   team: AppTeamSelector;
@@ -228,8 +248,25 @@ export type AppRenameCommand = {
 export type AppSettingCommand = {
   app: AppSelector;
   kind: "app-setting";
+  /** `null` clears the platform (an empty `--platform`). */
+  platform?: AppPlatform | null;
   /** Absent: show the current settings. Present: update them. */
   requireCodeSigning?: boolean;
+  serverUrl: string;
+  token?: string;
+};
+
+export type DeploymentSettingCommand = {
+  /** Absent fields are omitted from the PATCH; omit all to read. */
+  autoDisable?: boolean;
+  /** `null` clears the disable threshold (`--auto-disable-disable-threshold=none`). */
+  autoDisableDisableThreshold?: number | null;
+  autoDisableMinAgeMinutes?: number;
+  autoDisableMinReports?: number;
+  /** `null` clears the warning threshold (`--auto-disable-warning-threshold=none`). */
+  autoDisableWarningThreshold?: number | null;
+  deployment: DeploymentSelector;
+  kind: "deployment-setting";
   serverUrl: string;
   token?: string;
 };
@@ -266,14 +303,41 @@ export type ServerStatusCommand = {
   token?: string;
 };
 
+/** `server auth`: the public sign-in configuration, so no token. */
+export type ServerAuthCommand = {
+  kind: "server-auth";
+  serverUrl: string;
+};
+
 export type TeamListCommand = {
   kind: "team-list";
   serverUrl: string;
   token?: string;
 };
 
+export type RoleListCommand = {
+  kind: "role-list";
+  serverUrl: string;
+  token?: string;
+};
+
+/** Every command whose only flags say where to connect (`connectionOnlyParser`). */
+export type ConnectionOnlyCommand =
+  | RoleListCommand
+  | ServerAuthCommand
+  | ServerStatusCommand
+  | TeamListCommand
+  | WhoamiCommand;
+
 export type TeamShowCommand = {
   kind: "team-show";
+  serverUrl: string;
+  team: TeamSelector;
+  token?: string;
+};
+
+export type TeamAccessCommand = {
+  kind: "team-access";
   serverUrl: string;
   team: TeamSelector;
   token?: string;
@@ -326,6 +390,7 @@ export const WEBHOOK_EVENT_TYPES = [
   "release.disabled",
   "release.enabled",
   "release.failed",
+  "release.health_alert",
 ] as const;
 
 export type WebhookListCommand = {
@@ -421,6 +486,44 @@ export type WebhookRedeliverCommand = {
   webhookId: string;
 };
 
+export type SlackConnectCommand = {
+  configToken?: string;
+  kind: "slack-connect";
+  nonInteractive?: true;
+  recreate?: true;
+  serverUrl: string;
+  /** Falls back to `SLACK_SIGNING_SECRET`; only with `slackAppId`. */
+  signingSecret?: string;
+  /** Register this existing Slack app instead of creating one. */
+  slackAppId?: string;
+  slackTeamId?: string;
+  team: TeamSelector;
+  token?: string;
+};
+
+export type SlackStatusCommand = {
+  format?: OutputFormat;
+  kind: "slack-status";
+  serverUrl: string;
+  team: TeamSelector;
+  token?: string;
+};
+
+export type SlackDisconnectCommand = {
+  kind: "slack-disconnect";
+  nonInteractive?: true;
+  serverUrl: string;
+  team: TeamSelector;
+  token?: string;
+  yes?: true;
+};
+
+export type SlackManifestCommand = {
+  format?: OutputFormat;
+  kind: "slack-manifest";
+  serverUrl: string;
+};
+
 export type LoginCommand = {
   kind: "login";
   /** Skip the browser-open attempt; print the authorize URL instead. */
@@ -432,8 +535,17 @@ export type LoginCommand = {
 };
 
 export type LogoutCommand = {
+  /**
+   * `--all`: sign the account out everywhere (`POST
+   * /v1/auth/credentials/revoke-all`) instead of forgetting this machine's
+   * credential. Only then do `--token`, `--yes` and `--non-interactive` apply.
+   */
+  all?: true;
   kind: "logout";
+  nonInteractive?: true;
   serverUrl: string;
+  token?: string;
+  yes?: true;
 };
 
 export type MemberUserSelector =
@@ -645,6 +757,14 @@ export type DeploymentTimeseriesCommand = BinaryVersionFilterFlags & {
   token?: string;
 };
 
+export type DeploymentMonthlyActiveDevicesCommand = {
+  deployment: DeploymentSelector;
+  format?: OutputFormat;
+  kind: "deployment-monthly-active-devices";
+  serverUrl: string;
+  token?: string;
+};
+
 export type ReleaseMetricsCommand = {
   format?: OutputFormat;
   kind: "release-metrics";
@@ -713,8 +833,11 @@ export type ReleaseFailureEventsCommand = FailureEventsFlags & {
 };
 
 export type AppListCommand = {
+  /** List every app in the team, not only this CLI's framework. */
+  allFrameworks?: true;
   format?: OutputFormat;
   kind: "app-list";
+  platform?: AppPlatform;
   serverUrl: string;
   team: TeamSelector;
   token?: string;
@@ -837,7 +960,8 @@ export type ReleasePatchCommand = {
   nonInteractive?: true;
   patch: {
     is_mandatory?: boolean;
-    release_notes?: string;
+    /** `null` clears the notes. */
+    release_notes?: string | null;
     rollout_percentage?: number;
     status?: "disabled" | "published";
     target_binary_version?: string;
@@ -855,7 +979,8 @@ export type ReleasePromoteCommand = {
   kind: "release-promote";
   nonInteractive?: true;
   noDuplicateReleaseError: boolean;
-  releaseNotes?: string;
+  /** `null`: cleared with an empty `--release-notes`. */
+  releaseNotes?: string | null;
   rolloutPercentage: number;
   serverUrl: string;
   sourceRelease: ReleaseSelector;
@@ -865,6 +990,10 @@ export type ReleasePromoteCommand = {
 };
 
 export type ReleaseRollbackCommand = {
+  expectedTargetReleaseId?: string;
+  dryRun?: true;
+  limit?: number;
+  offset?: number;
   deployment: DeploymentSelector;
   kind: "release-rollback";
   nonInteractive?: true;
@@ -912,14 +1041,63 @@ export type DoctorCommand = {
   verbose: boolean;
 };
 
+export type BinaryRegisterCommand = {
+  allowDirty?: true;
+  artifact?: string;
+  deployment: DeploymentSelector;
+  dryRun: boolean;
+  embeddedBundle?: "off" | "on";
+  fingerprint?: string;
+  force: boolean;
+  kind: "binary-register";
+  machineOutput?: true;
+  nonInteractive?: true;
+  platform?: "android" | "ios";
+  /**
+   * Where `platform` came from: `--platform`, or project config. A platform the
+   * app records wins over neither; a disagreement with it is an error.
+   */
+  platformSource?: PlatformSource;
+  projectRoot: string;
+  serverUrl: string;
+  targetBinaryVersion?: string;
+  token?: string;
+  yes?: true;
+};
+
+export type BinaryListCommand = {
+  deployment: DeploymentSelector;
+  format?: OutputFormat;
+  kind: "binary-list";
+  serverUrl: string;
+  token?: string;
+};
+
+export type BinaryRemoveCommand = {
+  deployment: DeploymentSelector;
+  dryRun: boolean;
+  kind: "binary-remove";
+  machineOutput?: true;
+  nonInteractive?: true;
+  previewToken?: string;
+  serverUrl: string;
+  targetBinaryVersion: string;
+  token?: string;
+  yes?: true;
+};
+
 export type CliCommand =
   | AppCreateCommand
   | AppListCommand
   | AppRenameCommand
   | AppSettingCommand
+  | DeploymentSettingCommand
   | AppShowCommand
   | AppRemoveCommand
   | AppTransferCommand
+  | BinaryListCommand
+  | BinaryRegisterCommand
+  | BinaryRemoveCommand
   | BundleCommand
   | ConfigCommand
   | ContextCommand
@@ -928,6 +1106,7 @@ export type CliCommand =
   | DeploymentListCommand
   | DeploymentMetricsCommand
   | DeploymentTimeseriesCommand
+  | DeploymentMonthlyActiveDevicesCommand
   | DeploymentFailuresCommand
   | DeploymentFailureEventsCommand
   | DeploymentRenameCommand
@@ -970,10 +1149,17 @@ export type CliCommand =
   | WebhookShowCommand
   | WebhookTestCommand
   | WebhookUpdateCommand
+  | SlackConnectCommand
+  | SlackDisconnectCommand
+  | SlackManifestCommand
+  | SlackStatusCommand
   | SelfhostCommand
+  | RoleListCommand
+  | ServerAuthCommand
   | ServerStatusCommand
   | TeamListCommand
   | TeamShowCommand
+  | TeamAccessCommand
   | WireCommand
   | LoginCommand
   | LogoutCommand

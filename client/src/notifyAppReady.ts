@@ -2,6 +2,7 @@ import NativeCodemagicPatch from "./NativeCodemagicPatch";
 import {
   clearSuspendActivationTimer,
   ensureHydrated,
+  queueRunningPackageReport,
   state,
 } from "./runtime";
 import { emitActiveIfDue, packageMetricFields, recordEvent } from "./events";
@@ -12,7 +13,7 @@ export async function notifyAppReady(): Promise<void> {
   // `successReportedAt` / `shouldEmitActive` checks before either awaits the
   // native confirm and emits Applied / Active twice with distinct event IDs.
   if (!state.appReadyPromise) {
-    state.appReadyPromise = runAppReady().finally(() => {
+    state.appReadyPromise = queueRunningPackageReport(runAppReady).finally(() => {
       state.appReadyPromise = null;
     });
   }

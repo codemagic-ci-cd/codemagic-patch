@@ -4,7 +4,7 @@
 // import. There is no `--platform`: a Capacitor release is web assets, and the
 // app (one per platform) already says which platform it is for.
 
-import { pushBooleanFlag, pushFlag } from "./commandFlags";
+import { pushBooleanFlag, pushFlag, pushPathFlag } from "./commandFlags";
 
 export interface CapacitorReleaseCommandInput {
   serverUrl: string;
@@ -38,7 +38,7 @@ export function buildCapacitorReleaseCommand(
   input: CapacitorReleaseCommandInput,
 ): string {
   const parts: string[] = [];
-  pushFlag(
+  pushPathFlag(
     parts,
     "bundle-path",
     valueOrPlaceholder(input.bundlePath, BUNDLE_PATH_PLACEHOLDER),
@@ -68,7 +68,7 @@ export function buildCapacitorReleaseCommand(
     pushFlag(parts, "release-notes", input.releaseNotes);
   }
   if (input.privateKeyPath !== undefined) {
-    pushFlag(parts, "private-key-path", input.privateKeyPath);
+    pushPathFlag(parts, "private-key-path", input.privateKeyPath);
   }
 
   if (input.dryRun === true) {

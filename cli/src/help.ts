@@ -41,6 +41,7 @@ const TOP_LEVEL_SECTIONS: readonly {
     rows: [
       ["release-react", "Build a React Native bundle and publish it"],
       ["bundle", "Build a .cmpatch artifact without uploading"],
+      ["binary", "Register the store builds updates are patched from"],
       ["release", "Inspect, patch, promote, and roll back releases"],
       ["metrics", "Track adoption, daily trends, and failures"],
     ],
@@ -48,11 +49,14 @@ const TOP_LEVEL_SECTIONS: readonly {
   },
   {
     rows: [
+      ["team", "List teams and show your access"],
       ["app", "Manage apps"],
       ["deployment", "Manage deployments"],
       ["member", "Manage team members and invitations"],
+      ["role", "List roles and the permissions each grants"],
       ["token", "Manage personal access tokens"],
       ["webhook", "Send release events to your own systems"],
+      ["slack", "Show the team's releases in Slack with /patch"],
       ["selfhost", "Install and maintain your own update server"],
     ],
     title: "Manage",
@@ -63,6 +67,7 @@ const TOP_LEVEL_SECTIONS: readonly {
       ["context", "Show the effective local context"],
       ["fingerprint", "Compute or read a native fingerprint"],
       ["debug", "Stream device update logs"],
+      ["server", "Check the server's status and sign-in setup"],
       ["whoami", "Show the authenticated user"],
       ["logout", "Remove stored credentials"],
     ],

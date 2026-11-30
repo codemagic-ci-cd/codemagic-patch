@@ -1,6 +1,8 @@
 import type { FastifyInstance } from "fastify";
 
 import { createProblem, sendProblem } from "../../app/problemDetails";
+import { parsePaginationQuery } from "./releaseInput";
+import { singleFieldValidationProblem } from "./routeValidation";
 import {
   cleanupReleaseUploadArtifacts,
   parseReleaseCreationMultipartInput,
@@ -34,6 +36,7 @@ import type {
   ApiRoutesOptions,
   DeploymentParams,
   DeploymentRollbackBody,
+  PaginationQuery,
   ReleaseCreationParams,
   ReleaseListQuery,
   ReleasePatchBody,
@@ -45,6 +48,7 @@ import {
   toReleaseCreationWarningWire,
   toReleaseJobWire,
   toReleaseMetricsWire,
+  toReleaseTargetWire,
   toReleaseWire,
 } from "./wireSerializers";
 
@@ -52,6 +56,73 @@ export function registerReleaseRoutes(
   controlPlane: FastifyInstance,
   options: ApiRoutesOptions,
 ): void {
+  controlPlane.get<{
+    Params: DeploymentParams;
+    Querystring: PaginationQuery & { target_release_label?: unknown };
+  }>("/deployments/:deploymentId/rollback-preview", async (request, reply) => {
+    if (!options.rollbackPreviewHandler) {
+      return sendProblem(
+        reply,
+        createProblem({ status: 501, detail: "Rollback preview is unavailable." }),
+      );
+    }
+    const { deploymentId } = request.params;
+    const authorization = await authorizeResourceAccess(
+      options.authorizationService,
+      request.controlPlanePrincipal,
+      "release.deploy",
+      () => options.authorizationService!.resolveDeploymentScope(deploymentId),
+      createDeploymentNotFoundProblem(),
+    );
+    if (authorization.kind === "error") return sendProblem(reply, authorization.problem);
+    const label = request.query.target_release_label;
+    if (label !== undefined && (typeof label !== "string" || !label.trim())) {
+      return sendProblem(
+        reply,
+        singleFieldValidationProblem(
+          "Expected a non-empty release label",
+          "target_release_label",
+          "invalid_value",
+        ),
+      );
+    }
+    const page = parsePaginationQuery(request.query);
+    if (page.kind === "error") return sendProblem(reply, page.problem);
+    const preview = await options.rollbackPreviewHandler(
+      deploymentId,
+      label?.trim() ?? null,
+      request.query.limit !== undefined || request.query.offset !== undefined
+        ? page.value
+        : undefined,
+    );
+    if (preview.failure?.reason === "deployment_not_found")
+      return sendProblem(reply, createDeploymentNotFoundProblem());
+    const target = preview.target;
+    return {
+      eligible: !preview.failure,
+      ...(preview.failure && {
+        reason: preview.failure.reason,
+        problem: prepareReleaseLifecycleCreateResponse(preview.failure).body,
+      }),
+      ...(target && {
+        target: {
+          id: target.id,
+          release_label: target.releaseLabel,
+          target_package_hash: target.targetPackageHash,
+          target_binary_version: target.targetBinaryVersion,
+          is_mandatory: target.isMandatory,
+          release_notes: target.releaseNotes,
+          fingerprint: target.fingerprint,
+          fingerprint_engine: target.fingerprintEngine ?? null,
+          signature: target.signature,
+          signature_hash_algorithm: target.signatureHashAlgorithm,
+          rollout_percentage: 100,
+        },
+      }),
+      ...(preview.candidates && { candidates: preview.candidates }),
+    };
+  });
+
   controlPlane.post<{
     Body: DeploymentRollbackBody;
     Params: DeploymentParams;
@@ -380,6 +451,7 @@ export function registerReleaseRoutes(
       return {
         job: result.job ? toReleaseJobWire(result.job) : null,
         release: toReleaseWire(result.release),
+        targets: (result.targets ?? []).map(toReleaseTargetWire),
       };
     },
   );

@@ -1,6 +1,6 @@
 {
   "name": "@codemagic/react-native-patch",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "description": "React Native client SDK for Codemagic Patch — over-the-air JavaScript & asset updates for React Native and Expo apps.",
   "keywords": [
     "react-native",
@@ -121,6 +121,8 @@
     "!**/.gradle/**",
     "!**/.kotlin",
     "!**/.kotlin/**",
+    "!android/src/test",
+    "!android/src/test/**",
     "!android/build",
     "!android/build/**",
     "!android/app/build",

@@ -12,6 +12,7 @@ import { DUPLICATE_RELEASE_DETAIL } from "./routeConstants";
 import { fingerprintDisagreementDetail } from "../../fingerprintDisagreement";
 import {
   createDeploymentNotFoundProblem,
+  createPlatformMismatchProblem,
   createReleaseNotFoundProblem,
 } from "./routeProblems";
 import type { PreparedJsonResponse } from "./routeResponses";
@@ -53,6 +54,7 @@ function signatureRequiredProblem(
 
 export function releasePatchInvalidProblem(
   reason:
+    | "auto_disable_not_applicable"
     | "release_not_patchable"
     | "rollout_percentage_decrease"
     | "signature_required"
@@ -200,8 +202,24 @@ export function prepareReleaseLifecycleCreateResponse(
     };
   }
 
+  // Only promote compares two apps.
+  if (result.reason === "platform_mismatch") {
+    const problem = createPlatformMismatchProblem(result, "promote");
+
+    return {
+      body: problem,
+      status: problem.status,
+    };
+  }
+
+  if (result.reason === "rollback_target_changed") {
+    const problem = createProblem({ status: 409, typeSuffix: "rollback-target-changed",
+      detail: "Rollback target changed. Preview again before confirming." });
+    return { body: problem, status: problem.status };
+  }
   const problem = createProblem({
-    detail: "rollback target content is already live",
+    detail: result.noPreviousTarget ? "There is no previous published release for this binary version." : "rollback target content is already live",
+    ...(result.noPreviousTarget && { extensions: { title: "No previous rollback target" } }),
     status: 409,
     typeSuffix: "rollback-no-op",
   });
@@ -283,13 +301,20 @@ export function problemForReleaseCreationFailure(
       extensions: {
         binary_version: result.binaryVersion,
         stored_fingerprint: result.storedFingerprint,
+        stored_source: result.storedSource ?? null,
+        stored_engine: result.storedEngine ?? null,
         release_fingerprint: result.releaseFingerprint,
+        release_engine: result.releaseEngine ?? null,
         outcome: result.outcome,
         reason: result.reason,
       },
       status: 409,
       typeSuffix: "fingerprint-disagreement",
     });
+  }
+
+  if (result.outcome === "conflict" && result.reason === "platform_mismatch") {
+    return createPlatformMismatchProblem(result, "request");
   }
 
   if (result.outcome === "invalid" && result.reason === "signature_required") {

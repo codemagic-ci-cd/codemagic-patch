@@ -26,14 +26,13 @@ export const MIN_SWIFTPM_SDK_VERSION = "0.7.0";
 /** The first SDK release that defines the build metadata step (`build-tools/native/build-integration.json`). */
 export const MIN_BUILD_METADATA_SDK_VERSION = "0.8.0";
 /**
- * What an absent or too-old registry SDK is installed as. A 0.x caret range only
- * spans one minor, so it names the newest of the minimums: `^0.7.0` would get
- * Package.swift (MIN_SWIFTPM_SDK_VERSION) but never the build metadata step
- * (MIN_BUILD_METADATA_SDK_VERSION). Every install wire runs therefore has both,
- * in CocoaPods and in SwiftPM mode. An installed 0.7.x is left alone: it links
- * in either mode, and the build metadata step is an optional upgrade.
+ * What an absent or too-old registry SDK is installed as: the newest 0.x from
+ * the newest of the minimums up. Not a caret range, which spans one minor in
+ * 0.x and would keep a project off every SDK minor released after this cmpatch.
+ * An installed 0.7.x is left alone: it links in either mode, and the build
+ * metadata step is an optional upgrade.
  */
-export const SDK_INSTALL_RANGE = `^${MIN_BUILD_METADATA_SDK_VERSION}`;
+export const SDK_INSTALL_RANGE = `>=${MIN_BUILD_METADATA_SDK_VERSION} <1.0.0`;
 
 /**
  * Packages that ship their own OTA flow. Being declared is not a conflict —

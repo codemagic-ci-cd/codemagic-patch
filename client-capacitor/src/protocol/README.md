@@ -42,4 +42,6 @@ more than threading a type guard through code this is meant to be verifiably ide
 
 Every ported file carries a header naming the exact source path and the commit it was
 taken from. This table says *that* something changed; each adapted file's header comment
-says *what* changed and why.
+says *what* changed and why. A change ported later into a file that is already here (the
+release-age rule: `released_at` against the binary's build time) adds its own source
+commit to that header, next to the original one.

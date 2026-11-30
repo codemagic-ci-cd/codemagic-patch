@@ -5,6 +5,7 @@ import type {
   AppSelector,
   BinaryVersionFilterFlags,
   CommandDefaultFlagValues,
+  ConnectionOnlyCommand,
   DeploymentSelector,
   FailureBucketFlags,
   FailureEventsFlags,
@@ -20,6 +21,11 @@ import type {
   TimeseriesRange,
 } from "./commandTypes";
 import { WEBHOOK_EVENT_TYPES } from "./commandTypes";
+
+type CommandParser = (
+  args: string[],
+  defaults?: CommandDefaultFlagValues,
+) => ParseCliResult;
 import { promptableFlagForLabel } from "./promptableFlags";
 
 /** Build-identity flags that a `.cmpatch` artifact supplies from its descriptor. */
@@ -309,6 +315,10 @@ const releasePromoteSchema: Record<string, FlagSchema> = {
 };
 
 const releaseRollbackSchema: Record<string, FlagSchema> = {
+  expectedTargetReleaseId: STRING_FLAG,
+  dryRun: BOOLEAN_FLAG,
+  limit: INTEGER_FLAG,
+  offset: INTEGER_FLAG,
   app: STRING_FLAG,
   appId: STRING_FLAG,
   deployment: STRING_FLAG,
@@ -324,6 +334,7 @@ const releaseRollbackSchema: Record<string, FlagSchema> = {
 
 const appCreateSchema: Record<string, FlagSchema> = {
   name: STRING_FLAG,
+  platform: STRING_FLAG,
   requireCodeSigning: BOOLEAN_FLAG,
   serverUrl: STRING_FLAG,
   team: STRING_FLAG,
@@ -331,19 +342,16 @@ const appCreateSchema: Record<string, FlagSchema> = {
   token: STRING_FLAG,
 };
 
-const whoamiSchema: Record<string, FlagSchema> = {
+// A command that takes nothing but where to connect: the server, and the token
+// for an authenticated route.
+const connectionOnlySchema: Record<string, FlagSchema> = {
   serverUrl: STRING_FLAG,
   token: STRING_FLAG,
 };
 
-const serverStatusSchema: Record<string, FlagSchema> = {
+// The same, for a public route, which takes no token.
+const publicConnectionSchema: Record<string, FlagSchema> = {
   serverUrl: STRING_FLAG,
-  token: STRING_FLAG,
-};
-
-const teamListSchema: Record<string, FlagSchema> = {
-  serverUrl: STRING_FLAG,
-  token: STRING_FLAG,
 };
 
 const teamShowSchema: Record<string, FlagSchema> = {
@@ -383,7 +391,11 @@ const loginSchema: Record<string, FlagSchema> = {
 };
 
 const logoutSchema: Record<string, FlagSchema> = {
+  all: BOOLEAN_FLAG,
+  nonInteractive: BOOLEAN_FLAG,
   serverUrl: STRING_FLAG,
+  token: STRING_FLAG,
+  yes: BOOLEAN_FLAG,
 };
 
 const memberListSchema: Record<string, FlagSchema> = {
@@ -484,7 +496,9 @@ const memberUpdateSchema: Record<string, FlagSchema> = {
 };
 
 const appListSchema: Record<string, FlagSchema> = {
+  allFrameworks: BOOLEAN_FLAG,
   format: STRING_FLAG,
+  platform: STRING_FLAG,
   serverUrl: STRING_FLAG,
   team: STRING_FLAG,
   teamId: STRING_FLAG,
@@ -513,7 +527,24 @@ const appRenameSchema: Record<string, FlagSchema> = {
 const appSettingSchema: Record<string, FlagSchema> = {
   app: STRING_FLAG,
   appId: STRING_FLAG,
+  platform: STRING_FLAG,
   requireCodeSigning: BOOLEAN_FLAG,
+  serverUrl: STRING_FLAG,
+  team: STRING_FLAG,
+  teamId: STRING_FLAG,
+  token: STRING_FLAG,
+};
+
+const deploymentSettingSchema: Record<string, FlagSchema> = {
+  app: STRING_FLAG,
+  appId: STRING_FLAG,
+  autoDisable: BOOLEAN_FLAG,
+  autoDisableDisableThreshold: STRING_FLAG,
+  autoDisableMinAge: INTEGER_FLAG,
+  autoDisableMinReports: INTEGER_FLAG,
+  autoDisableWarningThreshold: STRING_FLAG,
+  deployment: STRING_FLAG,
+  deploymentId: STRING_FLAG,
   serverUrl: STRING_FLAG,
   team: STRING_FLAG,
   teamId: STRING_FLAG,
@@ -632,6 +663,18 @@ const deploymentMetricsSchema: Record<string, FlagSchema> = {
   token: STRING_FLAG,
 };
 
+const deploymentMonthlyActiveDevicesSchema: Record<string, FlagSchema> = {
+  app: STRING_FLAG,
+  appId: STRING_FLAG,
+  deployment: STRING_FLAG,
+  deploymentId: STRING_FLAG,
+  format: STRING_FLAG,
+  serverUrl: STRING_FLAG,
+  team: STRING_FLAG,
+  teamId: STRING_FLAG,
+  token: STRING_FLAG,
+};
+
 const deploymentTimeseriesSchema: Record<string, FlagSchema> = {
   ...binaryVersionFilterSchema,
   app: STRING_FLAG,
@@ -705,6 +748,58 @@ const fingerprintSchema: Record<string, FlagSchema> = {
   platform: STRING_FLAG,
   projectRoot: STRING_FLAG,
   verbose: BOOLEAN_FLAG,
+};
+
+const binaryRegisterSchema: Record<string, FlagSchema> = {
+  allowDirty: BOOLEAN_FLAG,
+  app: STRING_FLAG,
+  appId: STRING_FLAG,
+  artifact: STRING_FLAG,
+  deployment: STRING_FLAG,
+  deploymentId: STRING_FLAG,
+  dryRun: BOOLEAN_FLAG,
+  embeddedBundle: STRING_FLAG,
+  fingerprint: STRING_FLAG,
+  force: BOOLEAN_FLAG,
+  nonInteractive: BOOLEAN_FLAG,
+  platform: STRING_FLAG,
+  projectRoot: STRING_FLAG,
+  serverUrl: STRING_FLAG,
+  targetBinaryVersion: STRING_FLAG,
+  team: STRING_FLAG,
+  teamId: STRING_FLAG,
+  token: STRING_FLAG,
+  yes: BOOLEAN_FLAG,
+};
+
+const binaryListSchema: Record<string, FlagSchema> = {
+  app: STRING_FLAG,
+  appId: STRING_FLAG,
+  deployment: STRING_FLAG,
+  deploymentId: STRING_FLAG,
+  format: STRING_FLAG,
+  platform: STRING_FLAG,
+  serverUrl: STRING_FLAG,
+  team: STRING_FLAG,
+  teamId: STRING_FLAG,
+  token: STRING_FLAG,
+};
+
+const binaryRemoveSchema: Record<string, FlagSchema> = {
+  app: STRING_FLAG,
+  appId: STRING_FLAG,
+  deployment: STRING_FLAG,
+  deploymentId: STRING_FLAG,
+  dryRun: BOOLEAN_FLAG,
+  nonInteractive: BOOLEAN_FLAG,
+  platform: STRING_FLAG,
+  previewToken: STRING_FLAG,
+  serverUrl: STRING_FLAG,
+  targetBinaryVersion: STRING_FLAG,
+  team: STRING_FLAG,
+  teamId: STRING_FLAG,
+  token: STRING_FLAG,
+  yes: BOOLEAN_FLAG,
 };
 
 const debugSchema: Record<string, FlagSchema> = {};
@@ -1219,7 +1314,10 @@ function parseDeploymentSelector(
     ];
 
     return {
-      error: "--app and --deployment must be provided together",
+      error:
+        appName === undefined
+          ? "Missing --app: pass --app <name> with --deployment, or --deployment-id <id>. A project set up with one app per platform has no default app for this command."
+          : "Missing --deployment: pass --deployment <name> with --app, or --deployment-id <id>.",
       ...(absent.length === 0 ? {} : { missing: absent }),
       ok: false,
       showHelp: true,
@@ -1725,13 +1823,13 @@ export function parseReleaseCreate(
     return fingerprint;
   }
 
-  if (!isArtifactUpload && fingerprint === undefined && platform === undefined) {
-    return {
-      error: "Missing required flag --platform",
-      missing: ["platform"],
-      ok: false,
-      showHelp: true,
-    };
+  if (
+    !isArtifactUpload &&
+    fingerprint === undefined &&
+    platform === undefined &&
+    deployment.deploymentId !== undefined
+  ) {
+    return missingDeploymentIdPlatformError();
   }
 
   const rolloutPercentage = parseRolloutPercentage(parsedFlags.flags);
@@ -1773,16 +1871,16 @@ export function parseReleaseCreate(
       noDuplicateReleaseError:
         parsedFlags.flags.noDuplicateReleaseError === true,
       ...(fingerprint !== undefined ? { fingerprint } : {}),
-      ...(platform !== undefined ? { platform } : {}),
+      ...(platform !== undefined
+        ? { platform, platformSource: platformSourceOf(args) }
+        : {}),
       ...(policyOverrides !== undefined &&
       Object.keys(policyOverrides).length > 0
         ? { policyOverrides }
         : {}),
       projectRoot,
       releaseNotes:
-        typeof parsedFlags.flags.releaseNotes === "string"
-          ? parsedFlags.flags.releaseNotes
-          : undefined,
+        readReleaseNotes(parsedFlags.flags),
       rolloutPercentage: rolloutPercentage ?? 100,
       serverUrl,
       ...(privateKeyPath !== undefined ? { privateKeyPath } : {}),
@@ -1823,10 +1921,27 @@ function collectArtifactPolicyOverrides(
   if (hasFlag(flags, "noDuplicateReleaseError")) {
     overrides.noDuplicateReleaseError = flags.noDuplicateReleaseError === true;
   }
-  if (typeof flags.releaseNotes === "string") {
-    overrides.releaseNotes = flags.releaseNotes;
+  const releaseNotes = readReleaseNotes(flags);
+  if (releaseNotes !== undefined) {
+    overrides.releaseNotes = releaseNotes;
   }
   return overrides;
+}
+
+/**
+ * `--release-notes`: a value that is empty or only whitespace clears the notes
+ * (`null`), as an emptied notes field does in the dashboard. Absent leaves them
+ * to whatever applies otherwise: the artifact's default, the source release's
+ * notes on promote, the current notes on patch.
+ */
+function readReleaseNotes(
+  flags: Record<string, FlagValue>,
+): string | null | undefined {
+  const value = flags.releaseNotes;
+  if (typeof value !== "string") {
+    return undefined;
+  }
+  return value.trim().length === 0 ? null : value;
 }
 
 export function parseFingerprint(
@@ -2156,6 +2271,56 @@ function parseBaseBytecode(
   return value;
 }
 
+/**
+ * The platform of a release command. Required only when nothing else can
+ * supply it: a deployment reached through its app takes the app's platform at
+ * execution, where a bare `--deployment-id` has no app to ask.
+ */
+function parseReleasePlatform(
+  flags: Record<string, FlagValue>,
+  appCanSupply: boolean,
+): "android" | "ios" | undefined | ParseCliError {
+  if (flags.platform === undefined) {
+    return appCanSupply ? undefined : missingDeploymentIdPlatformError();
+  }
+
+  const platform = ensureString(flags, "platform", "platform");
+  if (isParseError(platform)) {
+    return platform;
+  }
+
+  if (platform !== "ios" && platform !== "android") {
+    return {
+      error: "--platform must be either ios or android",
+      ok: false,
+      showHelp: true,
+    };
+  }
+
+  return platform;
+}
+
+/**
+ * A bare `--deployment-id` leads to no app, so the platform has to be named,
+ * or the app has to be, for its recorded platform to be used.
+ */
+function missingDeploymentIdPlatformError(): ParseCliError {
+  return {
+    error:
+      "Missing required flag --platform: with --deployment-id, pass --platform ios|android, or name the app with --app or --app-id (and --deployment) to use the platform it records",
+    missing: ["platform"],
+    ok: false,
+    showHelp: true,
+  };
+}
+
+/** `--platform` on the command line, rather than from project config. */
+function platformSourceOf(args: string[]): "config" | "flag" {
+  return args.some((arg) => arg === "--platform" || arg.startsWith("--platform="))
+    ? "flag"
+    : "config";
+}
+
 export function parseReleaseReact(
   args: string[],
   defaults: CommandDefaultFlagValues = {},
@@ -2177,7 +2342,6 @@ export function parseReleaseReact(
 
   const serverUrl = ensureString(parsedFlags.flags, "serverUrl", "server-url");
   const deployment = parseDeploymentSelector(parsedFlags.flags);
-  const platform = ensureString(parsedFlags.flags, "platform", "platform");
 
   if (isParseError(serverUrl)) {
     return serverUrl;
@@ -2187,16 +2351,12 @@ export function parseReleaseReact(
     return deployment;
   }
 
+  const platform = parseReleasePlatform(
+    parsedFlags.flags,
+    deployment.deploymentId === undefined,
+  );
   if (isParseError(platform)) {
     return platform;
-  }
-
-  if (platform !== "ios" && platform !== "android") {
-    return {
-      error: "--platform must be either ios or android",
-      ok: false,
-      showHelp: true,
-    };
   }
 
   const bundler =
@@ -2405,14 +2565,14 @@ export function parseReleaseReact(
         : {}),
       noDuplicateReleaseError:
         parsedFlags.flags.noDuplicateReleaseError === true,
-      platform,
+      ...(platform !== undefined
+        ? { platform, platformSource: platformSourceOf(args) }
+        : {}),
       ...(plistFile !== undefined ? { plistFile } : {}),
       ...(plistFilePrefix !== undefined ? { plistFilePrefix } : {}),
       projectRoot,
       releaseNotes:
-        typeof parsedFlags.flags.releaseNotes === "string"
-          ? parsedFlags.flags.releaseNotes
-          : undefined,
+        readReleaseNotes(parsedFlags.flags),
       rolloutPercentage: rolloutPercentage ?? 100,
       serverUrl,
       ...(privateKeyPath !== undefined ? { privateKeyPath } : {}),
@@ -2660,9 +2820,7 @@ export function parseBundle(
       ...(privateKeyPath !== undefined ? { privateKeyPath } : {}),
       projectRoot,
       releaseNotes:
-        typeof parsedFlags.flags.releaseNotes === "string"
-          ? parsedFlags.flags.releaseNotes
-          : undefined,
+        readReleaseNotes(parsedFlags.flags),
       rolloutPercentage: rolloutPercentage ?? 100,
       ...(sourcemapOutputPath !== undefined ? { sourcemapOutputPath } : {}),
       ...(targetBinaryVersion !== undefined ? { targetBinaryVersion } : {}),
@@ -2886,6 +3044,50 @@ export function parseDeploymentMetrics(
       ...(format !== undefined ? { format } : {}),
       kind: "deployment-metrics",
       ...pagination,
+      serverUrl,
+      ...(typeof parsedFlags.flags.token === "string"
+        ? { token: parsedFlags.flags.token }
+        : {}),
+    },
+    ok: true,
+  };
+}
+
+export function parseDeploymentMonthlyActiveDevices(
+  args: string[],
+  defaults: CommandDefaultFlagValues = {},
+): ParseCliResult {
+  const parsedFlags = parseFlags(args, deploymentMonthlyActiveDevicesSchema, defaults);
+
+  if (!parsedFlags.ok) {
+    return {
+      error: parsedFlags.error,
+      ok: false,
+      showHelp: true,
+    };
+  }
+
+  const serverUrl = ensureString(parsedFlags.flags, "serverUrl", "server-url");
+  const deployment = parseDeploymentSelector(parsedFlags.flags);
+  const format = parseOutputFormat(parsedFlags.flags);
+
+  if (isParseError(serverUrl)) {
+    return serverUrl;
+  }
+
+  if (isParseError(deployment)) {
+    return deployment;
+  }
+
+  if (isParseError(format)) {
+    return format;
+  }
+
+  return {
+    command: {
+      deployment,
+      ...(format !== undefined ? { format } : {}),
+      kind: "deployment-monthly-active-devices",
       serverUrl,
       ...(typeof parsedFlags.flags.token === "string"
         ? { token: parsedFlags.flags.token }
@@ -3427,8 +3629,9 @@ export function parseReleasePatch(
 
   const patch: ReleasePatchCommand["patch"] = {};
 
-  if (typeof parsedFlags.flags.releaseNotes === "string") {
-    patch.release_notes = parsedFlags.flags.releaseNotes;
+  const releaseNotes = readReleaseNotes(parsedFlags.flags);
+  if (releaseNotes !== undefined) {
+    patch.release_notes = releaseNotes;
   }
 
   if (typeof rolloutPercentage === "number") {
@@ -3612,9 +3815,7 @@ export function parseReleasePromote(
       noDuplicateReleaseError:
         parsedFlags.flags.noDuplicateReleaseError === true,
       releaseNotes:
-        typeof parsedFlags.flags.releaseNotes === "string"
-          ? parsedFlags.flags.releaseNotes
-          : undefined,
+        readReleaseNotes(parsedFlags.flags),
       rolloutPercentage: rolloutPercentage ?? 100,
       serverUrl,
       sourceRelease,
@@ -3927,21 +4128,71 @@ export function parseReleaseRollback(
     return targetReleaseLabel;
   }
 
+  const expected =
+    parsedFlags.flags.expectedTargetReleaseId === undefined
+      ? undefined
+      : ensureNonBlankString(
+          parsedFlags.flags,
+          "expectedTargetReleaseId",
+          "expected-target-release-id",
+        );
+  if (isParseError(expected)) return expected;
+  if (expected && parsedFlags.flags.dryRun)
+    return { ok: false, error: "--expected-target-release-id requires execution", showHelp: true };
+  const pagination = parsePagination(parsedFlags.flags);
+  if (isParseError(pagination)) return pagination;
+  if (
+    (pagination.limit !== undefined || pagination.offset !== undefined) &&
+    !parsedFlags.flags.dryRun
+  ) {
+    return { ok: false, error: "--limit and --offset require --dry-run", showHelp: true };
+  }
+
   return {
     command: {
       deployment,
       kind: "release-rollback",
-      ...(parsedFlags.flags.nonInteractive === true
-        ? { nonInteractive: true }
-        : {}),
+      ...(expected ? { expectedTargetReleaseId: expected } : {}),
+      ...pagination,
+      ...(parsedFlags.flags.dryRun === true ? { dryRun: true } : {}),
+      ...(parsedFlags.flags.nonInteractive === true ? { nonInteractive: true } : {}),
       serverUrl,
       ...(targetReleaseLabel !== undefined ? { targetReleaseLabel } : {}),
-      ...(typeof parsedFlags.flags.token === "string"
-        ? { token: parsedFlags.flags.token }
-        : {}),
+      ...(typeof parsedFlags.flags.token === "string" ? { token: parsedFlags.flags.token } : {}),
       ...(parsedFlags.flags.yes === true ? { yes: true } : {}),
     },
     ok: true,
+  };
+}
+
+/**
+ * An app's `--platform`: `ios` or `android`. Where `clearable`, an empty value
+ * is `null`, which clears it, as an empty `--release-notes` clears notes.
+ */
+function parseAppPlatformFlag(
+  flags: Record<string, FlagValue>,
+  clearable: boolean,
+): "android" | "ios" | null | undefined | ParseCliError {
+  const value = flags.platform;
+  if (typeof value !== "string") {
+    return undefined;
+  }
+
+  const trimmed = value.trim();
+  if (trimmed === "ios" || trimmed === "android") {
+    return trimmed;
+  }
+
+  if (clearable && trimmed.length === 0) {
+    return null;
+  }
+
+  return {
+    error: clearable
+      ? '--platform must be ios or android, or "" to clear it'
+      : "--platform must be either ios or android",
+    ok: false,
+    showHelp: true,
   };
 }
 
@@ -3975,10 +4226,16 @@ export function parseAppCreate(
     return team;
   }
 
+  const platform = parseAppPlatformFlag(parsedFlags.flags, false);
+  if (isParseError(platform)) {
+    return platform;
+  }
+
   return {
     command: {
       kind: "app-create",
       name,
+      ...(platform !== undefined && platform !== null ? { platform } : {}),
       requireCodeSigning: parsedFlags.flags.requireCodeSigning === true,
       serverUrl,
       team,
@@ -3990,139 +4247,98 @@ export function parseAppCreate(
   };
 }
 
-export function parseWhoami(
-  args: string[],
-  defaults: CommandDefaultFlagValues = {},
-): ParseCliResult {
-  const parsedFlags = parseFlags(args, whoamiSchema, defaults);
+/**
+ * The parser of a command that takes only connection flags. One definition
+ * instead of a copy per command: `--server-url` (or its default), and `--token`
+ * unless the route is public.
+ */
+function connectionOnlyParser(
+  kind: ConnectionOnlyCommand["kind"],
+  options: { public?: true } = {},
+): CommandParser {
+  return (args, defaults = {}) => {
+    const parsedFlags = parseFlags(
+      args,
+      options.public === true ? publicConnectionSchema : connectionOnlySchema,
+      defaults,
+    );
 
-  if (!parsedFlags.ok) {
+    if (!parsedFlags.ok) {
+      return {
+        error: parsedFlags.error,
+        ok: false,
+        showHelp: true,
+      };
+    }
+
+    const serverUrl = ensureString(parsedFlags.flags, "serverUrl", "server-url");
+
+    if (isParseError(serverUrl)) {
+      return serverUrl;
+    }
+
     return {
-      error: parsedFlags.error,
-      ok: false,
-      showHelp: true,
+      command: {
+        kind,
+        serverUrl,
+        ...(typeof parsedFlags.flags.token === "string"
+          ? { token: parsedFlags.flags.token }
+          : {}),
+      } as ConnectionOnlyCommand,
+      ok: true,
     };
-  }
-
-  const serverUrl = ensureString(parsedFlags.flags, "serverUrl", "server-url");
-
-  if (isParseError(serverUrl)) {
-    return serverUrl;
-  }
-
-  return {
-    command: {
-      kind: "whoami",
-      serverUrl,
-      ...(typeof parsedFlags.flags.token === "string"
-        ? { token: parsedFlags.flags.token }
-        : {}),
-    },
-    ok: true,
   };
 }
 
-export function parseServerStatus(
-  args: string[],
-  defaults: CommandDefaultFlagValues = {},
-): ParseCliResult {
-  const parsedFlags = parseFlags(args, serverStatusSchema, defaults);
+export const parseWhoami = connectionOnlyParser("whoami");
+export const parseServerStatus = connectionOnlyParser("server-status");
+export const parseServerAuth = connectionOnlyParser("server-auth", { public: true });
+export const parseTeamList = connectionOnlyParser("team-list");
+export const parseRoleList = connectionOnlyParser("role-list");
 
-  if (!parsedFlags.ok) {
+// A read of one team: where to connect, and which team.
+function teamSelectorParser(kind: "team-access" | "team-show") {
+  return (
+    args: string[],
+    defaults: CommandDefaultFlagValues = {},
+  ): ParseCliResult => {
+    const parsedFlags = parseFlags(args, teamShowSchema, defaults);
+
+    if (!parsedFlags.ok) {
+      return {
+        error: parsedFlags.error,
+        ok: false,
+        showHelp: true,
+      };
+    }
+
+    const serverUrl = ensureString(parsedFlags.flags, "serverUrl", "server-url");
+    const team = parseTeamSelector(parsedFlags.flags);
+
+    if (isParseError(serverUrl)) {
+      return serverUrl;
+    }
+
+    if (isParseError(team)) {
+      return team;
+    }
+
     return {
-      error: parsedFlags.error,
-      ok: false,
-      showHelp: true,
+      command: {
+        kind,
+        serverUrl,
+        team,
+        ...(typeof parsedFlags.flags.token === "string"
+          ? { token: parsedFlags.flags.token }
+          : {}),
+      },
+      ok: true,
     };
-  }
-
-  const serverUrl = ensureString(parsedFlags.flags, "serverUrl", "server-url");
-
-  if (isParseError(serverUrl)) {
-    return serverUrl;
-  }
-
-  return {
-    command: {
-      kind: "server-status",
-      serverUrl,
-      ...(typeof parsedFlags.flags.token === "string"
-        ? { token: parsedFlags.flags.token }
-        : {}),
-    },
-    ok: true,
   };
 }
 
-export function parseTeamList(
-  args: string[],
-  defaults: CommandDefaultFlagValues = {},
-): ParseCliResult {
-  const parsedFlags = parseFlags(args, teamListSchema, defaults);
-
-  if (!parsedFlags.ok) {
-    return {
-      error: parsedFlags.error,
-      ok: false,
-      showHelp: true,
-    };
-  }
-
-  const serverUrl = ensureString(parsedFlags.flags, "serverUrl", "server-url");
-
-  if (isParseError(serverUrl)) {
-    return serverUrl;
-  }
-
-  return {
-    command: {
-      kind: "team-list",
-      serverUrl,
-      ...(typeof parsedFlags.flags.token === "string"
-        ? { token: parsedFlags.flags.token }
-        : {}),
-    },
-    ok: true,
-  };
-}
-
-export function parseTeamShow(
-  args: string[],
-  defaults: CommandDefaultFlagValues = {},
-): ParseCliResult {
-  const parsedFlags = parseFlags(args, teamShowSchema, defaults);
-
-  if (!parsedFlags.ok) {
-    return {
-      error: parsedFlags.error,
-      ok: false,
-      showHelp: true,
-    };
-  }
-
-  const serverUrl = ensureString(parsedFlags.flags, "serverUrl", "server-url");
-  const team = parseTeamSelector(parsedFlags.flags);
-
-  if (isParseError(serverUrl)) {
-    return serverUrl;
-  }
-
-  if (isParseError(team)) {
-    return team;
-  }
-
-  return {
-    command: {
-      kind: "team-show",
-      serverUrl,
-      team,
-      ...(typeof parsedFlags.flags.token === "string"
-        ? { token: parsedFlags.flags.token }
-        : {}),
-    },
-    ok: true,
-  };
-}
+export const parseTeamShow = teamSelectorParser("team-show");
+export const parseTeamAccess = teamSelectorParser("team-access");
 
 export function parseLogin(
   args: string[],
@@ -4203,10 +4419,38 @@ export function parseLogout(
     return serverUrl;
   }
 
+  const all = parsedFlags.flags.all === true;
+
+  // Plain logout forgets this machine's stored credential and asks nothing:
+  // there is no token to choose and nothing to confirm.
+  if (!all) {
+    for (const [flag, label] of [
+      ["token", "--token"],
+      ["yes", "--yes"],
+      ["nonInteractive", "--non-interactive"],
+    ] as const) {
+      if (parsedFlags.flags[flag] !== undefined) {
+        return {
+          error: `${label} applies only to \`cmpatch logout --all\``,
+          ok: false,
+          showHelp: true,
+        };
+      }
+    }
+  }
+
   return {
     command: {
       kind: "logout",
       serverUrl,
+      ...(all ? { all: true } : {}),
+      ...(parsedFlags.flags.nonInteractive === true
+        ? { nonInteractive: true }
+        : {}),
+      ...(typeof parsedFlags.flags.token === "string"
+        ? { token: parsedFlags.flags.token }
+        : {}),
+      ...(parsedFlags.flags.yes === true ? { yes: true } : {}),
     },
     ok: true,
   };
@@ -4970,10 +5214,17 @@ export function parseAppList(
     return format;
   }
 
+  const platform = parseAppPlatformFlag(parsedFlags.flags, false);
+  if (isParseError(platform)) {
+    return platform;
+  }
+
   return {
     command: {
       kind: "app-list",
+      ...(parsedFlags.flags.allFrameworks === true ? { allFrameworks: true } : {}),
       ...(format !== undefined ? { format } : {}),
+      ...(platform !== undefined && platform !== null ? { platform } : {}),
       serverUrl,
       team,
       ...(typeof parsedFlags.flags.token === "string"
@@ -5091,10 +5342,16 @@ export function parseAppSetting(
     return app;
   }
 
+  const platform = parseAppPlatformFlag(parsedFlags.flags, true);
+  if (isParseError(platform)) {
+    return platform;
+  }
+
   return {
     command: {
       app,
       kind: "app-setting",
+      ...(platform !== undefined ? { platform } : {}),
       // Absent means a read: the command shows the current settings instead.
       ...(hasFlag(parsedFlags.flags, "requireCodeSigning")
         ? { requireCodeSigning: parsedFlags.flags.requireCodeSigning === true }
@@ -5106,6 +5363,157 @@ export function parseAppSetting(
     },
     ok: true,
   };
+}
+
+export function parseDeploymentSetting(
+  args: string[],
+  defaults: CommandDefaultFlagValues = {},
+): ParseCliResult {
+  const parsedFlags = parseFlags(args, deploymentSettingSchema, defaults);
+
+  if (!parsedFlags.ok) {
+    return {
+      error: parsedFlags.error,
+      ok: false,
+      showHelp: true,
+    };
+  }
+
+  const serverUrl = ensureString(parsedFlags.flags, "serverUrl", "server-url");
+  const deployment = parseDeploymentSelector(parsedFlags.flags);
+
+  if (isParseError(serverUrl)) {
+    return serverUrl;
+  }
+
+  if (isParseError(deployment)) {
+    return deployment;
+  }
+
+  const warningThreshold = parseAutoDisableThresholdFlag(
+    parsedFlags.flags,
+    "autoDisableWarningThreshold",
+    "--auto-disable-warning-threshold",
+  );
+  if (isParseError(warningThreshold)) {
+    return warningThreshold;
+  }
+
+  const disableThreshold = parseAutoDisableThresholdFlag(
+    parsedFlags.flags,
+    "autoDisableDisableThreshold",
+    "--auto-disable-disable-threshold",
+  );
+  if (isParseError(disableThreshold)) {
+    return disableThreshold;
+  }
+
+  if (
+    typeof warningThreshold === "number" &&
+    typeof disableThreshold === "number" &&
+    warningThreshold >= disableThreshold
+  ) {
+    return {
+      error:
+        "--auto-disable-warning-threshold must be less than --auto-disable-disable-threshold",
+      ok: false,
+      showHelp: true,
+    };
+  }
+
+  if (
+    hasFlag(parsedFlags.flags, "autoDisable") &&
+    parsedFlags.flags.autoDisable === true &&
+    warningThreshold === null &&
+    disableThreshold === null
+  ) {
+    return {
+      error:
+        "auto-disable requires --auto-disable-warning-threshold or --auto-disable-disable-threshold when enabled",
+      ok: false,
+      showHelp: true,
+    };
+  }
+
+  const minReports = parsedFlags.flags.autoDisableMinReports;
+  if (
+    hasFlag(parsedFlags.flags, "autoDisableMinReports") &&
+    !(typeof minReports === "number" && Number.isInteger(minReports) && minReports >= 1)
+  ) {
+    return {
+      error: "--auto-disable-min-reports must be an integer greater than or equal to 1",
+      ok: false,
+      showHelp: true,
+    };
+  }
+
+  const minAge = parsedFlags.flags.autoDisableMinAge;
+  if (
+    hasFlag(parsedFlags.flags, "autoDisableMinAge") &&
+    !(typeof minAge === "number" && Number.isInteger(minAge) && minAge >= 0)
+  ) {
+    return {
+      error: "--auto-disable-min-age must be an integer greater than or equal to 0",
+      ok: false,
+      showHelp: true,
+    };
+  }
+
+  return {
+    command: {
+      deployment,
+      kind: "deployment-setting",
+      ...(hasFlag(parsedFlags.flags, "autoDisable")
+        ? { autoDisable: parsedFlags.flags.autoDisable === true }
+        : {}),
+      ...(disableThreshold !== undefined
+        ? { autoDisableDisableThreshold: disableThreshold }
+        : {}),
+      ...(warningThreshold !== undefined
+        ? { autoDisableWarningThreshold: warningThreshold }
+        : {}),
+      ...(typeof minReports === "number"
+        ? { autoDisableMinReports: minReports }
+        : {}),
+      ...(typeof minAge === "number" ? { autoDisableMinAgeMinutes: minAge } : {}),
+      serverUrl,
+      ...(typeof parsedFlags.flags.token === "string"
+        ? { token: parsedFlags.flags.token }
+        : {}),
+    },
+    ok: true,
+  };
+}
+
+function parseAutoDisableThresholdFlag(
+  flags: Record<string, string | number | boolean | string[]>,
+  key: "autoDisableDisableThreshold" | "autoDisableWarningThreshold",
+  flagName: string,
+): number | null | undefined | Extract<ParseCliResult, { ok: false }> {
+  if (!hasFlag(flags, key)) {
+    return undefined;
+  }
+  const raw = flags[key];
+  if (typeof raw !== "string") {
+    return {
+      error: `${flagName} must be a number above 0 and at most 1 (e.g. 0.5), or none`,
+      ok: false,
+      showHelp: true,
+    };
+  }
+  const trimmed = raw.trim();
+  if (trimmed.toLowerCase() === "none") {
+    return null;
+  }
+  const parsed = Number(trimmed);
+  if (trimmed === "" || !Number.isFinite(parsed) || !(parsed > 0 && parsed <= 1)) {
+    return {
+      error: `${flagName} must be a number above 0 and at most 1 (e.g. 0.5), or none`,
+      ok: false,
+      showHelp: true,
+    };
+  }
+  return parsed;
 }
 
 
@@ -5410,6 +5818,351 @@ export function parseDeploymentRemove(
     },
     ok: true,
   };
+}
+
+export function parseBinaryRegister(
+  args: string[],
+  defaults: CommandDefaultFlagValues = {},
+): ParseCliResult {
+  const hasArtifactFlag = args.some(
+    (arg) => arg === "--artifact" || arg.startsWith("--artifact="),
+  );
+
+  // With --artifact a stored platform default must not trigger the
+  // --artifact/--platform conflict. With both --fingerprint and
+  // --target-binary-version it stays: the project is not read, and the
+  // platform is still checked against the app and sent.
+  const effectiveDefaults: CommandDefaultFlagValues = hasArtifactFlag
+    ? { ...defaults, platform: undefined }
+    : defaults;
+
+  const parsedFlags = parseFlags(args, binaryRegisterSchema, effectiveDefaults);
+
+  if (!parsedFlags.ok) {
+    return {
+      error: parsedFlags.error,
+      ok: false,
+      showHelp: true,
+    };
+  }
+
+  const serverUrl = ensureString(parsedFlags.flags, "serverUrl", "server-url");
+  const deployment = parseDeploymentSelector(parsedFlags.flags);
+
+  if (isParseError(serverUrl)) {
+    return serverUrl;
+  }
+
+  if (isParseError(deployment)) {
+    return deployment;
+  }
+
+  const artifact =
+    parsedFlags.flags.artifact !== undefined
+      ? ensureNonBlankString(parsedFlags.flags, "artifact", "artifact")
+      : undefined;
+  if (artifact !== undefined && isParseError(artifact)) {
+    return artifact;
+  }
+
+  if (artifact !== undefined && parsedFlags.flags.platform !== undefined) {
+    return {
+      error:
+        "--artifact cannot be combined with --platform; the artifact supplies the platform",
+      ok: false,
+      showHelp: true,
+    };
+  }
+
+  const rawEmbeddedBundle = parsedFlags.flags.embeddedBundle;
+  const embeddedBundle =
+    rawEmbeddedBundle === "on" || rawEmbeddedBundle === "off"
+      ? rawEmbeddedBundle
+      : undefined;
+  if (rawEmbeddedBundle !== undefined && embeddedBundle === undefined) {
+    return {
+      error: "--embedded-bundle must be one of on or off",
+      ok: false,
+      showHelp: true,
+    };
+  }
+  if (embeddedBundle === "on" && artifact === undefined) {
+    return {
+      error:
+        "--embedded-bundle on requires --artifact; the embedded bundle is read from the store artifact",
+      ok: false,
+      showHelp: true,
+    };
+  }
+
+  const targetBinaryVersion =
+    parsedFlags.flags.targetBinaryVersion !== undefined
+      ? ensureNonBlankString(
+          parsedFlags.flags,
+          "targetBinaryVersion",
+          "target-binary-version",
+        )
+      : undefined;
+  if (targetBinaryVersion !== undefined && isParseError(targetBinaryVersion)) {
+    return targetBinaryVersion;
+  }
+
+  const fingerprint =
+    parsedFlags.flags.fingerprint !== undefined
+      ? ensureNonBlankString(parsedFlags.flags, "fingerprint", "fingerprint")
+      : undefined;
+  if (fingerprint !== undefined && isParseError(fingerprint)) {
+    return fingerprint;
+  }
+
+  const needsProject =
+    artifact === undefined &&
+    (targetBinaryVersion === undefined || fingerprint === undefined);
+
+  let platform: "android" | "ios" | undefined;
+  if (parsedFlags.flags.platform !== undefined) {
+    const rawPlatform = ensureString(parsedFlags.flags, "platform", "platform");
+    if (isParseError(rawPlatform)) {
+      return rawPlatform;
+    }
+    if (rawPlatform !== "ios" && rawPlatform !== "android") {
+      return {
+        error: "--platform must be either ios or android",
+        ok: false,
+        showHelp: true,
+      };
+    }
+    platform = rawPlatform;
+  } else if (needsProject && deployment.deploymentId !== undefined) {
+    return {
+      error:
+        "Pass --artifact <path> to register a store build, or --platform <ios|android> to read from the project. With --deployment-id, the platform is not taken from the app: name the app with --app or --app-id (and --deployment) to use the platform it records",
+      missing: ["platform"],
+      ok: false,
+      showHelp: true,
+    };
+  }
+
+  const projectRoot =
+    typeof parsedFlags.flags.projectRoot === "string"
+      ? ensureNonBlankString(parsedFlags.flags, "projectRoot", "project-root")
+      : ".";
+  if (isParseError(projectRoot)) {
+    return projectRoot;
+  }
+
+  return {
+    command: {
+      ...(parsedFlags.flags.allowDirty === true ? { allowDirty: true } : {}),
+      ...(artifact !== undefined ? { artifact } : {}),
+      deployment,
+      dryRun: parsedFlags.flags.dryRun === true,
+      ...(embeddedBundle !== undefined ? { embeddedBundle } : {}),
+      ...(fingerprint !== undefined ? { fingerprint } : {}),
+      force: parsedFlags.flags.force === true,
+      kind: "binary-register",
+      ...(parsedFlags.flags.nonInteractive === true
+        ? { nonInteractive: true }
+        : {}),
+      ...(platform !== undefined
+        ? { platform, platformSource: platformSourceOf(args) }
+        : {}),
+      projectRoot,
+      serverUrl,
+      ...(targetBinaryVersion !== undefined ? { targetBinaryVersion } : {}),
+      ...(typeof parsedFlags.flags.token === "string"
+        ? { token: parsedFlags.flags.token }
+        : {}),
+      ...(parsedFlags.flags.yes === true ? { yes: true } : {}),
+    },
+    ok: true,
+  };
+}
+
+/**
+ * The deployment of `binary list` and `binary remove`. `--platform` names no
+ * deployment itself: it picks which of the project's apps the stored defaults
+ * come from, so here it is only checked, and an unresolved app is answered
+ * with the flag that resolves it.
+ */
+function parseProjectDeploymentSelector(
+  args: string[],
+  flags: Record<string, FlagValue>,
+): DeploymentSelector | ParseCliError {
+  const platform = flags.platform;
+  if (platform !== undefined && platform !== "ios" && platform !== "android") {
+    return {
+      error: "--platform must be either ios or android",
+      ok: false,
+      showHelp: true,
+    };
+  }
+
+  // Read from the arguments: the flags also hold the defaults --platform selected.
+  const explicitSelector = ["--app", "--app-id", "--deployment-id"].find((name) =>
+    args.some((arg) => arg === name || arg.startsWith(`${name}=`)),
+  );
+  if (platform !== undefined && explicitSelector !== undefined) {
+    return {
+      error: `--platform cannot be combined with ${explicitSelector}; it selects this project's app for that platform`,
+      ok: false,
+      showHelp: true,
+    };
+  }
+
+  const hasApp = typeof flags.app === "string" || typeof flags.appId === "string";
+  if (typeof flags.deploymentId !== "string" && !hasApp) {
+    if (platform !== undefined) {
+      return {
+        error: `This project has no ${platform} app configured. Run \`cmpatch init\`, or name the app with --app <name> --deployment <name>`,
+        ok: false,
+        showHelp: true,
+      };
+    }
+    return {
+      error:
+        "Pass --platform <ios|android> to use this project's app for that platform, or name the app with --app <name> --deployment <name>",
+      // A terminal can still ask for what is absent.
+      missing: typeof flags.deployment === "string" ? ["app"] : ["app", "deployment"],
+      ok: false,
+      showHelp: true,
+    };
+  }
+
+  return parseDeploymentSelector(flags);
+}
+
+export function parseBinaryList(
+  args: string[],
+  defaults: CommandDefaultFlagValues = {},
+): ParseCliResult {
+  const parsedFlags = parseFlags(args, binaryListSchema, defaults);
+
+  if (!parsedFlags.ok) {
+    return {
+      error: parsedFlags.error,
+      ok: false,
+      showHelp: true,
+    };
+  }
+
+  const serverUrl = ensureString(parsedFlags.flags, "serverUrl", "server-url");
+  const deployment = parseProjectDeploymentSelector(args, parsedFlags.flags);
+
+  if (isParseError(serverUrl)) {
+    return serverUrl;
+  }
+
+  if (isParseError(deployment)) {
+    return deployment;
+  }
+
+  const format = parseOutputFormat(parsedFlags.flags);
+  if (isParseError(format)) {
+    return format;
+  }
+
+  return {
+    command: {
+      deployment,
+      ...(format !== undefined ? { format } : {}),
+      kind: "binary-list",
+      serverUrl,
+      ...(typeof parsedFlags.flags.token === "string"
+        ? { token: parsedFlags.flags.token }
+        : {}),
+    },
+    ok: true,
+  };
+}
+
+export function parseBinaryRemove(
+  args: string[],
+  defaults: CommandDefaultFlagValues = {},
+): ParseCliResult {
+  const parsedFlags = parseFlags(args, binaryRemoveSchema, defaults);
+
+  if (!parsedFlags.ok) {
+    return {
+      error: parsedFlags.error,
+      ok: false,
+      showHelp: true,
+    };
+  }
+
+  const serverUrl = ensureString(parsedFlags.flags, "serverUrl", "server-url");
+  const deployment = parseProjectDeploymentSelector(args, parsedFlags.flags);
+  const targetBinaryVersion = ensureNonBlankString(
+    parsedFlags.flags,
+    "targetBinaryVersion",
+    "target-binary-version",
+  );
+
+  if (isParseError(serverUrl)) {
+    return serverUrl;
+  }
+
+  if (isParseError(deployment)) {
+    return deployment;
+  }
+
+  if (isParseError(targetBinaryVersion)) {
+    return targetBinaryVersion;
+  }
+
+  const previewToken = parseBinaryRemovePreviewToken(parsedFlags.flags);
+  if (isParseError(previewToken)) {
+    return previewToken;
+  }
+
+  return {
+    command: {
+      deployment,
+      dryRun: parsedFlags.flags.dryRun === true,
+      kind: "binary-remove",
+      ...(parsedFlags.flags.nonInteractive === true
+        ? { nonInteractive: true }
+        : {}),
+      ...(previewToken !== undefined ? { previewToken } : {}),
+      serverUrl,
+      targetBinaryVersion,
+      ...(typeof parsedFlags.flags.token === "string"
+        ? { token: parsedFlags.flags.token }
+        : {}),
+      ...(parsedFlags.flags.yes === true ? { yes: true } : {}),
+    },
+    ok: true,
+  };
+}
+
+/** The token is opaque: sent exactly as given, and only on a `--yes` removal. */
+function parseBinaryRemovePreviewToken(
+  flags: Record<string, FlagValue>,
+): string | undefined | ParseCliError {
+  const value = flags.previewToken;
+  if (value === undefined) {
+    return undefined;
+  }
+
+  const usageError = (error: string): ParseCliError => ({
+    error,
+    ok: false,
+    showHelp: true,
+  });
+  if (typeof value !== "string" || value.trim().length === 0) {
+    return usageError("--preview-token must not be empty");
+  }
+  if (flags.dryRun === true) {
+    return usageError(
+      "--preview-token cannot be combined with --dry-run: the dry run prints the token; pass it with --yes on the run that removes",
+    );
+  }
+  if (flags.yes !== true) {
+    return usageError(
+      "--preview-token requires --yes: without --yes the command previews and asks on the terminal itself",
+    );
+  }
+  return value;
 }
 
 export function parseDeploymentClear(
@@ -6077,4 +6830,223 @@ export function parseWebhookRedeliver(
   defaults: CommandDefaultFlagValues = {},
 ): ParseCliResult {
   return parseWebhookDeliveryRef("webhook-redeliver", args, defaults);
+}
+
+// ---------------------------------------------------------------------------
+// slack
+// ---------------------------------------------------------------------------
+
+const slackTeamSchema: Record<string, FlagSchema> = {
+  format: STRING_FLAG,
+  serverUrl: STRING_FLAG,
+  team: STRING_FLAG,
+  teamId: STRING_FLAG,
+  token: STRING_FLAG,
+};
+
+const slackConnectSchema: Record<string, FlagSchema> = {
+  configToken: STRING_FLAG,
+  nonInteractive: BOOLEAN_FLAG,
+  recreate: BOOLEAN_FLAG,
+  serverUrl: STRING_FLAG,
+  signingSecret: STRING_FLAG,
+  slackAppId: STRING_FLAG,
+  slackTeamId: STRING_FLAG,
+  team: STRING_FLAG,
+  teamId: STRING_FLAG,
+  token: STRING_FLAG,
+};
+
+const slackDisconnectSchema: Record<string, FlagSchema> = {
+  nonInteractive: BOOLEAN_FLAG,
+  serverUrl: STRING_FLAG,
+  team: STRING_FLAG,
+  teamId: STRING_FLAG,
+  token: STRING_FLAG,
+  yes: BOOLEAN_FLAG,
+};
+
+const slackManifestSchema: Record<string, FlagSchema> = {
+  format: STRING_FLAG,
+  serverUrl: STRING_FLAG,
+};
+
+function optionalTrimmedFlag(
+  flags: Record<string, FlagValue>,
+  key: string,
+  label: string,
+): string | undefined | ParseCliError {
+  const value = flags[key];
+  if (typeof value !== "string") {
+    return undefined;
+  }
+  const trimmed = value.trim();
+  return trimmed.length === 0
+    ? usageParseError(`--${label} must not be empty`)
+    : trimmed;
+}
+
+export function parseSlackConnect(
+  args: string[],
+  defaults: CommandDefaultFlagValues = {},
+): ParseCliResult {
+  const parsedFlags = parseFlags(args, slackConnectSchema, defaults);
+  if (!parsedFlags.ok) {
+    return usageParseError(parsedFlags.error);
+  }
+
+  const { flags } = parsedFlags;
+  const serverUrl = ensureString(flags, "serverUrl", "server-url");
+  const team = parseTeamSelector(flags);
+  const slackAppId = optionalTrimmedFlag(flags, "slackAppId", "slack-app-id");
+  const signingSecret = optionalTrimmedFlag(flags, "signingSecret", "signing-secret");
+  const slackTeamId = optionalTrimmedFlag(flags, "slackTeamId", "slack-team-id");
+  if (isParseError(serverUrl)) {
+    return serverUrl;
+  }
+  if (isParseError(team)) {
+    return team;
+  }
+  if (isParseError(slackAppId)) {
+    return slackAppId;
+  }
+  if (isParseError(signingSecret)) {
+    return signingSecret;
+  }
+  if (isParseError(slackTeamId)) {
+    return slackTeamId;
+  }
+
+  // A missing signing secret is checked at execution, where SLACK_SIGNING_SECRET is visible.
+  if (slackAppId === undefined) {
+    if (signingSecret !== undefined) {
+      return usageParseError(
+        "--signing-secret needs --slack-app-id: pass both to register an existing Slack app",
+      );
+    }
+    if (slackTeamId !== undefined) {
+      return usageParseError("--slack-team-id goes with --slack-app-id and --signing-secret");
+    }
+  } else if (typeof flags.configToken === "string") {
+    return usageParseError("--config-token creates a Slack app; leave it out with --slack-app-id");
+  }
+
+  return {
+    command: {
+      ...(typeof flags.configToken === "string" && flags.configToken.length > 0
+        ? { configToken: flags.configToken }
+        : {}),
+      kind: "slack-connect",
+      ...(flags.nonInteractive === true ? { nonInteractive: true } : {}),
+      ...(flags.recreate === true ? { recreate: true } : {}),
+      serverUrl,
+      ...(signingSecret !== undefined ? { signingSecret } : {}),
+      ...(slackAppId !== undefined ? { slackAppId } : {}),
+      ...(slackTeamId !== undefined ? { slackTeamId } : {}),
+      team,
+      ...tokenField(flags),
+    },
+    ok: true,
+  };
+}
+
+function parseSlackTeamRead(
+  kind: "slack-status",
+  args: string[],
+  defaults: CommandDefaultFlagValues,
+): ParseCliResult {
+  const parsedFlags = parseFlags(args, slackTeamSchema, defaults);
+  if (!parsedFlags.ok) {
+    return usageParseError(parsedFlags.error);
+  }
+
+  const serverUrl = ensureString(parsedFlags.flags, "serverUrl", "server-url");
+  const team = parseTeamSelector(parsedFlags.flags);
+  const format = parseOutputFormat(parsedFlags.flags);
+  if (isParseError(serverUrl)) {
+    return serverUrl;
+  }
+  if (isParseError(team)) {
+    return team;
+  }
+  if (isParseError(format)) {
+    return format;
+  }
+
+  return {
+    command: {
+      ...(format !== undefined ? { format } : {}),
+      kind,
+      serverUrl,
+      team,
+      ...tokenField(parsedFlags.flags),
+    },
+    ok: true,
+  };
+}
+
+export function parseSlackStatus(
+  args: string[],
+  defaults: CommandDefaultFlagValues = {},
+): ParseCliResult {
+  return parseSlackTeamRead("slack-status", args, defaults);
+}
+
+export function parseSlackDisconnect(
+  args: string[],
+  defaults: CommandDefaultFlagValues = {},
+): ParseCliResult {
+  const parsedFlags = parseFlags(args, slackDisconnectSchema, defaults);
+  if (!parsedFlags.ok) {
+    return usageParseError(parsedFlags.error);
+  }
+
+  const serverUrl = ensureString(parsedFlags.flags, "serverUrl", "server-url");
+  const team = parseTeamSelector(parsedFlags.flags);
+  if (isParseError(serverUrl)) {
+    return serverUrl;
+  }
+  if (isParseError(team)) {
+    return team;
+  }
+
+  return {
+    command: {
+      kind: "slack-disconnect",
+      ...(parsedFlags.flags.nonInteractive === true ? { nonInteractive: true } : {}),
+      serverUrl,
+      team,
+      ...tokenField(parsedFlags.flags),
+      ...(parsedFlags.flags.yes === true ? { yes: true } : {}),
+    },
+    ok: true,
+  };
+}
+
+export function parseSlackManifest(
+  args: string[],
+  defaults: CommandDefaultFlagValues = {},
+): ParseCliResult {
+  const parsedFlags = parseFlags(args, slackManifestSchema, defaults);
+  if (!parsedFlags.ok) {
+    return usageParseError(parsedFlags.error);
+  }
+
+  const serverUrl = ensureString(parsedFlags.flags, "serverUrl", "server-url");
+  const format = parseOutputFormat(parsedFlags.flags);
+  if (isParseError(serverUrl)) {
+    return serverUrl;
+  }
+  if (isParseError(format)) {
+    return format;
+  }
+
+  return {
+    command: {
+      ...(format !== undefined ? { format } : {}),
+      kind: "slack-manifest",
+      serverUrl,
+    },
+    ok: true,
+  };
 }

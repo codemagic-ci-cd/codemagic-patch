@@ -20,6 +20,126 @@ npm install -g @codemagic/patch-cli@latest
 Reference: [CLI reference](/docs/reference/cli-reference) ·
 [GitHub releases](https://github.com/codemagic-ci-cd/codemagic-patch/releases?q=patch-cli)
 
+## 0.12.0 {#v0-12-0}
+
+*30th November 2026*
+
+### Binary version registration and embedded bundle patches
+
+Adds `cmpatch binary` commands for registering a store build's native
+fingerprint and embedded JS bundle. Requires
+[server 0.12.0](/docs/releases/server#v0-12-0-binary-registration).
+
+```bash
+cmpatch binary register --artifact build/MyApp.ipa --yes
+cmpatch binary list --platform ios
+cmpatch binary remove --platform ios --target-binary-version 1.2.0 --yes
+```
+
+- Reads the binary version, build number, build time, SHA-256, fingerprint,
+  and embedded bundle from an `.xcarchive`, `.ipa`, `.apk`, or `.aab` built
+  with [React Native SDK 0.8.0](/docs/releases/react-native#v0-8-0) or later,
+  and previews delivery changes before confirming. Pass
+  `--embedded-bundle off` to register only the fingerprint.
+- Builds Hermes releases with the store build's flags (`--minify false`, `-O`,
+  and `-output-source-map` on Android unless overridden) so the first OTA diff
+  from an embedded bundle stays small.
+- Prints `embedded_patch` sizes and download counts in `cmpatch release metrics`
+  and warns (`embedded_bundle_not_registered`) during `release-react` /
+  `release create` when no store build is registered for the target version.
+- Supports `--platform` on `binary list` and `binary remove` in two-platform
+  projects and formats `409` registration conflicts side by side in text
+  output.
+
+See [`cmpatch binary`](/docs/reference/cli-reference#binary) and
+[Register each store build](/docs/using-patch/fingerprinting#register-each-store-build).
+
+### Deployment auto-disable
+
+Adds `cmpatch deployment setting` to view and configure per-deployment
+auto-disable policies. Requires
+[server 0.12.0](/docs/releases/server#v0-12-0-auto-disable).
+
+```bash
+cmpatch deployment setting --app MyApp-iOS --deployment Production \
+  --auto-disable=true --auto-disable-warning-threshold=0.15 \
+  --auto-disable-disable-threshold=0.5 --auto-disable-min-reports=200
+```
+
+- Omit the policy flags to read the current setting, or pass `none` to clear
+  the warning or disable threshold.
+- `cmpatch release show` displays auto-disable timestamps, rates, and report
+  counts when a release was automatically disabled.
+
+See [Auto-disable a bad release](/docs/using-patch/production-control#auto-disable-a-bad-release).
+
+### Slack `/patch` setup
+
+Adds `cmpatch slack` commands to connect a team's Slack workspace for `/patch`
+release digests. Requires [server 0.12.0](/docs/releases/server#v0-12-0-slack).
+
+```bash
+cmpatch slack connect
+cmpatch slack status
+```
+
+- `cmpatch slack connect` creates the Slack app through the Manifest API,
+  installs it via browser OAuth, and registers it with the server (`--recreate`
+  replaces an existing connection; `slack manifest` prints the manifest for
+  manual setup).
+
+See [Slack](/docs/reference/cli-reference#slack).
+
+### Agent-first CLI commands and JSON error contract
+
+- Reports server errors and rejected stored credentials as `{ "error": ... }`
+  JSON on stdout (exit `3` for credential rejection) whenever output is JSON,
+  including piped stdout. Usage and local validation errors stay on stderr.
+  See [Errors in JSON output](/docs/reference/cli-reference#json-errors).
+- Adds `cmpatch team access` (effective team roles and permissions; requires
+  server 0.12.0), `cmpatch role list`, `cmpatch server auth`,
+  `cmpatch logout --all`, and `cmpatch app list --all-frameworks`.
+- Adds `cmpatch release rollback --dry-run` to preview the rollback target
+  before confirming, and surfaces server health verdicts and low-disk warnings
+  in `cmpatch server status`. Requires server 0.12.0.
+- Takes the credential store lock for every `login`, `logout`, and rejected
+  credential cleanup so concurrent runs cannot overwrite another account's
+  session.
+
+### Other changes
+
+- Adds `--platform ios|android` to `app create`, `app setting`, and
+  `app list`. `release-react`, `release create`, and `binary register` infer
+  the platform from the named app and fail before building when a flag or
+  project config disagrees with it. Requires server 0.12.0.
+- `cmpatch release metrics` prints a breakdown table of `failure_subtypes`
+  alongside `failure_reasons`. Requires server 0.12.0.
+- `cmpatch deployment timeseries` prints when recent provisional days were
+  last computed (`refreshed_at`) and formats a `503` metrics read timeout as a
+  single line.
+- `cmpatch webhook` and `cmpatch doctor` surface overdue unattempted webhook
+  deliveries.
+- `cmpatch member add` and `member invite` report whether the call created a
+  new binding or invitation, and `member list` adds a `RESTRICTION` column for
+  `last_owner`.
+- Passing `--release-notes ""` clears release notes on `release patch`,
+  `release promote`, and `.cmpatch` uploads instead of sending an empty string
+  or falling back to artifact notes.
+- `cmpatch wire` installs `@codemagic/react-native-patch` with the range
+  `>=0.8.0 <1.0.0` so newly wired projects pick up newer `0.x` SDKs.
+- `release-react` resolves the deployment key and download base URL from the
+  server for the target deployment.
+
+### Fixes
+
+- Expands `~/` only in path flags so release notes and names starting with
+  `~/` reach the server unchanged.
+- Fixes `cmpatch slack` `404` JSON error handling against older servers.
+- Updates bundled dependencies (including `fflate`) to patched versions.
+
+See the [CLI reference](/docs/reference/cli-reference) and
+[CLI release](https://github.com/codemagic-ci-cd/codemagic-patch/releases/tag/%40codemagic/patch-cli%400.12.0).
+
 ## 0.11.0 {#v0-11-0}
 
 *19th November 2026*

@@ -26,7 +26,6 @@ import {
   downloadUrlLabel,
   formatDaysAgo,
   formatPatchServerVersion,
-  healthReadyState,
   isLoopbackUrl,
   probeOpaqueUrl,
   probeReadiness,
@@ -84,7 +83,7 @@ function StatusBody({ status }: { status: ServerStatus }) {
     disk.status !== "ok" || disk.totalBytes === 0
       ? null
       : disk.freeBytes / disk.totalBytes;
-  const databaseOk = status.checks.database.status === "ok";
+  const lowDisk = status.warnings?.find((warning) => warning.code === "low-disk");
   const apiUrl = apiServerUrl();
   const apiIsLocal = isLoopbackUrl(apiUrl);
   const apiProbe = useQuery({
@@ -95,31 +94,28 @@ function StatusBody({ status }: { status: ServerStatus }) {
     staleTime: 30_000,
   });
   const downloadUrl = status.checks.downloadUrl;
-  const readyState = healthReadyState({ databaseOk, downloadUrl });
 
   return (
     <div className="flex flex-col gap-[18px]">
       <section className={CARD}>
         <div className={CARD_HEAD}>
           <h3>Health</h3>
-          <span className={CARD_HEAD_RIGHT}>
+          {status.verdict && <span className={CARD_HEAD_RIGHT} role="status" aria-label="Server health">
             <span
               className={`${CHIP} ${
-                readyState === "ready" ? CHIP_TONE.green : CHIP_TONE.red
+                status.verdict === "ok" ? CHIP_TONE.green : CHIP_TONE.red
               }`}
             >
-              {readyState === "ready" ? "Ready" : "Not ready"}
+              {status.verdict === "ok" ? "Ready" : "Not ready"}
             </span>
-          </span>
+          </span>}
         </div>
         <dl className={`${DL} ${CARD_PAD} pt-0`}>
           <ProbeRow label="Database" probe={status.checks.database} />
-          <dt className={DL_DT}>Server</dt>
-          <dd className={DL_DD}>Ready</dd>
           <ProbeRow label="Object storage" probe={status.checks.storage} />
           <dt className={DL_DT}>API URL</dt>
           <dd className={DL_DD}>{reachabilityLabel(apiUrl, apiProbe)}</dd>
-          <dt className={DL_DT}>Download URL</dt>
+          <dt className={DL_DT}>Download URL (from server)</dt>
           <dd
             className={DL_DD}
             title={
@@ -142,7 +138,7 @@ function StatusBody({ status }: { status: ServerStatus }) {
             {diskFreeRatio !== null ? (
               <span className={CARD_HEAD_RIGHT}>
                 <span
-                  className={`${CHIP} ${diskFreeRatio < 0.15 ? CHIP_TONE.yellow : CHIP_TONE.green}`}
+                  className={`${CHIP} ${lowDisk ? CHIP_TONE.yellow : status.warnings ? CHIP_TONE.green : CHIP_TONE.neutral}`}
                 >
                   {Math.round(diskFreeRatio * 100)}% free
                 </span>
@@ -150,6 +146,7 @@ function StatusBody({ status }: { status: ServerStatus }) {
             ) : null}
           </div>
           <div className={CARD_PAD}>
+            {lowDisk && <p>{lowDisk.detail}</p>}
             {disk.status === "ok" ? (
               <DiskBar disk={disk} />
             ) : (

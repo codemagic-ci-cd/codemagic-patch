@@ -73,6 +73,26 @@ export function nativeDownloadRequest(
     : { ...request, expectedBytes };
 }
 
+/** Package metadata native stores with a download; the same for a patch and its full-bundle retry. */
+export function nativeUpdateMetadata(
+  remotePackage: RuntimeRemotePackage,
+): NativeDownloadUpdateRequest["metadata"] {
+  return {
+    label: remotePackage.label,
+    isMandatory: remotePackage.isMandatory,
+    releaseNotes: remotePackage.releaseNotes,
+    signatureVerified: state.publicKeyConfigured ? Boolean(remotePackage.signature) : false,
+    ...(remotePackage.releasedAt !== null ? { releasedAt: remotePackage.releasedAt } : {}),
+  };
+}
+
+/** Frees the hash's slot only while `remotePackage` still owns it; a newer download keeps its own. */
+export function forgetDownloadedPackage(remotePackage: RuntimeRemotePackage): void {
+  if (state.downloadedPackages.get(remotePackage.packageHash) === remotePackage) {
+    state.downloadedPackages.delete(remotePackage.packageHash);
+  }
+}
+
 function cloneRemotePackage(remotePackage: RuntimeRemotePackage): RuntimeRemotePackage {
   return { ...remotePackage };
 }
@@ -83,7 +103,9 @@ function assertCurrentRemotePackage(remotePackage: RemotePackage): RuntimeRemote
   if (
     current?.action !== "ota-update" ||
     current.remotePackage.packageHash !== remotePackage.packageHash ||
-    state.remotePackage?.packageHash !== remotePackage.packageHash
+    current.remotePackage.deploymentKey !== remotePackage.deploymentKey ||
+    state.remotePackage?.packageHash !== remotePackage.packageHash ||
+    state.remotePackage.deploymentKey !== remotePackage.deploymentKey
   ) {
     throw new CodemagicPatchError(
       CodemagicPatchErrorCode.INVALID_UPDATE_TARGET,
@@ -120,7 +142,9 @@ export async function downloadUpdate(
   state.downloadInProgress = true;
 
   try {
-    state.downloadedPackages.set(remotePackage.packageHash, selectedRemotePackage);
+    // Native keeps one download record per hash, so this download takes the slot at once.
+    state.downloadedPackages.set(selectedRemotePackage.packageHash, selectedRemotePackage);
+    const { deploymentKey } = selectedRemotePackage;
 
     let deliveryType: "patch" | "full_bundle" = remotePackage.patchUrl ? "patch" : "full_bundle";
 
@@ -155,14 +179,8 @@ export async function downloadUpdate(
               packageHash: remotePackage.packageHash,
               artifactType,
               url,
-              metadata: {
-                label: remotePackage.label,
-                isMandatory: remotePackage.isMandatory,
-                releaseNotes: remotePackage.releaseNotes,
-                signatureVerified: state.publicKeyConfigured
-                  ? Boolean(selectedRemotePackage.signature)
-                  : false,
-              },
+              deploymentKey,
+              metadata: nativeUpdateMetadata(selectedRemotePackage),
             },
             expectedBytes,
           ),
@@ -187,8 +205,10 @@ export async function downloadUpdate(
       await downloadNativeArtifact(firstArtifactType);
     } catch (error) {
       if (firstArtifactType !== "patch" || !remotePackage.fullBundleUrl) {
+        forgetDownloadedPackage(selectedRemotePackage);
         await recordEvent("Failed", {
           packageHash: remotePackage.packageHash,
+          deploymentKey,
           deliveryType: firstArtifactType,
           status: "download",
           reason: "network",
@@ -201,8 +221,10 @@ export async function downloadUpdate(
       try {
         await downloadNativeArtifact("full_bundle");
       } catch (fullBundleError) {
+        forgetDownloadedPackage(selectedRemotePackage);
         await recordEvent("Failed", {
           packageHash: remotePackage.packageHash,
+          deploymentKey,
           deliveryType: "full_bundle",
           status: "download",
           reason: "network",
@@ -220,6 +242,7 @@ export async function downloadUpdate(
 
     await recordEvent("Downloaded", {
       packageHash: localPackage.packageHash,
+      deploymentKey,
       deliveryType,
     });
     return localPackage;

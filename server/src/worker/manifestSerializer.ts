@@ -42,6 +42,7 @@ function toManifestWireFormat(content: ManifestContent): ManifestWireFormat {
       : undefined,
     release_label: content.releaseLabel,
     release_notes: content.releaseNotes,
+    released_at: content.releasedAt,
     rollout_percentage: content.rolloutPercentage,
     signature: content.signature,
     target_package_hash: content.targetPackageHash,
@@ -70,6 +71,7 @@ function toPreviousPackageInfoWireFormat(
     patch_url: content.patchUrl,
     release_label: content.releaseLabel,
     release_notes: content.releaseNotes,
+    released_at: content.releasedAt,
     rollout_percentage: content.rolloutPercentage,
     signature: content.signature,
   });

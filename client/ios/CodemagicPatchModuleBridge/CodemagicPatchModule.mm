@@ -3,13 +3,15 @@
 @interface RCT_EXTERN_REMAP_MODULE(NativeCodemagicPatch, CodemagicPatchModule, NSObject)
 
 RCT_EXTERN_METHOD(getBootState:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
-RCT_EXTERN_METHOD(fetchManifest:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(fetchManifest:(NSDictionary *)request resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
 RCT_EXTERN_METHOD(getDeviceId:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
 RCT_EXTERN_METHOD(getPackageMetadata:(NSString *)packageHash resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
 RCT_EXTERN_METHOD(enqueueMetricEvent:(NSString *)eventJson resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
 RCT_EXTERN_METHOD(downloadUpdate:(NSDictionary *)request resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
 RCT_EXTERN_METHOD(installUpdate:(NSDictionary *)request resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
 RCT_EXTERN_METHOD(confirmPendingUpdate:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(setPackageDeploymentKey:(NSDictionary *)request resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(discardPendingUpdate:(NSDictionary *)request resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
 RCT_EXTERN_METHOD(stageEmbeddedRevert:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
 RCT_EXTERN_METHOD(clearUpdatesForTests:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
 RCT_EXTERN_METHOD(reloadBundle:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
@@ -35,7 +37,9 @@ RCT_EXTERN_METHOD(verifyJwtSignature:(NSDictionary *)request resolver:(RCTPromis
 @interface CodemagicPatchModule (CodemagicPatchLegacySelectors)
 
 - (void)getBootState:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject;
-- (void)fetchManifest:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject;
+- (void)fetchManifest:(NSDictionary *)request
+             resolver:(RCTPromiseResolveBlock)resolve
+             rejecter:(RCTPromiseRejectBlock)reject;
 - (void)getDeviceId:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject;
 - (void)getPackageMetadata:(NSString *)packageHash
                   resolver:(RCTPromiseResolveBlock)resolve
@@ -50,6 +54,12 @@ RCT_EXTERN_METHOD(verifyJwtSignature:(NSDictionary *)request resolver:(RCTPromis
              resolver:(RCTPromiseResolveBlock)resolve
              rejecter:(RCTPromiseRejectBlock)reject;
 - (void)confirmPendingUpdate:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject;
+- (void)setPackageDeploymentKey:(NSDictionary *)request
+                       resolver:(RCTPromiseResolveBlock)resolve
+                       rejecter:(RCTPromiseRejectBlock)reject;
+- (void)discardPendingUpdate:(NSDictionary *)request
+                    resolver:(RCTPromiseResolveBlock)resolve
+                    rejecter:(RCTPromiseRejectBlock)reject;
 - (void)stageEmbeddedRevert:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject;
 - (void)clearUpdatesForTests:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject;
 - (void)reloadBundle:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject;
@@ -79,6 +89,10 @@ static NSMutableDictionary *CodemagicPatchPendingMetadataDictionary(
   if (signatureVerified.has_value()) {
     dictionary[@"signatureVerified"] = @(*signatureVerified);
   }
+  std::optional<double> releasedAt = metadata.releasedAt();
+  if (releasedAt.has_value()) {
+    dictionary[@"releasedAt"] = @(*releasedAt);
+  }
   return dictionary;
 }
 
@@ -89,9 +103,16 @@ static NSMutableDictionary *CodemagicPatchPendingMetadataDictionary(
   [self getBootState:resolve rejecter:reject];
 }
 
-- (void)fetchManifest:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+- (void)fetchManifest:(JS::NativeCodemagicPatch::NativeFetchManifestRequest &)request
+              resolve:(RCTPromiseResolveBlock)resolve
+               reject:(RCTPromiseRejectBlock)reject
 {
-  [self fetchManifest:resolve rejecter:reject];
+  NSMutableDictionary *dictionary = [NSMutableDictionary new];
+  NSString *deploymentKey = request.deploymentKey();
+  if (deploymentKey != nil) {
+    dictionary[@"deploymentKey"] = deploymentKey;
+  }
+  [self fetchManifest:dictionary resolver:resolve rejecter:reject];
 }
 
 - (void)getDeviceId:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
@@ -121,6 +142,7 @@ static NSMutableDictionary *CodemagicPatchPendingMetadataDictionary(
     @"packageHash" : request.packageHash(),
     @"artifactType" : request.artifactType(),
     @"url" : request.url(),
+    @"deploymentKey" : request.deploymentKey(),
     @"metadata" : CodemagicPatchPendingMetadataDictionary(request.metadata())
   }];
   std::optional<double> expectedBytes = request.expectedBytes();
@@ -135,7 +157,8 @@ static NSMutableDictionary *CodemagicPatchPendingMetadataDictionary(
                reject:(RCTPromiseRejectBlock)reject
 {
   NSMutableDictionary *dictionary = [NSMutableDictionary dictionaryWithDictionary:@{
-    @"packageHash" : request.packageHash()
+    @"packageHash" : request.packageHash(),
+    @"deploymentKey" : request.deploymentKey()
   }];
   [self installUpdate:dictionary resolver:resolve rejecter:reject];
 }
@@ -143,6 +166,25 @@ static NSMutableDictionary *CodemagicPatchPendingMetadataDictionary(
 - (void)confirmPendingUpdate:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
 {
   [self confirmPendingUpdate:resolve rejecter:reject];
+}
+
+- (void)setPackageDeploymentKey:(JS::NativeCodemagicPatch::NativeSetPackageDeploymentKeyRequest &)request
+                        resolve:(RCTPromiseResolveBlock)resolve
+                         reject:(RCTPromiseRejectBlock)reject
+{
+  [self setPackageDeploymentKey:@{
+    @"packageHash" : request.packageHash(),
+    @"deploymentKey" : request.deploymentKey()
+  } resolver:resolve rejecter:reject];
+}
+
+- (void)discardPendingUpdate:(JS::NativeCodemagicPatch::NativeDiscardPendingUpdateRequest &)request
+                     resolve:(RCTPromiseResolveBlock)resolve
+                      reject:(RCTPromiseRejectBlock)reject
+{
+  [self discardPendingUpdate:@{
+    @"packageHash" : request.packageHash()
+  } resolver:resolve rejecter:reject];
 }
 
 - (void)stageEmbeddedRevert:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject

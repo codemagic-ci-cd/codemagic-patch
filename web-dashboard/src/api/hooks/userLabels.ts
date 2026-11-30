@@ -1,15 +1,17 @@
 // Resolve an opaque actor user-id (release.createdBy, job triggers, etc.) to a
 // human label. The release/app wire only carries the user id, but the team's
-// role bindings (already fetched by useTeamRole on every team route) expose
-// `{ id, email, displayName }` for each member — so this reuses that exact
-// query (same key → deduped, no extra request) to build an id → label map.
+// role bindings expose `{ id, email, displayName }` for each member — so this
+// reads that query (the Members screen's key, so the two share one fetch) to
+// build an id → label map.
 //
-// Resolution is best-effort: for viewer/developer roles the bindings list 403s
-// (the established RBAC pattern), and authors who have since left the team
-// won't be present either. Callers fall back to a shortened id in those cases.
+// Resolution is best-effort: the bindings list needs `iam.manage`, so it is
+// read only for a caller the server grants it, and authors who have since left
+// the team won't be present either. Callers fall back to a shortened id in
+// those cases.
 
 import { useCallback, useMemo } from "react";
 
+import { useTeamRole } from "../../rbac/useTeamRole";
 import { useRoleBindings } from "./iam";
 
 /**
@@ -20,7 +22,10 @@ import { useRoleBindings } from "./iam";
 export function useUserLabel(
   teamId: string,
 ): (userId: string | null) => string | null {
-  const bindingsQuery = useRoleBindings(teamId);
+  // The same gate as every other consumer, so a grant the server has since
+  // refused (403/404 on a refetch) stops the request too.
+  const canManageMembers = useTeamRole(teamId).can("iam.manage");
+  const bindingsQuery = useRoleBindings(teamId, { enabled: canManageMembers });
 
   const labelsById = useMemo(() => {
     const map = new Map<string, string>();

@@ -2,11 +2,12 @@
 title: Fingerprinting
 description: >-
   How native fingerprints block incompatible OTAs, how to register each store
-  binary with a disabled release, and how to read the fingerprint a build
+  binary with cmpatch binary register, and how to read the fingerprint a build
   recorded.
 llmsDescription: >-
-  Fingerprint mismatch blocking, first-write registry, disabled store-build
-  seed, optional expansion, build-time record and fingerprint --artifact.
+  Fingerprint mismatch blocking, cmpatch binary register/list/remove,
+  which releases a registered version receives, build-time record and
+  fingerprint --artifact.
 sidebar_custom_props:
   sdk: react-native
 ---
@@ -15,7 +16,7 @@ sidebar_custom_props:
 
 # Fingerprinting
 
-A fingerprint is a hash of the native code in your project. `cmpatch` computes it at release time, and Patch records the first value it sees for each deployment and binary version. A native build can also record it inside the app, so you can read it back from the binary later ([Recorded at build time](#recorded-at-build-time)).
+A fingerprint is a hash of the native code in your project. `cmpatch` computes it at release time, and Patch records a fingerprint per deployment and binary version—either registered explicitly from a store build with `cmpatch binary register`, or inferred from the first release targeting that version. A native build can also record it inside the app, so you can read it back from the binary later ([Recorded at build time](#recorded-at-build-time)).
 
 It is a compatibility signal. Matching fingerprints should mean compatible native code but are not a 100% guarantee.
 
@@ -68,19 +69,19 @@ module.exports = { preset: 'strict' };
 
 If a new release's fingerprint disagrees with the value already stored for that binary version, the current CLI and dashboard block the publication. The block is designed to stop accidental incompatibilities, and you can override it once you have checked that the release targets the intended native binary:
 
-- In a terminal, `cmpatch release-react` and `cmpatch release create` show the stored and release fingerprints and ask you to confirm before they retry.
-- In CI, or with `--yes`, there is no prompt: the command fails with a hint. Pass `--allow-fingerprint-mismatch` to publish anyway.
+- In a terminal, `cmpatch release-react` and `cmpatch release create` show the stored and release fingerprints (with source and engine when recorded) and ask you to confirm before they retry.
+- In CI, or with `--yes`, there is no prompt: the command fails with a hint. If the stored fingerprint is wrong, register the built store artifact with `cmpatch binary register --artifact <path>` (add `--force` to replace a registered value). Otherwise, pass `--allow-fingerprint-mismatch` to publish anyway.
 
-Patch never replaces a stored value, so the override does not clear a disagreement: every later release to that binary version is blocked again, and releases with the new value do not [expand](#expansion) to it. When the native code really changed, ship a new binary version instead.
+Overriding a disagreement does not replace the stored value: every later release to that binary version is blocked again, and releases with the new value do not [expand](#expansion) to it. Registering a binary replaces an inferred value automatically, and `--force` replaces an existing registered value. When a correction withdraws a previously published release from a binary version, devices running it move to the next eligible release for that version, which can be an older one, or revert to the embedded bundle when none is left. The next compatible release reaches them either way. When the native code really changed for users in the field, ship a new binary version instead.
 
-**Upgrading the SDK is such a change**, like upgrading any other native dependency. The upgrade to 0.8.0 or later also moves the project onto the SDK's engine, which gives the same native code a different fingerprint than the CLI's own engine did. Plan the upgrade this way:
+**Upgrading the SDK is such a change**, like upgrading any other native dependency. The upgrade to 0.8.0 or later also moves the project onto the SDK's engine, which gives the same native code a different fingerprint than the CLI's own engine did. When the stored and release fingerprints came from different engines, Patch notes that the native code may be unchanged. Plan the upgrade this way:
 
 - Update `cmpatch` to 0.11.0 or later first. An older `cmpatch` does not use the SDK's engine, and records its own engine's value for the binary version you release to.
 - In a bare project, run `cmpatch wire` with the upgrade, before the store build. The [build metadata step](/docs/setup/native-setup#build-metadata-step) it adds or updates is part of the native project, so running wire on its own later changes the fingerprint once more.
 - In a bare project that uses CocoaPods, run `pod install` with the upgrade and commit `Podfile.lock`. The lockfile names the SDK version, so installing pods later changes the fingerprint once more.
-- Ship the upgrade as a new binary version. Its first release records the new value.
-- Keep releasing to earlier binary versions from a branch that still has the older SDK. Their stored values came from the CLI's own engine, which that branch still uses.
-- Do not use `--allow-fingerprint-mismatch` to get past the change, for the reason above. The CLI's hint offers the flag for every mismatch; it fits a stored value you have checked and know to be wrong, not an upgrade.
+- Ship the upgrade as a new binary version and register the built artifact with `cmpatch binary register --artifact <path>`.
+- Keep releasing to earlier binary versions from a branch that still has the older SDK (or register their store artifact if their stored value was wrong).
+- Do not use `--allow-fingerprint-mismatch` as a substitute for registering the shipped binary or shipping a new binary version.
 
 In an Expo project whose config or config plugins import ES modules, the value can also differ between Node.js major versions, so build and release such an app with the same one.
 
@@ -89,30 +90,49 @@ In an Expo project whose config or config plugins import ES modules, the value c
 
 The SDK usually only installs a release whose target binary version matches the running app. Fingerprint expansion is the exception: the worker also publishes that release to other binary versions that already recorded the same fingerprint.
 
-Store builds that share native code can therefore receive the same OTA without you targeting each binary version by hand.
+Store builds that share native code can therefore receive the same OTA without you targeting each binary version by hand. Fingerprint expansion for a newly registered binary version only includes releases created at or after its build time (or registration time when the artifact has no build time), so registering a new store build does not pull older updates onto it; releases that explicitly target that binary version are unaffected, and registering the same fingerprint again does not move that cutoff.
 
 
 ## Register each store build
 
-Fingerprint checks rely on having a baseline for that binary version for further releases to check against.
+Requires `cmpatch` 0.12.0 or later and Patch server 0.12.0 or later.
 
-On each store (or production-track) build, from the same commit as the published binary, create a disabled release on the deployment those devices use:
+**Patch treats the last build registered for a version as the one users have.** Register each store build from the built `.ipa`, `.xcarchive`, `.apk`, or `.aab` so Patch records the exact version, build number, build time, and native fingerprint from the binary itself:
 
 ```bash
-cmpatch release-react \
-  --platform ios \
-  --deployment Production \
-  --disabled \
-  --yes
+cmpatch binary register \
+  --app MyApp-iOS --deployment Production \
+  --artifact build/MyApp.ipa
 ```
 
-Using `--disabled` means the release is stored on the server and the fingerprint is recorded, but devices do not download it. Later OTA releases to that binary can then be checked against the fingerprint.
+Inside a project set up with `cmpatch init`, you can omit `--app`: `cmpatch` takes the app for the artifact's platform from the project config.
 
-For targeting and promotion, see [Releasing updates](/docs/using-patch/releasing-updates).
+The registration also carries the JS bundle the store build embedded, read from the artifact and checked against its build record. Patch then builds each later release of that version as a patch from it, and a device on that build gets its first update as a patch instead of the full bundle. That needs both the registration and `@codemagic/react-native-patch` 0.9.0 or later in the store build; a build made with an earlier SDK asks for a full bundle. While a version has no registered build, `release-react` and `release create` print the warning `embedded_bundle_not_registered`. Pass `--embedded-bundle off` to register the fingerprint alone.
+
+On Android, the app's images are not part of the embedded bundle (the build compiles them into Android resources), so the first patch carries every image in full and saves only the JS part. For an app with 500 KB of images, the first patch was about half the size of the full bundle; later patches carry only what changed.
+
+A build made before SDK 0.8.0, or before `cmpatch wire` added the build step, has no build record, so `cmpatch` cannot read a fingerprint from it and does not compute one from your checkout in its place. To register such a build, add `--fingerprint <hash>` with the value for its native code, for example what `cmpatch fingerprint --platform ios` prints at the commit it was built from.
+
+In CI, add `--yes`. Without `--yes`, `cmpatch binary register` runs a dry run first, shows which releases will start or stop serving each version, and asks to confirm. To inspect or clean up entries:
+
+```bash
+cmpatch binary list --platform ios
+cmpatch binary remove --platform ios --target-binary-version 1.0.0
+```
+
+`--platform` uses the app and deployment that `cmpatch init` saved for that platform. Anywhere else, name both: `--app MyApp-iOS --deployment Production`.
+
+- Registering replaces an `inferred` value without `--force`. Replacing a different `registered` fingerprint requires `--force`, and so does replacing a different registered embedded bundle. Two builds of the same version have different embedded bundles whenever their JS differs, even with the same native code, so registering every build of a version gets a `409` on the second one. Register the build you upload to the store, or use `--force` where each build is meant to replace the last.
+- **One platform per deployment:** iOS and Android builds go to separate apps, so a deployment holds the builds of one platform. Registering an artifact of the other platform is refused, and `--force` replaces only the entry of the same version: check `--app` and `--deployment`, or remove the entry that was registered by mistake with `cmpatch binary remove`.
+- **One fingerprint per binary version:** Patch stores one fingerprint per deployment and binary version. Two store builds of the same version with different native code cannot both be served accurately; the registry holds the last build registered, and devices on the other build would receive releases built for different native code. Use `--force` on test tracks where no store user is on that version, when a build was rejected in store review and rebuilt under the same version before reaching users, or when intentionally replacing a broken registration.
+
+For CI pipeline shapes (release-only vs test-build pipelines), see [CI integration](/docs/using-patch/ci-integration#register-store-builds-in-ci). For targeting and promotion, see [Releasing updates](/docs/using-patch/releasing-updates).
 
 ## Recorded at build time
 
-With SDK 0.8.0 or later [wired in](/docs/setup/native-setup#build-metadata-step), every native build runs a step named `Codemagic Patch build metadata` that writes `CodemagicPatchBuild.json` into the app: inside the `.app` on iOS, under `assets/` on Android. It records the project's native fingerprint at build time and, for a build that embeds its JS bundle, a hash of that bundle and the list of files it covers (the bundle file, plus its assets on iOS). Nothing in Patch reads the file when you publish or on the device; it is there so you can tell which native code and which JS a binary was built with, without the checkout it came from.
+With SDK 0.8.0 or later [wired in](/docs/setup/native-setup#build-metadata-step), every native build runs a step named `Codemagic Patch build metadata` that writes `CodemagicPatchBuild.json` into the app: inside the `.app` on iOS, under `assets/` on Android. It records the project's native fingerprint at build time and, for a build that embeds its JS bundle, a hash of that bundle and the list of files it covers (the bundle file, plus its assets on iOS). It is there so you can tell which native code and which JS a binary was built with, without the checkout it came from.
+
+From SDK 0.9.0 the record also holds a build time: when the step last wrote the record, which is the time of the build for a clean build such as a CI build. A rebuild that changes neither the native fingerprint nor the JS bundle keeps the earlier time. On the device, the React Native SDK reads it and skips a release made before the build, because the binary already embeds newer JS ([A new build of the same version](/docs/using-patch/releasing-updates#a-new-build-of-the-same-version)).
 
 A development build that loads its JS from Metro records the fingerprint but no embedded bundle hash. If the step cannot compute the record, a build that embeds its JS bundle fails with the cause, and a development build served by Metro prints the cause as a warning and builds without the file. Neither packages a stale or empty record. The step adds about 0.6 to 1.3 seconds to a build, nearly all of it computing the fingerprint (measured on a React Native 0.84 app).
 
@@ -129,7 +149,9 @@ cmpatch fingerprint --artifact build/MyApp.ipa --format text
 ```text
 Platform              ios
 Binary version        1.0.0
+Build number          42
 Build metadata        present
+Build time            2026-11-19T08:30:00.123Z
 Fingerprint           9cc482e98159a5cfb4d88ee4dd0d47671548bd8f
 Fingerprint engine    @expo/fingerprint@0.21.9 codemagic-patch-rules@1 version-normalization@1
 Embedded bundle hash  ac720b8fb618…44e95154

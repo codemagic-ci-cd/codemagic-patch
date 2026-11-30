@@ -155,14 +155,17 @@ export async function fetchGitHubUserByLogin(
   };
 }
 
-export async function fetchVerifiedPrimaryEmail(
+export async function fetchVerifiedEmails(
   fetchImpl: typeof globalThis.fetch,
   apiBaseUrl: string,
   accessToken: string,
 ): Promise<
   | {
       outcome: "success";
+      /** Verified primary — becomes the Patch account email. */
       email: string;
+      /** Every verified address on the GitHub account (includes primary). */
+      verifiedEmails: string[];
     }
   | {
       outcome: "email_scope_required";
@@ -196,15 +199,15 @@ export async function fetchVerifiedPrimaryEmail(
     return providerError("GitHub email lookup returned an invalid response");
   }
 
-  const primary = body.find(
-    (email) =>
-      email.primary === true &&
-      email.verified === true &&
-      typeof email.email === "string" &&
-      email.email.length > 0,
+  const verified = body.filter(
+    (entry): entry is GitHubEmailResponse & { email: string } =>
+      entry.verified === true &&
+      typeof entry.email === "string" &&
+      entry.email.length > 0,
   );
+  const primary = verified.find((entry) => entry.primary === true);
 
-  if (!primary || typeof primary.email !== "string") {
+  if (!primary) {
     return {
       outcome: "verified_email_required",
     };
@@ -213,6 +216,7 @@ export async function fetchVerifiedPrimaryEmail(
   return {
     email: primary.email,
     outcome: "success",
+    verifiedEmails: verified.map((entry) => entry.email),
   };
 }
 

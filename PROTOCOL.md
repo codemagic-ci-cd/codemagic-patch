@@ -23,8 +23,8 @@ All paths below are relative to the configured download base URL. The download b
 
 This origin is named independently on each side but must hold the same value: the client SDK's `CodemagicPatchDownloadBaseUrl` native resource equals the server's `PUBLIC_BASE_URL` (byte-equal apart from an optional trailing slash). Because it is a storage/CDN origin, the value may include a bucket or path prefix (for example `/codemagic-patch`); the client appends the paths below to it. The separate `CodemagicPatchApiUrl` resource instead points at the API server origin (the server's `SERVER_URL`): the SDK appends `/v1/...` to it, so it takes the bare origin with no path.
 
-- Manifest (primary, OTA-active device): `/{deployment_key}/{binary_version}/{current_package_hash}/manifest.json`
-- Manifest (fallback, embedded-bundle device): `/{deployment_key}/{binary_version}/manifest.json`
+- Manifest (primary, by the device's current package hash): `/{deployment_key}/{binary_version}/{current_package_hash}/manifest.json`
+- Manifest (fallback, by binary version): `/{deployment_key}/{binary_version}/manifest.json`
 - Deployment metadata: `/{deployment_key}/meta.json`
 - Full bundle artifact: `/{deployment_key}/{binary_version}/{target_package_hash}/bundle.tar.zst`
 - Patch artifact: `/{deployment_key}/{binary_version}/{target_package_hash}/patches/{from_package_hash}.zst`
@@ -33,7 +33,7 @@ Definitions:
 
 - `deployment_key`: deployment identifier used by the client SDK
 - `binary_version`: path-safe app-store binary version token such as `1.0.0`, `1.2`, or `2024.06`; not required to be semver. Ordered by numeric-dotted precedence for the store-update hint (see `meta.json` › Version Comparison); opaque tokens are incomparable.
-- `current_package_hash`: deterministic hash of the package currently active on the device
+- `current_package_hash`: deterministic hash of the package currently active on the device: the running OTA package, or, on the embedded bundle, the embedded hash the app's build record names (see [Path Rule](#path-rule-1))
 - `target_package_hash`: deterministic hash of the effective OTA target release
 - `from_package_hash`: source package hash used when generating a patch artifact
 
@@ -92,22 +92,30 @@ If either token is **not comparable** (a non-numeric lead such as `latest`/`v2`,
 
 ### Path Rule
 
-Two manifest path patterns are defined. The client selects one based on whether an OTA package is currently active on the device.
+Two manifest path patterns are defined. The client asks the primary path when it knows the hash of the bundle it runs: the running OTA package's hash, or the embedded hash of the app's build record. It asks the fallback path otherwise, and after a primary answer that names no manifest.
 
-Primary — OTA-active device:
+Primary — OTA-active device, or embedded-bundle device with a usable build record:
 
 - `/{deployment_key}/{binary_version}/{current_package_hash}/manifest.json`
 - Keyed by the device's current package hash, not by the target hash.
-- The server pre-generates these manifests for known `current_package_hash` values in a given deployment/binary-version chain, enabling per-baseline patch selection.
+- The server pre-generates these manifests for known `current_package_hash` values in a given deployment/binary-version chain, enabling per-baseline patch selection. A hash stays known for a binary version after its release stops reaching that version (disabled, moved to another binary version, or withdrawn by a fingerprint correction), so a device still running it keeps receiving a current manifest.
+- The hash of a binary's embedded bundle is such a value when the build was registered with its embedded bundle and the binary version has a release that is not older than that build (see [Releases Older Than the Binary](#releases-older-than-the-binary)). The server then pre-generates a manifest at that hash, with patches built from the registered bundle. A build that was not registered has no manifest there.
 - A 404 on this path signals "no pre-generated manifest for this specific hash" and the client retries with the fallback path.
 
-Fallback — embedded-bundle device or primary 404:
+The embedded hash. A device running its embedded bundle uses the primary path at `embeddedPackageHash` when the app's build record (`CodemagicPatchBuild.json`, `specs/build-metadata.md`) holds a usable embedded pair: `embeddedPackageHash` is 64 lowercase hexadecimal characters, and `embeddedFiles` is a non-empty list of relative paths that pass the path test of `specs/build-metadata.md` §8. A record without a usable pair, or no record, gives no embedded hash, and the device uses the fallback path directly. The device never hashes its embedded tree; the hash comes from the record. For the request at the embedded hash only:
+
+- A `403` is read as a `404`. Object storage that grants anonymous reads without listing (an S3 bucket with `s3:GetObject` and no `s3:ListBucket`) answers `403` for a key that does not exist. A `403` at a running package's hash, or at the fallback path, stays an error.
+- After a `404` or `403` the device remembers what the fallback path answered then: the HTTP status, and for a `2xx` a SHA-256 of the body bytes as received. While the fallback path keeps giving that answer, the device asks the fallback path alone. When the answer changes (a new release, a rollout change), it asks at the embedded hash again. A `2xx` at the embedded hash deletes the memory. If that second request fails (a network error, or a status other than `2xx`, `404` and `403`), the device uses the fallback answer it already read and keeps the memory, so the next check asks at the embedded hash again. The memory is `state/embedded-manifest.json` (see [On-Device Package Layout](#on-device-package-layout)).
+- A manifest read at the embedded hash keeps its `patch_url`. Its patches are built from the registered embedded bundle.
+- A target equal to the embedded hash is a no-op while no OTA package is running and none is pending, on both paths: the device already runs those bytes. With a pending package, the target is installed like any release.
+
+Fallback — device with no known hash, or primary 404:
 
 - `/{deployment_key}/{binary_version}/manifest.json`
 - Keyed only by `deployment_key` and `binary_version`; no `current_package_hash` segment.
-- The embedded binary bundle is **not** hash-identified to the server. Devices running the embedded bundle (fresh install, or reverted-to-embedded) use this path directly without attempting the primary.
+- Devices running the embedded bundle (fresh install, or reverted-to-embedded) with no usable embedded hash use this path directly without attempting the primary. A device with a usable embedded hash uses it after a `404` or `403` at that hash, and alone while its remembered answer holds (see the embedded hash rules above).
 - Response contract: the server returns the latest healthy OTA for `{deployment_key, binary_version}` using the same selection logic as the primary path (rollout, disabled-release handling, `previous_package_info` semantics).
-- **Responses on this path MUST omit `patch_url` (both on the root target and within `previous_package_info`).** The server has no baseline to diff against, so the client MUST apply a full-bundle update. Any `patch_url` present on a fallback-path response is a protocol violation and must be ignored by the client.
+- **Responses on this path MUST omit `patch_url` (both on the root target and within `previous_package_info`).** The path carries no hash, so the server cannot tell which bundle the device runs and has no baseline to diff against; the client MUST apply a full-bundle update. Any `patch_url` present on a fallback-path response is a protocol violation and must be ignored by the client.
 - A 404 on this path signals "no healthy OTA exists for this `binary_version` in this deployment" and is treated by the client as a no-op (stay on the current package).
 - If no healthy OTA exists, the server may instead return `{ "target_package_hash": null }` to explicitly mark the binary bundle as authoritative — same sentinel semantics as the primary path.
 
@@ -125,6 +133,7 @@ Fallback — embedded-bundle device or primary 404:
   "release_notes": "Bug fixes and performance improvements",
   "rollout_percentage": 100,
   "signature": "jwt-string",
+  "released_at": "2026-11-19T09:17:53.514Z",
   "previous_package_info": {
     "release_label": "v2",
     "package_hash": "sha256-hex-string",
@@ -135,7 +144,8 @@ Fallback — embedded-bundle device or primary 404:
     "is_mandatory": false,
     "release_notes": "Initial release",
     "rollout_percentage": 100,
-    "signature": "jwt-string"
+    "signature": "jwt-string",
+    "released_at": "2026-11-12T16:02:10.087Z"
   }
 }
 ```
@@ -156,16 +166,57 @@ Fallback — embedded-bundle device or primary 404:
 - `patch_size` is optional and may be omitted when no patch is advertised or
   when the server does not know the patch size yet.
 - `signature` is present only when the effective target release carries a code-signing signature.
+- `released_at` is the time the target release was created, as an ISO 8601 UTC
+  string with millisecond precision (`2026-11-19T09:17:53.514Z`). It is present
+  when `target_package_hash` is non-null and omitted when the target is the
+  embedded binary. Inside `previous_package_info` it is that predecessor
+  release's own creation time. A promote or a rollback creates a new release,
+  so it carries the time of the promote or rollback, not the time of the
+  release whose bundle it reuses. `released_at` is not covered by `signature`.
 - `previous_package_info` is present only when the effective latest target has a published, non-disabled predecessor in the same deployment + binary-version chain.
 
 ### Behavioral Rules
 
 - `previous_package_info` refers to the immediate predecessor of the latest effective release, not the predecessor of `current_package_hash`.
-- If `target_package_hash == current_package_hash`, the client must treat the manifest as a no-op.
+- If `target_package_hash == current_package_hash`, the client must treat the manifest as a no-op, unless that release is older than the binary (see [Releases Older Than the Binary](#releases-older-than-the-binary)).
 - If rollout excludes the latest target and `previous_package_info` exists, the client may use `previous_package_info` as the fallback candidate.
 - `previous_package_info` mirrors the root manifest descriptor so the client can use it without making an extra request.
 - `is_mandatory` is already resolved by the server. The server may convert an optional target to mandatory if any intermediate release in the upgrade chain is mandatory.
 - `patch_size` is informational in MVP and must not be treated as an install blocker.
+
+### Releases Older Than the Binary
+
+The binary's build time is the `buildTime` member of `CodemagicPatchBuild.json`,
+the build record the SDK embeds in the app (`specs/build-metadata.md` §2 says
+where: at the app root for React Native, in the web directory for Capacitor):
+a positive integer of Unix milliseconds, set when the SDK wrote the record. A
+record without the member, or with any other value there, has no known build
+time.
+
+- A release is **older than the binary** when both its `released_at` and the
+  binary's build time are known and `released_at` is strictly earlier than the
+  build time. Equal times are not older.
+- The client treats a root target that is older than the binary like
+  `target_package_hash: null`: the embedded bundle is the right one. Nothing is
+  downloaded, and a device running an OTA package reverts to the embedded
+  bundle. The client checks this before rollout, because the root is the
+  newest release and everything else for that binary version is older still.
+  So it holds for a device outside the rollout, with or without
+  `previous_package_info`, and when the root is the package the device is
+  already running.
+- When the root is not older but rollout excludes the device, the same rule
+  applies to `previous_package_info`, the release that device would take.
+- An OTA package already on the device whose stored release time is older than
+  the binary's build time is not boot-eligible, the same as a package from
+  another binary version.
+- If `released_at` or the build time is unknown (absent, or not parseable), the
+  client behaves as if neither existed. The exception, in the React Native SDK,
+  is an OTA package already on the device with no stored release time: when the
+  build time is known, it stays boot-eligible only on the build that installed
+  it.
+- The React Native and Capacitor SDKs apply these rules. For a Capacitor app
+  the build time is the time `npx cap copy` or `npx cap sync` last copied the
+  web build, which precedes the native build.
 
 ## Artifact and Directory Contract
 
@@ -228,8 +279,12 @@ codemagic-patch/
       update.json
   state/
     state.json
+    embedded-manifest.json
   downloads/
   tmp/
+    {target_package_hash}/
+      embedded/contents/
+      contents/
 ```
 
 Rules:
@@ -238,6 +293,8 @@ Rules:
 - `update.json` lives next to `contents/`, outside the hashed subtree.
 - `state/state.json` is a single JSON file holding the on-device package lifecycle state; it is rewritten atomically as a whole file (write-to-temp-then-rename) on every change. Its field schema is owned by the client on-device storage spec.
 - Hash verification and patch application operate on `contents/` only.
+- `state/embedded-manifest.json` is the memory of the embedded hash path (see [Path Rule](#path-rule-1)): the deployment key, the binary version, the embedded hash, and the fallback path's answer (status, and `body_sha256` for a `2xx`, otherwise null). A memory for another deployment key, binary version or embedded hash is ignored and overwritten. It is not part of `state.json`.
+- `tmp/{target_package_hash}/embedded/contents/` holds a copy of the files the build record lists, staged as the source tree of a patch from the embedded bundle. `tmp/{target_package_hash}` is removed when the install ends, whether it succeeded or failed, and when it starts.
 
 ### Full Bundle Archive Contract
 
@@ -332,7 +389,7 @@ decompression on every client.
 
 - Patch files are self-contained HDiffPatch directory-diff containers (`hdiffz` directory diff, single-compressed-diff layout, internal zstd codec, fadler64 checksum). The container is **not** a standalone zstd frame: it begins with the HDiffPatch directory-diff magic, and the zstd-compressed diff stream lives *inside* the container. The `.zst` suffix on the patch path therefore denotes this internal codec, not an outer zstd wrapper.
 - The client applies the container directly with `hpatchz` (built with the zstd decompression plugin). There is **no** separate external zstd-decompression of the artifact before patch application; the internal zstd stream is decompressed inside `hpatchz` as part of applying the patch. (Contrast: the full-bundle artifact `bundle.tar.zst` *is* a real zstd frame and is zstd-decompressed before untar.)
-- Source tree: the current package `contents/` directory.
+- Source tree: the current package `contents/` directory. On the embedded bundle, a copy of the files the build record's `embeddedFiles` lists, read from the app (iOS: the app bundle, or `public/` in it for Capacitor; Android: the APK assets, under `public/` for Capacitor) into `tmp/{target_package_hash}/embedded/contents/`. Only the listed files are copied, and on iOS each name keeps the record's bytes. A listed file that is missing or is not a regular file fails the patch.
 - Target tree: the target package payload tree.
 - The client applies the patch into `tmp/{target_package_hash}/contents`, then verifies the resulting `contents/` subtree hash.
 - On hash mismatch or patch failure, the client falls back once to the full bundle.
@@ -343,10 +400,47 @@ decompression on every client.
 - The server and client treat the payload as an opaque directory tree.
 - Compatibility is determined by `binary_version`, fingerprint expansion, and package hash, not by bundle file extension.
 
+## Metric Event `Failed` Subtype
+
+A `Failed` metric event's `attributes.reason` names the coarse failure category
+(`client/specs/metrics/Spec.md` §`Failed` Event Reason Values). When a category
+encompasses distinct operational causes, `attributes.failure_subtype` carries a
+machine-readable sub-classification — for example, `crash_rollback` under
+`install_fail` when a bundle exhausts its launch-attempt budget without reaching
+`notifyAppReady()`.
+
+`attributes.failure_subtype` is distinct from `attributes.payload`:
+
+- `failure_subtype` refines *which kind* of failure happened so aggregates,
+  dashboards, and alerting scripts can count sub-categories (such as crash
+  rollbacks vs. other install failures) without inspecting raw events.
+- `attributes.payload` carries per-occurrence diagnostic details (`code`,
+  `message`, `android_previous_process_exit`) for drill-down inspection.
+
+Rules:
+
+- **Open value space:** the server enforces no closed enum on
+  `attributes.failure_subtype`. Readers (dashboards, CLIs, scripts) MUST
+  tolerate unknown values and display or pass them through verbatim.
+- **64-byte UTF-8 cap:** values must be non-empty strings at most **64 bytes**
+  of UTF-8. An absent value, an empty string (`""`), or a value whose UTF-8
+  length exceeds 64 bytes is normalized to unspecified (`NULL` in aggregates
+  and omitted from `failure_subtypes` in metrics JSON) without dropping the
+  `Failed` event.
+- **Historical rows:** rows folded before subtype tracking carry no subtype and
+  are omitted from `failure_subtypes` (their count still appears in
+  `failure_reasons`, so `sum(failure_subtypes[reason]) <= failure_reasons[reason]`).
+- **Unspecified counts:** metrics JSON also carries
+  `failure_subtype_unspecified_counts`, a reason → count map of each reason's
+  failures without a valid subtype (`failure_reasons[reason]` minus the sum of
+  `failure_subtypes[reason]`, the whole count for a reason with no subtypes).
+  Reasons with none are absent. Servers older than the field omit it, and readers
+  then compute the remainder themselves.
+
 ## Metric Event `Failed` Payload
 
 A `Failed` metric event names *which* failure class occurred through
-`attributes.reason` (taxonomy owned by `client/specs/metrics/Spec.md`). The
+`attributes.reason`. The
 reason alone is too coarse to act on: a deployment reporting 78 `network`
 failures gives an operator no way to tell a CDN 403 apart from a device that
 lost connectivity mid-download. `attributes.payload` carries the detail that
@@ -558,7 +652,9 @@ The payload is best-effort observability and must never cost the server a
   payload and **still persists the event**. A malformed detail blob must never
   turn into a dropped `Failed` event — the count matters more than the detail.
 - `attributes` is persisted verbatim, including the raw `payload` string, so a
-  payload the server could not decode stays recoverable for debugging.
+  payload the server could not decode stays recoverable for debugging. The one
+  exception is a raw `payload` the database cannot store (it holds a NUL or an
+  unpaired surrogate): the event is persisted without `payload`.
 - The server does not validate a payload against the reason that carried it. It
   stores what decoded and lets the breakdown surface whatever `code` arrived,
   so a reason starting to populate `code` never requires a server release

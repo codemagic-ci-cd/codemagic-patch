@@ -7,10 +7,18 @@
 
 import type { ApiTokenMetadata } from "../model/apiToken";
 import type { App } from "../model/app";
+import type { AppPlatform } from "../model/platform";
 import type { Deployment } from "../model/deployment";
 import type { RoleBinding, RoleDefinition, TeamInvitation } from "../model/iam";
 import type { ReleaseDelivery, ReleaseMetrics } from "../model/metrics";
-import type { Release, ReleaseJob } from "../model/release";
+import type {
+  BinaryVersionDeliveryChange,
+  BinaryVersionListEntry,
+  BinaryVersionReconcile,
+  BinaryVersionRecord,
+} from "../model/binaryVersion";
+import type { Release, ReleaseJob, ReleaseTarget } from "../model/release";
+import type { AutoDisablePolicyWire } from "./wire";
 import type { Team } from "../model/team";
 import type { User } from "../model/user";
 
@@ -27,6 +35,8 @@ export interface TeamCreateBody {
 export interface AppCreateBody {
   framework?: string;
   name: string;
+  /** Omitted: no platform. */
+  platform?: AppPlatform;
   require_code_signing?: boolean;
   team_id: string;
 }
@@ -38,6 +48,8 @@ export interface AppCreateBody {
  */
 export interface AppUpdateBody {
   name?: string;
+  /** `null` clears it. Allowed while the app has releases; they are not rechecked. */
+  platform?: AppPlatform | null;
   require_code_signing?: boolean;
 }
 
@@ -51,9 +63,10 @@ export interface DeploymentCreateBody {
   name: string;
 }
 
-/** `PATCH /v1/deployments/:deploymentId` */
+/** `PATCH /v1/deployments/:deploymentId` — at least one of `name` / `auto_disable`. */
 export interface DeploymentUpdateBody {
-  name: string;
+  auto_disable?: Partial<AutoDisablePolicyWire>;
+  name?: string;
 }
 
 /**
@@ -83,6 +96,7 @@ export interface ReleasePromoteBody {
 
 /** `POST /v1/deployments/:deploymentId/rollback` — omit the label to target the previous release. */
 export interface DeploymentRollbackBody {
+  expected_target_release_id?: string;
   target_release_label?: string;
 }
 
@@ -226,6 +240,21 @@ export interface ReleasesListResponse {
 export interface ReleaseReadResponse {
   release: Release;
   job: ReleaseJob | null;
+  targets: ReleaseTarget[];
+}
+
+/** `GET /v1/deployments/:deploymentId/binary-versions` */
+export interface BinaryVersionsListResponse {
+  binaryVersions: BinaryVersionListEntry[];
+}
+
+/** `DELETE /v1/deployments/:deploymentId/binary-versions/:binaryVersion[?dry_run=true]` */
+export interface BinaryVersionRemoveResponse {
+  previous: BinaryVersionRecord;
+  deliveryChanges: BinaryVersionDeliveryChange[];
+  job: ReleaseJob | null;
+  previewToken: string;
+  reconcile: BinaryVersionReconcile | null;
 }
 
 /** `PATCH /v1/releases/:releaseId` (200; a no-op patch returns 204 with no body). */
@@ -245,7 +274,10 @@ export type ReleaseCreationWarning =
       detail: string;
       binaryVersion: string;
       storedFingerprint: string;
+      storedSource?: "registered" | "inferred" | null;
+      storedEngine?: string | null;
       releaseFingerprint: string;
+      releaseEngine?: string | null;
     };
 
 /** `POST /v1/releases/:releaseId/promote` and `POST /v1/deployments/:deploymentId/rollback` (201). */
@@ -317,32 +349,43 @@ export interface InvitationsListResponse {
   invitations: TeamInvitation[];
 }
 
-/** `POST /v1/iam/role-bindings` — 201 when created, 200 when the binding already existed. `DELETE` returns 204. */
-export interface RoleBindingCreateResponse {
-  roleBinding: RoleBinding;
-}
-
 /**
  * `POST /v1/iam/invitations` — discriminated by `outcome`: `pending` (201 new /
  * 200 existing), or 200 when the email already has an account
  * (`accepted_existing_user`) or already holds the role (`already_granted`,
  * `invitation` is null). `DELETE /v1/iam/invitations/:id` returns 204.
+ * `created`: whether this call created something (an invitation, or a role
+ * binding for `accepted_existing_user`). Absent when the server did not say,
+ * which is not the same as false.
  */
 export type InvitationCreateResponse =
   | {
+      created?: boolean;
       invitation: TeamInvitation;
       outcome: "pending";
     }
   | {
+      created?: boolean;
       invitation: TeamInvitation;
       outcome: "accepted_existing_user";
       roleBinding: RoleBinding;
     }
   | {
+      created?: boolean;
       invitation: null;
       outcome: "already_granted";
       roleBinding: RoleBinding;
     };
+
+/**
+ * `POST /v1/iam/role-bindings` (201 when created, 200 when the binding already
+ * existed): the binding, and whether this call inserted it. `DELETE` returns
+ * 204.
+ */
+export interface RoleBindingCreateResponse {
+  created?: boolean;
+  roleBinding: RoleBinding;
+}
 
 export interface IamProvisionedUser {
   created: boolean;
@@ -456,6 +499,8 @@ export interface ServerStatusTopology {
 }
 
 export interface ServerStatus {
+  verdict?: "ok" | "failing";
+  warnings?: Array<{ code: string; detail: string }>;
   checks: ServerStatusChecks;
   topology: ServerStatusTopology;
   version: {
@@ -523,6 +568,7 @@ export type ProblemTypeSuffix =
   | "active-release-job"
   | "authentication-required"
   | "app-conflict"
+  | "binary-version-conflict"
   | "duplicate-release"
   | "fingerprint-disagreement"
   | "forbidden"
@@ -533,9 +579,11 @@ export type ProblemTypeSuffix =
   | "invitation-not-pending"
   | "invalid-status-transition"
   | "not-found"
+  | "platform-mismatch"
   | "release-conflict"
   | "role-not-supported"
   | "rollback-no-op"
+  | "rollback-target-changed"
   | "status-transition-conflict"
   | "team-conflict"
   | "last-owner"

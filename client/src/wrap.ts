@@ -57,9 +57,11 @@ function rootDisplayName(root: AnyRootComponent): string {
  * The root renders immediately; there is no built-in loading screen and the
  * update check never blocks the first frame. `sync()` is invoked from a mount
  * effect, never during module evaluation or render. ON_APP_RESUME also checks
- * on background/inactive-to-active transitions. Install options pass through
- * to `sync()`, whose defaults apply: ordinary updates install
- * ON_NEXT_RESTART, mandatory updates install IMMEDIATE.
+ * on background/inactive-to-active transitions. Every option except
+ * `checkFrequency` and `onSyncComplete`, including `deploymentKey`, passes
+ * through to each `sync()` call. Default install modes
+ * apply: ordinary updates install ON_NEXT_RESTART, and mandatory updates
+ * install IMMEDIATE.
  *
  * Because `sync()` begins by calling `notifyAppReady()`, mounting the wrapped
  * root is what acknowledges the running package as healthy. Apps that must
@@ -72,6 +74,17 @@ function rootDisplayName(root: AnyRootComponent): string {
  * Mode's double effect, a nested `wrap()`) into a `sync-in-progress` result
  * rather than a second update cycle.
  *
+ * `onSyncComplete` receives each of those `sync()` results, `sync-in-progress`
+ * included:
+ *
+ * ```tsx
+ * export default Patch.wrap(App, {
+ *   onSyncComplete: ({ failure }) => {
+ *     if (failure) log(`OTA sync failed: ${failure.code} ${failure.message}`);
+ *   },
+ * });
+ * ```
+ *
  * On web there is no native module and nothing to update, so the root is
  * returned as it is.
  */
@@ -83,10 +96,11 @@ export function wrap<C extends AnyRootComponent>(
 
   const {
     checkFrequency = CheckFrequency.ON_APP_START,
-    ...installOptions
+    onSyncComplete,
+    ...optionsForSync
   } = options ?? {};
   const syncOptions: SyncOptions | undefined = options
-    ? installOptions
+    ? optionsForSync
     : undefined;
   // The public signature keeps the root's concrete props and ref types; the
   // element factory below only needs to know it is rendering some component.
@@ -95,7 +109,7 @@ export function wrap<C extends AnyRootComponent>(
   const Wrapped = forwardRef<unknown, UnknownProps>(
     function PatchWrappedRoot(props, ref) {
       useEffect(() => {
-        void sync(syncOptions);
+        void sync(syncOptions).then(onSyncComplete);
         if (checkFrequency !== CheckFrequency.ON_APP_RESUME) return;
 
         let previousState = AppState.currentState;
@@ -105,7 +119,9 @@ export function wrap<C extends AnyRootComponent>(
             const returning =
               previousState === "background" || previousState === "inactive";
             previousState = nextState;
-            if (returning && nextState === "active") void sync(syncOptions);
+            if (returning && nextState === "active") {
+              void sync(syncOptions).then(onSyncComplete);
+            }
           },
         );
         return () => subscription.remove();

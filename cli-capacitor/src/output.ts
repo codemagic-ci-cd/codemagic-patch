@@ -1,4 +1,4 @@
-import type { ProblemDetails } from "./problem-details";
+import { getProblemTypeSuffix, type ProblemDetails } from "./problem-details";
 
 export type WritableStream = {
   isTTY?: boolean;
@@ -51,14 +51,20 @@ export function formatBytes(bytes: number): string {
 
 // The plain-text rendering of cli/src/output.ts `renderProblemDetails`
 // (@codemagic/patch-cli 0.4.0), without the colour palette.
-export function renderProblemDetails(problem: ProblemDetails): string {
+// `detailLines`, when given, stand in for the server's `detail`.
+export function renderProblemDetails(
+  problem: ProblemDetails,
+  detailLines?: readonly string[],
+): string {
   const lines: string[] = [];
   const title = typeof problem.title === "string" ? problem.title : "Request failed";
   const status = typeof problem.status === "number" ? ` (${problem.status})` : "";
 
   lines.push(`${title}${status}`);
 
-  if (typeof problem.detail === "string" && problem.detail.length > 0) {
+  if (detailLines !== undefined) {
+    lines.push(...detailLines);
+  } else if (typeof problem.detail === "string" && problem.detail.length > 0) {
     lines.push(problem.detail);
   }
 
@@ -70,13 +76,52 @@ export function renderProblemDetails(problem: ProblemDetails): string {
     lines.push(`Hint: ${problem.hint}`);
   }
 
-  const extraEntries = Object.entries(problem).filter(
-    ([key]) => !["detail", "hint", "status", "title", "type"].includes(key),
-  );
-
-  if (extraEntries.length > 0) {
-    lines.push(JSON.stringify(Object.fromEntries(extraEntries), null, 2));
+  // A registration conflict's members are the two registrations in full: the
+  // command words them as its detail lines, and `--format json` carries them.
+  if (getProblemTypeSuffix(problem.type) !== "binary-version-conflict") {
+    lines.push(
+      ...describeFields(
+        Object.entries(problem).filter(([key]) => !PROBLEM_HEADER_KEYS.includes(key)),
+        "",
+      ),
+    );
   }
 
   return lines.join("\n");
+}
+
+const PROBLEM_HEADER_KEYS = ["detail", "hint", "status", "title", "type"];
+
+/**
+ * One `key: value` line per value that is set; a nested record or list is
+ * indented under its key, and one with nothing set is left out with its key.
+ */
+function describeFields(
+  entries: readonly [string, unknown][],
+  indent: string,
+): string[] {
+  return entries.flatMap(([key, value]) => {
+    if (value === null || value === undefined) {
+      return [];
+    }
+    if (typeof value !== "object") {
+      return [`${indent}${key}: ${String(value)}`];
+    }
+    const nested = Array.isArray(value)
+      ? value.flatMap((item) => describeListItem(item, indent))
+      : describeFields(Object.entries(value), `${indent}  `);
+    return nested.length === 0 ? [] : [`${indent}${key}:`, ...nested];
+  });
+}
+
+function describeListItem(item: unknown, indent: string): string[] {
+  if (item === null || item === undefined) {
+    return [];
+  }
+  if (!isRecord(item)) {
+    return [`${indent}- ${typeof item === "object" ? JSON.stringify(item) : String(item)}`];
+  }
+  return describeFields(Object.entries(item), `${indent}  `).map((line, index) =>
+    index === 0 ? `${indent}- ${line.slice(indent.length + 2)}` : line,
+  );
 }

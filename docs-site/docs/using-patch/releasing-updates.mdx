@@ -81,7 +81,7 @@ From your React Native project root:
 cmpatch release-react --platform ios --deployment Staging --release-notes "Fix onboarding crash" --yes
 ```
 
-`release-react` bundles JS, resolves a target binary version, and uploads in one step.
+`release-react` bundles JS, resolves a target binary version, and uploads in one step. When you target a named app that records its platform (`--app` / `--app-id`, or a single app in `codemagic-patch.config.json`), `--platform` can be omitted; keeping it is also fine and is checked against the app. Projects linked to both an iOS and an Android app still pass `--platform` to select the app.
 
   </TabItem>
   <TabItem value="capacitor" label="Capacitor">
@@ -143,6 +143,8 @@ Test thoroughly before promoting. Typical checks:
 - Regression testing
 - Crash-free behavior on target devices
 - Compatibility with supported binary versions
+
+To let selected users on a Production binary test the Staging release before you promote it, see [Test a release in production with selected users](/docs/using-patch/preparing-for-production#test-with-selected-users).
 
 ### Step 3: Promote to Production
 
@@ -246,7 +248,7 @@ cmpatch release-react \
 
 `--target-binary-version` must be an exact version. Semantic ranges and wildcards (e.g. `^1.2.0`, `~1.2.0`) are rejected by both the CLI and the server.
 
-Only apps whose running binary version matches the release's target receive the update. One exception widens delivery automatically: the release is also published to other binary versions whose recorded native fingerprint matches, so store builds with identical native code receive the same update. See [Fingerprinting](/docs/using-patch/fingerprinting).
+Only apps whose running binary version matches the release's target receive the update. One exception widens delivery automatically: the release is also published to other binary versions whose recorded native fingerprint matches, so store builds with identical native code receive the same update. When a binary version is registered with `cmpatch binary register`, releases that reach it through a matching fingerprint only include ones created at or after its build; releases that target that version explicitly are not affected by registration. See [Fingerprinting](/docs/using-patch/fingerprinting).
 
   </TabItem>
   <TabItem value="capacitor" label="Capacitor">
@@ -264,6 +266,16 @@ Only apps whose binary version matches the target receive the update. Capacitor 
 
   </TabItem>
 </SdkTabs>
+
+### A new build of the same version {#a-new-build-of-the-same-version}
+
+From React Native SDK 0.9.0 and Capacitor SDK 0.2.0. A build records when it was made: on React Native the [build metadata step](/docs/setup/native-setup#build-metadata-step) writes the time during the native build, and on Capacitor the SDK writes it when `npx cap sync` copies the web build into the native project, and keeps that time when you sync the same web build again. A release made before a build is older than the JavaScript inside that build, so a device on that build does not download it. A device already running such a release goes back to the build's own bundle, by default on the next restart.
+
+So after you ship a new store build of the same version, its users run the JavaScript built into it until you release again. If that build does not contain your latest release, for example because it was built from an older commit, release again from the code those users should run.
+
+A build without that record, or made with an earlier SDK, receives every release, as before. So does every build while your server is older than 0.12.0, which sends no release time. After you upgrade the server, a release made before the upgrade gets its time at the next change in that deployment (a release, a promote, a rollback, or an edit to a release); until then new builds still receive it.
+
+On Capacitor, the first build you ship with SDK 0.2.0 is a special case: a device that already holds an update downloaded by the earlier SDK keeps running it on that build until you release again.
 
 ## Dry runs and inspection
 

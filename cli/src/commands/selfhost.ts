@@ -1,14 +1,15 @@
 /**
- * `cmpatch selfhost upgrade | backup | restore`, and the namespace's dispatch.
+ * `cmpatch selfhost upgrade | backup | restore`, and the
+ * namespace's dispatch.
  *
  * Every one of these is a thin wrapper: resolve the ssh target, pair if
  * needed, run the existing `scripts/selfhost/*.sh` over ssh, and render its
  * output. No script logic is reimplemented here. (A server recorded as a Fly
  * install has no ssh host; its upgrade runs through flyctl in
- * `flyMaintenance.ts`, its backup and restore in `flyBackup.ts`.) The
- * interactive layers are **selection and confirmation only**; every prompt
- * has a flag equivalent, and a non-interactive run behaves exactly like the
- * flags-only command it was before this namespace existed.
+ * `flyMaintenance.ts`, and its backup and restore in `flyBackup.ts`.) The interactive
+ * layers are **selection and confirmation only**; every prompt has a flag
+ * equivalent, and a non-interactive run behaves exactly like the flags-only
+ * command it was before this namespace existed.
  */
 
 import { mkdir, readdir, stat } from "node:fs/promises";

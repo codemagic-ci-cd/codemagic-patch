@@ -48,8 +48,9 @@ internal class CodemagicPatch(
     private val context: Context,
     private val storage: CodemagicPatchStorage = CodemagicPatchStorage(context),
     private val maxLaunchAttempts: Int = CodemagicPatchFailure.DEFAULT_MAX_LAUNCH_ATTEMPTS,
+    private val embeddedBundle: CodemagicPatchEmbeddedBundle = CodemagicPatchEmbeddedBundle.fromAssets(context),
 ) {
-    private val installer = CodemagicPatchPackageInstaller(storage)
+    private val installer = CodemagicPatchPackageInstaller(storage, embeddedBundle)
 
     private var bootSelection: CodemagicPatchBootSelection? = null
     private var cachedPreviousProcessExit: String? = null
@@ -274,6 +275,12 @@ internal class CodemagicPatch(
         return cachedPreviousProcessExit
     }
 
+    /**
+     * The embedded hash a check or a patch download uses: null while an OTA package
+     * runs, so a cold start on a package never reads the file list.
+     */
+    fun usableEmbeddedPackageHash(): String? = if (currentRunningPackageHash() == null) embeddedBundle.pair()?.packageHash else null
+
     fun getDeviceId(): String = storage.getDeviceId()
 
     fun binaryVersion(): String? =
@@ -374,16 +381,31 @@ internal class CodemagicPatch(
      * machine (restart suppression, install-mode gating) has had a say. See
      * specs/adr/0004-update-application-and-boot-selection.md.
      */
-    fun installUpdate(packageHash: String) {
+    fun installUpdate(
+        packageHash: String,
+        deploymentKey: String,
+    ) {
         val binaryVersion = binaryVersion() ?: error("binary version unavailable")
         installer.install(
             CodemagicPatchPackageInstaller.InstallContext(
                 packageHash = packageHash,
                 binaryVersion = binaryVersion,
+                deploymentKey = deploymentKey,
                 runningPackageHash = currentRunningPackageHash(),
             ),
         )
     }
+
+    /** The deployment key in the package's `update.json`, or null when it is missing or blank. */
+    fun packageDeploymentKey(packageHash: String): String? =
+        storage.packageMetadata(packageHash)?.optString("deployment_key")?.takeIf { it.isNotBlank() }
+
+    fun setPackageDeploymentKey(
+        packageHash: String,
+        deploymentKey: String,
+    ) = installer.setPackageDeploymentKey(packageHash, deploymentKey)
+
+    fun discardPendingUpdate(packageHash: String) = installer.discardPending(packageHash, currentRunningPackageHash())
 
     fun confirmPendingUpdate() {
         installer.confirmPending()
@@ -418,6 +440,7 @@ internal class CodemagicPatch(
     fun garbageCollectAfterActivation() = installer.garbageCollectSupersededPackages(currentRunningPackageHash())
 
     fun clearUpdatesForTests() {
+        storage.advanceClearGeneration()
         installer.clearForTests()
         bootSelection = null
     }

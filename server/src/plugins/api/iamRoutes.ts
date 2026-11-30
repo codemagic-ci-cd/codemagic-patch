@@ -43,7 +43,7 @@ import type {
 } from "./routeTypes";
 import {
   toInvitationWire,
-  toRoleBindingWire,
+  toListedRoleBindingWire,
   toRoleWire,
 } from "./wireSerializers";
 
@@ -109,7 +109,7 @@ export function registerIamRoutes(
 
       if (result.outcome === "found") {
         return {
-          role_bindings: result.roleBindings.map(toRoleBindingWire),
+          role_bindings: result.roleBindings.map(toListedRoleBindingWire),
         };
       }
 

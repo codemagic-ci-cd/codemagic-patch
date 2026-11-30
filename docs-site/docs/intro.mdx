@@ -11,11 +11,25 @@ description: >-
   server.
 llmsDescription: >-
   Docs home: React Native or Capacitor, then Local quickstart or Install.
-  Codemagic can also host Patch.
+  Codemagic can also host Patch. Install the Patch skill from
+  codemagic-ci-cd/codemagic-skills (prompts in this page's markdown twin).
+llmsAppendix: |
+  React Native:
+
+  ```text
+  Install the patch-react-native-setup skill from codemagic-ci-cd/codemagic-skills
+  ```
+
+  Capacitor:
+
+  ```text
+  Install the patch-capacitor-setup skill from codemagic-ci-cd/codemagic-skills
+  ```
 ---
 
-import CopyLlmsFullLink from '@site/src/components/CopyLlmsFullLink';
 import HomeFrameworkColumns from '@site/src/components/HomeFrameworkColumns';
+import LlmsAppendix from '@site/src/components/LlmsAppendix';
+import PatchSkillInstall from '@site/src/components/PatchSkillInstall';
 
 # Codemagic Patch
 
@@ -25,11 +39,12 @@ Self-hosted over-the-air updates for React Native and Capacitor. You run the Pat
 
 Prefer not to run a server? Codemagic can host Patch for you. See [Pricing](/docs/introduction/pricing#hosted-by-codemagic) or email [sales@codemagic.io](mailto:sales@codemagic.io).
 
-:::note[Using these docs with AI]
-Paste this `llms.txt` link into your agent so it can find the appropriate pages:
+## Install the Patch skill
 
-<CopyLlmsFullLink />
-:::
+Choose your framework, then paste this to your coding agent:
+
+<LlmsAppendix />
+<PatchSkillInstall />
 
 ## Help and support
 

@@ -44,6 +44,22 @@ cmpatch-capacitor release create --bundle-path www \
 The check runs in the CLI only. Do not change the target binary version of these releases in the [dashboard](/docs/using-patch/dashboard).
 :::
 
+## Register the store build
+
+Requires `cmpatch-capacitor` 0.5.0 or later, Patch server 0.12.0 or later, and a store build made with `@codemagic/capacitor-patch` 0.2.0 or later.
+
+Build the web app, run `npx cap sync`, and then build the native app: `npx cap sync` writes `CodemagicPatchBuild.json` into each platform's web directory after copying the web build, and a native build without a sync after the last web build carries the earlier build's record. `cmpatch-capacitor binary register` refuses an artifact without the record; run `cmpatch-capacitor doctor` or see [Native build fails in the build metadata step](/docs/troubleshooting#native-build-fails-in-the-build-metadata-step) (Capacitor tab) when it is missing.
+
+Register each build you upload to the store, from the built `.ipa`, `.apk`, `.aab` or `.xcarchive`:
+
+```bash
+cmpatch-capacitor binary register --artifact build/App.ipa --app MyApp-iOS --deployment Production
+```
+
+The registration carries the web build the binary ships with. Patch then builds each later release of that version as a patch from it, so a device on that build gets its first update as a patch of a few kilobytes instead of the whole web build. `release create` prints the warning `embedded_bundle_not_registered` while the target version has no registered build.
+
+One build is registered per version. Registering another build of the same version whose web build differs needs `--force`, so register the store build rather than every build. A deployment holds the builds of one platform: an Android build is refused in a deployment that has an iOS build of another version, with or without `--force`, so register each platform in its own app. Use `cmpatch-capacitor binary list` to inspect registered versions and `cmpatch-capacitor binary remove` to remove one; see [`cmpatch-capacitor binary`](/docs/reference/cli-reference#cmpatch-capacitor-binary). CI setup: [Register store builds in CI](/docs/using-patch/ci-integration#register-store-builds-in-ci).
+
 ## Use one CLI per deployment
 
 Publish to a Capacitor app's deployments with `cmpatch-capacitor` only. If another tool has already recorded a native fingerprint for a binary version, `cmpatch-capacitor` still publishes but prints a warning that the values differ.

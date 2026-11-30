@@ -2,9 +2,14 @@ import { Buffer } from "node:buffer";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 
+import { unzipSync } from "fflate";
 import { decompress as zstdDecompress } from "fzstd";
 
-import type { CommandDeps } from "./commands/shared";
+import { authenticatedRequest } from "./authenticatedRequest";
+import { readSdkDownloadBaseUrl } from "./commands/localConfig";
+import { buildApiUrl, type CommandDeps } from "./commands/shared";
+import { HttpStatusError } from "./http";
+import { HttpProblemError } from "./problem-details";
 import {
   buildDownloadUrl,
   fetchDeliveryBinary,
@@ -32,6 +37,8 @@ const BASE_FETCH_TIMEOUT_MS = 60_000;
 
 export type BaseBytecodeResolution =
   | { kind: "resolved"; path: string }
+  // The binary-version manifest names no release to align with.
+  | { kind: "no-predecessor"; reason: string }
   | { kind: "skipped"; reason: string };
 
 export type ResolveBaseBytecodeInput = {
@@ -76,14 +83,15 @@ export async function resolveBaseBytecode(
   }
 
   if (!manifest.ok) {
-    return skip(
-      manifest.status === 404
-        ? "no published predecessor for this binary version"
-        : `manifest request failed (HTTP ${manifest.status})`,
-    );
+    return manifest.status === 404
+      ? noPredecessor()
+      : skip(`manifest request failed (HTTP ${manifest.status})`);
   }
 
   const target = readManifestTarget(manifest.body);
+  if (target.kind === "no-predecessor") {
+    return noPredecessor();
+  }
   if (target.kind === "none") {
     return skip(target.reason);
   }
@@ -118,9 +126,17 @@ export async function resolveBaseBytecode(
     return skip("predecessor bundle is not Hermes bytecode");
   }
 
+  return stageBaseBytecode(entry, input);
+}
+
+/** Writes `bytes` as the base bytecode file of `input.platform` in `input.tempDir`. */
+export async function stageBaseBytecode(
+  bytes: Uint8Array,
+  input: Pick<ResolveBaseBytecodeInput, "platform" | "tempDir">,
+): Promise<BaseBytecodeResolution> {
   const basePath = path.join(input.tempDir, `base-${input.platform}.hbc`);
   try {
-    await fs.writeFile(basePath, entry);
+    await fs.writeFile(basePath, bytes);
   } catch (error) {
     return skip(`could not stage the base bytecode${suffix(error)}`);
   }
@@ -128,8 +144,132 @@ export async function resolveBaseBytecode(
   return { kind: "resolved", path: basePath };
 }
 
+export type DeploymentDelivery =
+  | { deploymentKey: string; downloadBaseUrl: string; kind: "found" }
+  | { kind: "none"; reason: string };
+
+/**
+ * The key and download base URL of the deployment a release goes to, from the
+ * server, as `cmpatch wire` reads them. Best effort: any miss is `none`.
+ */
+export async function fetchDeploymentDelivery(
+  deps: Pick<CommandDeps, "env" | "fetch" | "sleep">,
+  input: { deploymentKey: string | undefined; serverUrl: string; token?: string },
+): Promise<DeploymentDelivery> {
+  if (input.deploymentKey === undefined) {
+    return { kind: "none", reason: "the deployment was given by id, so its key was not looked up" };
+  }
+  try {
+    const response = await authenticatedRequest(deps, {
+      init: { method: "GET", signal: AbortSignal.timeout(BASE_FETCH_TIMEOUT_MS) },
+      serverUrl: input.serverUrl,
+      ...(input.token !== undefined ? { token: input.token } : {}),
+      url: buildApiUrl(input.serverUrl, "/v1/sdk-config"),
+    });
+    return {
+      deploymentKey: input.deploymentKey,
+      downloadBaseUrl: readSdkDownloadBaseUrl(response),
+      kind: "found",
+    };
+  } catch (error) {
+    return { kind: "none", reason: `could not read the download base URL from the server${suffix(error)}` };
+  }
+}
+
+export type EmbeddedBaseline =
+  | { bundle: Uint8Array; kind: "found" }
+  | { kind: "none"; reason: string };
+
+/**
+ * Download the embedded bundle registered for a binary version and take its
+ * bundle file. Best effort like the predecessor path: any miss is `none`.
+ */
+export async function fetchEmbeddedBaseline(
+  deps: Pick<CommandDeps, "env" | "fetch" | "sleep">,
+  input: {
+    binaryVersion: string;
+    deploymentId: string;
+    platform: "android" | "ios";
+    serverUrl: string;
+    token?: string;
+  },
+): Promise<EmbeddedBaseline> {
+  let zip: unknown;
+  try {
+    zip = await authenticatedRequest(deps, {
+      init: { method: "GET", signal: AbortSignal.timeout(BASE_FETCH_TIMEOUT_MS) },
+      responseType: "bytes",
+      serverUrl: input.serverUrl,
+      ...(input.token !== undefined ? { token: input.token } : {}),
+      url: buildApiUrl(
+        input.serverUrl,
+        `/v1/deployments/${encodeURIComponent(input.deploymentId)}/binary-versions/${encodeURIComponent(input.binaryVersion)}/embedded-bundle`,
+      ),
+    });
+  } catch (error) {
+    return isNotFound(error)
+      ? { kind: "none", reason: "no registered embedded bundle for this binary version" }
+      : { kind: "none", reason: `could not download the embedded bundle${suffix(error)}` };
+  }
+
+  if (!(zip instanceof Uint8Array)) {
+    return { kind: "none", reason: "the embedded bundle download was not a file" };
+  }
+
+  const bundleFilename = PLATFORM_BUNDLE_FILENAMES[input.platform];
+  let bundle: Uint8Array | undefined;
+  try {
+    bundle = unzipSync(zip, { filter: (file) => file.name === bundleFilename })[
+      bundleFilename
+    ];
+  } catch (error) {
+    return { kind: "none", reason: `could not read the embedded bundle${suffix(error)}` };
+  }
+
+  return bundle === undefined
+    ? { kind: "none", reason: `the embedded bundle did not contain ${bundleFilename}` }
+    : { bundle, kind: "found" };
+}
+
+/**
+ * True when Hermes bytecode carries no debug information: the header's file
+ * length is the file's, and a header word after it (the debug information
+ * offset) points within 64 bytes of the end. Anything else is false.
+ */
+export function hasStrippedDebugInfo(bytes: Uint8Array): boolean {
+  if (!isHermesBytecode(bytes) || bytes.length < HERMES_HEADER_SCAN_END) {
+    return false;
+  }
+
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const fileLength = bytes.length;
+  if (view.getUint32(HERMES_FILE_LENGTH_OFFSET, true) !== fileLength) {
+    return false;
+  }
+
+  for (
+    let offset = HERMES_FILE_LENGTH_OFFSET + 4;
+    offset + 4 <= HERMES_HEADER_SCAN_END;
+    offset += 4
+  ) {
+    const value = view.getUint32(offset, true);
+    const distance = fileLength - value;
+    if (value > 0 && distance > 0 && distance <= STRIPPED_DEBUG_INFO_MAX_TAIL) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+// Magic (8), version (4) and source hash (20) precede the file length.
+const HERMES_FILE_LENGTH_OFFSET = 32;
+const HERMES_HEADER_SCAN_END = 128;
+const STRIPPED_DEBUG_INFO_MAX_TAIL = 64;
+
 type ManifestTarget =
   | { fullBundleUrl: string; kind: "target" }
+  | { kind: "no-predecessor" }
   | { kind: "none"; reason: string };
 
 function readManifestTarget(body: unknown): ManifestTarget {
@@ -140,7 +280,7 @@ function readManifestTarget(body: unknown): ManifestTarget {
   // A null target hash is the protocol's "no healthy OTA" sentinel, so there is
   // no predecessor to align to.
   if (body.target_package_hash === null) {
-    return { kind: "none", reason: "no published predecessor for this binary version" };
+    return { kind: "no-predecessor" };
   }
 
   if (typeof body.full_bundle_url !== "string" || body.full_bundle_url.length === 0) {
@@ -150,7 +290,7 @@ function readManifestTarget(body: unknown): ManifestTarget {
   return { fullBundleUrl: body.full_bundle_url, kind: "target" };
 }
 
-function isHermesBytecode(bytes: Uint8Array): boolean {
+export function isHermesBytecode(bytes: Uint8Array): boolean {
   if (bytes.length < HERMES_BYTECODE_MAGIC.length) {
     return false;
   }
@@ -227,6 +367,20 @@ function isZeroBlock(block: Uint8Array): boolean {
 
 function skip(reason: string): BaseBytecodeResolution {
   return { kind: "skipped", reason };
+}
+
+function noPredecessor(): BaseBytecodeResolution {
+  return {
+    kind: "no-predecessor",
+    reason: "no published predecessor for this binary version",
+  };
+}
+
+function isNotFound(error: unknown): boolean {
+  return (
+    (error instanceof HttpProblemError || error instanceof HttpStatusError) &&
+    error.responseStatus === 404
+  );
 }
 
 function suffix(error: unknown): string {

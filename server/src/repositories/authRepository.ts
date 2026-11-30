@@ -16,7 +16,10 @@ import type {
   UserAccount,
   UserId,
 } from "../domain";
-import { canonicalizeEmail } from "../app/email";
+import {
+  canonicalizeEmail,
+  invitationEmailsForIdentity,
+} from "../app/email";
 import type { OAuthProviderIdentity } from "../app/authNAdapter";
 import type { DatabasePool } from "../db";
 import { withTransaction } from "../db";
@@ -813,7 +816,7 @@ export function createPostgresAuthRepository(
           input.registrationMode === "invite_only" &&
           !isInitialAdminEmail &&
           !(await existsPendingTeamInvitationForIdentity(client, {
-            email,
+            emails: invitationEmailsForIdentity(input.identity),
             now: input.createdAt,
             provider: input.identity.provider,
             subject: input.identity.subject,
@@ -1286,12 +1289,13 @@ async function getUserById(
   return result.rows[0] ? mapUserAccountRow(result.rows[0]) : null;
 }
 
-// The invite-only gate is satisfied by a pending invitation matching EITHER the
-// verified email or the signing-in GitHub identity (handle-based invitations).
+// The invite-only gate is satisfied by a pending invitation matching EITHER a
+// verified provider email (GitHub: any verified; others: the identity email)
+// or the signing-in OAuth identity (handle-based invitations).
 async function existsPendingTeamInvitationForIdentity(
   pool: Queryable,
   input: {
-    email: string;
+    emails: readonly string[];
     now: Date;
     provider: string;
     subject: string;
@@ -1305,17 +1309,12 @@ async function existsPendingTeamInvitationForIdentity(
         WHERE status = 'pending'
           AND expires_at > $3
           AND (
-            email = $1
+            email = ANY($1::text[])
             OR (oauth_provider = $2 AND oauth_subject = $4)
           )
       ) AS exists
     `,
-    [
-      canonicalizeEmail(input.email),
-      input.provider,
-      input.now,
-      input.subject,
-    ],
+    [input.emails, input.provider, input.now, input.subject],
   );
 
   return result.rows[0]?.exists === true;

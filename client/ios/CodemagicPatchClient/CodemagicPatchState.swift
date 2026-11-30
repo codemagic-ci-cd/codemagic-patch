@@ -1,6 +1,6 @@
 import Foundation
 
-struct CodemagicPatchPackagePointer: Codable {
+struct CodemagicPatchPackagePointer: Codable, Equatable {
   var packageHash: String
 
   enum CodingKeys: String, CodingKey {
@@ -8,7 +8,7 @@ struct CodemagicPatchPackagePointer: Codable {
   }
 }
 
-struct CodemagicPatchFailedInstall: Codable {
+struct CodemagicPatchFailedInstall: Codable, Equatable {
   var packageHash: String
   var reason: String
   var failedAt: String
@@ -20,7 +20,7 @@ struct CodemagicPatchFailedInstall: Codable {
   }
 }
 
-struct CodemagicPatchState: Codable {
+struct CodemagicPatchState: Codable, Equatable {
   var current: CodemagicPatchPackagePointer? = nil
   var previous: CodemagicPatchPackagePointer? = nil
   var pending: CodemagicPatchPackagePointer? = nil
@@ -66,6 +66,18 @@ struct CodemagicPatchState: Codable {
   mutating func clearPendingLaunchTracking() {
     pendingStarted = nil
     pendingStartCount = nil
+  }
+
+  /**
+   Drops `hash` as the pending package with its launch tracking, so it does not
+   boot at the next restart. Returns false, changing nothing, when another
+   package or none is pending.
+   */
+  mutating func discardPending(_ hash: String) -> Bool {
+    guard pending?.packageHash == hash else { return false }
+    pending = nil
+    clearPendingLaunchTracking()
+    return true
   }
 
   func sanitized() -> CodemagicPatchState {

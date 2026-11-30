@@ -87,7 +87,9 @@ async function executeFingerprintArtifact(
   const result = {
     platform: metadata.platform,
     binaryVersion: metadata.binaryVersion,
+    buildNumber: metadata.buildNumber,
     metadataPresent: metadata.metadataPresent,
+    buildTime: metadata.buildTime === null ? null : new Date(metadata.buildTime).toISOString(),
     fingerprint: metadata.fingerprint,
     fingerprintEngine: metadata.fingerprintEngine,
     embeddedPackageHash: metadata.embeddedPackageHash,
@@ -120,6 +122,7 @@ function recordedCell(
 export const FINGERPRINT_ARTIFACT_FIELDS: readonly ObjectField[] = [
   ["Platform", "platform"],
   ["Binary version", "binaryVersion"],
+  ["Build number", "buildNumber"],
   {
     cell: (record) =>
       record.metadataPresent === true
@@ -127,6 +130,11 @@ export const FINGERPRINT_ARTIFACT_FIELDS: readonly ObjectField[] = [
         : "absent (no CodemagicPatchBuild.json in the app)",
     label: "Build metadata",
     reads: ["metadataPresent"],
+  },
+  {
+    cell: (record) => recordedCell(record, "buildTime", "none recorded"),
+    label: "Build time",
+    reads: ["buildTime"],
   },
   {
     cell: (record) => recordedCell(record, "fingerprint", "none recorded"),

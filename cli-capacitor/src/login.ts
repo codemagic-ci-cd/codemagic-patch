@@ -19,8 +19,8 @@ import { CLI_NAME, PRODUCT_NAME } from "./branding";
 import { openBrowser } from "./browserOpen";
 import {
   loadStoredCredential,
-  removeStoredCredential,
-  saveStoredCredential,
+  removeStoredCredentialOfUser,
+  saveStoredCredentialLocked,
   type StoredCredential,
 } from "./credentials";
 import type { CliDeps } from "./deps";
@@ -173,7 +173,8 @@ async function executeBrowserLogin(
         },
       ),
     );
-    await saveStoredCredential(serverUrl, session, { env: deps.env });
+    // Only the save is locked, not the sign-in wait before it.
+    await saveStoredCredentialLocked(serverUrl, session, { env: deps.env });
     return session;
   } finally {
     await server.close();
@@ -239,7 +240,7 @@ async function executeTokenLogin(
     kind: "token",
     user,
   };
-  await saveStoredCredential(serverUrl, credential, { env: deps.env });
+  await saveStoredCredentialLocked(serverUrl, credential, { env: deps.env });
   return credential;
 }
 
@@ -258,7 +259,7 @@ export async function executeLogout(
   // Token logins persist a personal access token with no refresh token to revoke,
   // so logout only clears the local credential.
   if (stored.kind === "token") {
-    await removeStoredCredential(serverUrl, { env: deps.env });
+    await removeStoredCredentialOfUser(serverUrl, stored.user.id, { env: deps.env });
     writeLine(deps.stdout, `Logged out ${stored.user.email} (${stored.user.id})`);
     return;
   }
@@ -281,7 +282,7 @@ export async function executeLogout(
   } finally {
     // Cleared even when the revocation failed: the point of logging out of
     // this machine is that the credential is no longer on it.
-    await removeStoredCredential(serverUrl, { env: deps.env });
+    await removeStoredCredentialOfUser(serverUrl, stored.user.id, { env: deps.env });
   }
 
   if (revocationError) {

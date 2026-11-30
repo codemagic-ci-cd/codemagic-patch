@@ -109,6 +109,10 @@ internal class CodemagicPatchMetricsQueue(
      * persisted again. The storage key itself stays `success_reported_at`/
      * `successReportedAt`, per the protocol's own instruction to keep it stable across
      * the rename.
+     *
+     * Only an event under the package's own deployment key stamps it: once a package has
+     * moved to another deployment, a queued report under the old key must not mark the
+     * new deployment as reported.
      */
     private fun applyMetricMetadataSideEffect(event: JSONObject) {
         val eventName = event.optString("event_name")
@@ -118,6 +122,8 @@ internal class CodemagicPatchMetricsQueue(
         if (!storage.isSafePackageHash(packageHash)) return
 
         val metadata = storage.packageMetadata(packageHash) ?: return
+        val packageDeploymentKey = metadata.opt("deployment_key") as? String
+        if (packageDeploymentKey == null || event.opt("deployment_key") != packageDeploymentKey) return
         val emittedAt = event.optString("emitted_at").takeIf { it.isNotBlank() } ?: CodemagicPatchUtil.currentIsoTimestamp()
         if (eventName == "Active") {
             metadata.put("last_active_reported_at", emittedAt)

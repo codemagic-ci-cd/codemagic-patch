@@ -44,6 +44,57 @@ export const RELEASE_SHOW_FIELDS: readonly ObjectField[] = [
   ["Notes", "release.release_notes"],
   ["Package hash", "release.target_package_hash"],
   ["Fingerprint", "release.fingerprint"],
+  ["Fingerprint engine", "release.fingerprint_engine"],
+  {
+    cell: (record) => {
+      const targets = record.targets;
+      if (!Array.isArray(targets)) {
+        return undefined;
+      }
+      if (targets.length === 0) {
+        return "none";
+      }
+      return targets
+        .filter((entry): entry is Record<string, unknown> => isRecord(entry))
+        .map((target) => {
+          const version =
+            typeof target.binary_version === "string"
+              ? target.binary_version
+              : "-";
+          const source =
+            typeof target.resolution_source === "string"
+              ? target.resolution_source
+              : null;
+          const delivered =
+            target.delivered === true
+              ? "delivered"
+              : target.delivered === false
+                ? "not delivered"
+                : null;
+          const storedSource =
+            typeof target.stored_source === "string"
+              ? target.stored_source
+              : null;
+          const matchLabel =
+            target.stored_fingerprint_matches === true
+              ? storedSource !== null
+                ? `fingerprint matches ${storedSource}`
+                : "fingerprint matches"
+              : target.stored_fingerprint_matches === false
+                ? storedSource !== null
+                  ? `fingerprint differs from ${storedSource}`
+                  : "fingerprint differs"
+                : "no stored fingerprint";
+          const details = [source, delivered, matchLabel].filter(
+            (part): part is string => part !== null,
+          );
+          return `${version} (${details.join(", ")})`;
+        })
+        .join("; ");
+    },
+    label: "Targets",
+    reads: ["targets"],
+  },
   {
     cell: (record) => {
       const signature = readPath(record, "release.signature");
@@ -63,6 +114,27 @@ export const RELEASE_SHOW_FIELDS: readonly ObjectField[] = [
     reads: ["release.signature", "release.signature_hash_algorithm"],
   },
   ["Rollback of", "release.rollback_of"],
+  {
+    cell: (record) => {
+      const at = readPath(record, "release.auto_disabled_at");
+      const rate = readPath(record, "release.auto_disabled_rate");
+      const reports = readPath(record, "release.auto_disabled_reports");
+
+      if (typeof at !== "string") {
+        return undefined;
+      }
+
+      return typeof rate === "number" && typeof reports === "number"
+        ? `${at}, ${Math.round(rate * 1000) / 10}% crash-rollback rate over ${reports} reports`
+        : at;
+    },
+    label: "Auto-disabled",
+    reads: [
+      "release.auto_disabled_at",
+      "release.auto_disabled_rate",
+      "release.auto_disabled_reports",
+    ],
+  },
   failureField("Failure", "release"),
   {
     cell: (record) => {
@@ -110,11 +182,15 @@ export const RELEASE_SHOW_FIELDS: readonly ObjectField[] = [
 
 /**
  * Nulls that mean "nothing happened", not "not recorded": a release that is no
- * rollback, did not fail, or has no job. `job` is listed itself because a null
+ * rollback, was not disabled automatically, did not fail, or has no job. `job` is listed itself because a null
  * job flattens to the path `job`, not to its fields.
  */
 export const RELEASE_SHOW_OMIT_NULL_PATHS: readonly string[] = [
+  "release.fingerprint_engine",
   "release.rollback_of",
+  "release.auto_disabled_at",
+  "release.auto_disabled_rate",
+  "release.auto_disabled_reports",
   "release.failure_stage",
   "release.failure_reason",
   "job",

@@ -16,7 +16,8 @@
 // rollout blocks this" deep-linking to the offending release when the
 // problem extensions carry an id, else to the destination deployment; `400`
 // (signature-required / validation) surfaced inline with `errors[]`; `409
-// active-release-job` → blocking notice + manual Retry (no auto-retry).
+// active-release-job` → blocking notice + manual Retry (no auto-retry); `409
+// platform-mismatch` → inline, worded from its extension members.
 // Success: toast + NAVIGATE to the new release detail route — ToastProvider
 // mounts outside RouterProvider (locked App.tsx contract), so toasts cannot
 // embed router Links; opening the new release directly is the equivalent of
@@ -35,6 +36,7 @@ import { useToast } from "../../../components/overlay/ToastProvider";
 import { toastReleaseWarnings } from "./releaseWarnings";
 import type { ReleasePromoteBody } from "../../../api/types";
 import type { ProblemBehavior } from "../../../api/problem";
+import { platformMismatchProblemMessage } from "../../../model/platform";
 import type { Release } from "../../../model/release";
 import { buttonVariants } from "../../../components/ui/Button";
 import { CALLOUT, CALLOUT_TONE } from "../../../components/ui/callout";
@@ -219,6 +221,16 @@ function PromoteModalContent({
                 ? "View the blocking release"
                 : "Open the destination deployment"}
             </Link>
+          </div>
+        </div>
+      );
+    } else if (behavior === "platform-mismatch") {
+      errorSlot = (
+        <div className={`${CALLOUT} ${CALLOUT_TONE.danger} mt-[18px]`} role="alert">
+          <AlertIcon />
+          <div>
+            <b>{platformMismatchProblemMessage(error, "promote")}</b> Promote it to a
+            deployment of an app on the same platform.
           </div>
         </div>
       );

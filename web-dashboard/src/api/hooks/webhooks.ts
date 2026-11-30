@@ -26,12 +26,18 @@ interface LastDeliveryWire {
   status: WebhookDeliveryStatus;
 }
 
+interface OverdueDeliveriesWire {
+  count: number;
+  oldest_due_at: string | null;
+}
+
 interface WebhookWire {
   created_at: string;
   description: string | null;
   event_types: string[];
   id: string;
   last_delivery: LastDeliveryWire | null;
+  overdue_deliveries?: OverdueDeliveriesWire;
   status: WebhookStatus;
   team_id: string;
   url: string;
@@ -42,6 +48,7 @@ interface WebhookDeliveryWire extends LastDeliveryWire {
   created_at: string;
   event_id: string;
   next_attempt_at: string | null;
+  overdue?: boolean;
   webhook_id: string;
 }
 
@@ -64,6 +71,10 @@ export function fromWebhookWire(wire: WebhookWire): Webhook {
     eventTypes: wire.event_types,
     id: wire.id,
     lastDelivery: wire.last_delivery === null ? null : fromLastDeliveryWire(wire.last_delivery),
+    overdueDeliveries: {
+      count: wire.overdue_deliveries?.count ?? 0,
+      oldestDueAt: wire.overdue_deliveries?.oldest_due_at ?? null,
+    },
     status: wire.status,
     teamId: wire.team_id,
     url: wire.url,
@@ -77,6 +88,7 @@ export function fromWebhookDeliveryWire(wire: WebhookDeliveryWire): WebhookDeliv
     createdAt: wire.created_at,
     eventId: wire.event_id,
     nextAttemptAt: wire.next_attempt_at,
+    overdue: wire.overdue === true,
     webhookId: wire.webhook_id,
   };
 }

@@ -41,11 +41,18 @@ export const UNSUPPORTED_RELEASE_LIST_INCLUDE_ERROR =
   "include must be metrics when provided";
 export const INVALID_METRIC_EVENT_BODY_ERROR =
   "metric event must be a JSON object";
+export const UNSTORABLE_METRIC_EVENT_ERROR =
+  "metric event contains characters that cannot be stored";
 export const INVALID_METRIC_EVENTS_BATCH_ERROR =
   "request body must be a JSON object with an events array of metric event envelopes";
 export const METRIC_EVENTS_BATCH_LIMIT = 100;
 export const METRIC_EVENTS_BATCH_TOO_LARGE_ERROR =
   `events must contain at most ${METRIC_EVENTS_BATCH_LIMIT} metric event envelopes`;
+export const METRIC_INGEST_BUSY_ERROR =
+  "metric ingest is busy; retry the request";
+// The SDKs wait this long between retries instead of backing off from one
+// second, so the queue gets time to drain.
+export const METRIC_INGEST_BUSY_RETRY_AFTER_SECONDS = 5;
 export const INVALID_METRIC_EVENT_NAME_ERROR =
   "event_name must be one of Downloaded, Ready, Applied, Failed, or Active";
 export const INVALID_METRIC_EVENT_EMITTED_AT_ERROR =
@@ -91,6 +98,7 @@ export const DEFAULT_APP_FRAMEWORK = "react-native";
 export const APP_FRAMEWORK_PATTERN = /^[a-z][a-z0-9-]{0,31}$/;
 export const INVALID_APP_FRAMEWORK_ERROR =
   "framework must be 1-32 characters: a lowercase letter, then lowercase letters, digits or hyphens";
+export const INVALID_APP_PLATFORM_ERROR = "platform must be 'ios' or 'android'";
 export const MAX_API_TOKEN_EXPIRATION_DAYS = 3650;
 export const INVALID_API_TOKEN_EXPIRATION_DAYS_ERROR =
   `expires_in_days must be a positive integer no greater than ${MAX_API_TOKEN_EXPIRATION_DAYS}`;

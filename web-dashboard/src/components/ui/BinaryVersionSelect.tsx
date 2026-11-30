@@ -13,7 +13,8 @@ import {
 } from "../../model/binaryVersionFilter";
 import { INPUT_STATE } from "./form";
 
-const SELECT = [
+/** Compact select for page-level filter menus. */
+export const FILTER_SELECT = [
   "select appearance-none w-auto min-w-[9.5rem] rounded-control border bg-surface",
   "py-1 pl-2.5 pr-[38px] text-[13px] font-semibold text-fg [font-family:inherit]",
   "[transition:.15s] focus:outline-none",
@@ -39,7 +40,7 @@ export function BinaryVersionSelect({
     <label className="flex items-center gap-2 text-[12px] font-semibold text-fg-2">
       Binary version
       <select
-        className={SELECT}
+        className={FILTER_SELECT}
         value={value === null ? "" : binaryVersionFilterValue(value)}
         onChange={(event) => {
           const option = options.find(

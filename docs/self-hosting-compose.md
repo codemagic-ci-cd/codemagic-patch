@@ -10,11 +10,12 @@
 > app on GitHub, Bitbucket Cloud, and/or GitLab.
 
 > **Installing from your own machine?** `cmpatch selfhost install` runs this
-> document's installer over SSH and walks you through every step; follow the
+> document's installer over SSH and walks you through every step (including
+> external PostgreSQL and external R2/S3/GCS storage); follow the
 > [Install guide](https://patch.codemagic.io/docs/install) instead. This
 > document is the reference for running the scripts on the server yourself,
-> and for setups the wizard does not cover: an external PostgreSQL database,
-> several OAuth providers at once, and plain HTTP.
+> and for setups the wizard does not cover: several OAuth providers at once
+> and plain HTTP.
 
 This is the supported deployment path for Codemagic Patch — and in the initial
 open-source release, the only one. It runs the Codemagic Patch server as a single
@@ -93,6 +94,7 @@ differ.
   - **A container registry** (Docker Hub) — the PostgreSQL, Silo, and Caddy
     images, plus the build base layers with `--build-from-source`.
   - **The Cloudflare API** — only if you enable the CDN.
+  - **Slack** (`hooks.slack.com`) — only if a team connects Slack for `/patch` release digests (`cmpatch slack connect`).
 
 ### DNS — must resolve before you install
 
@@ -133,10 +135,10 @@ with the provider account whose **verified primary email** you pass as
 
 ### Release workstation — for the `cmpatch` CLI
 
-Publishing updates uses the `cmpatch` CLI, which you build from this repo with
-**Node.js 22.20+** and **Yarn 4** (via Corepack) — see
-[Install the CLI](#install-the-cli). This can be the server host or any dev
-machine; the server-host install itself does not need Node.
+Publishing updates uses the `cmpatch` CLI (`npm install -g @codemagic/patch-cli`,
+**Node.js 20.19+ or 22.12+**) — see [Install the CLI](#install-the-cli). This can
+be the server host or any dev machine; the server-host install itself does not
+need Node.
 
 ### Optional: Cloudflare CDN
 
@@ -149,9 +151,10 @@ the `PUBLIC_BASE_URL` host) — see
 ## Install
 
 From your own machine, `cmpatch selfhost install user@vps` runs this same
-installer over SSH and guides you through DNS, the OAuth app, and an optional
-CDN, checking each step; it covers the default bundled Postgres/Silo stack
-(see [Maintaining the server from your own machine](#maintaining-the-server-from-your-own-machine)
+installer over SSH and guides you through DNS, database (bundled or external
+PostgreSQL), storage (bundled Silo or external R2/S3/GCS), the OAuth app, and
+an optional CDN, checking each step (see
+[Maintaining the server from your own machine](#maintaining-the-server-from-your-own-machine)
 for the day-2 commands). It does not take `--allow-http`: the
 [plain-HTTP shape](#plain-http-no-tls) serves the machine the stack runs on
 alone, which is not what an install over ssh produces. The rest of this
@@ -167,9 +170,10 @@ installer:
 ssh -t user@vps 'git clone --branch codemagic-patch-server-v<version> https://github.com/codemagic-ci-cd/codemagic-patch && cd codemagic-patch && scripts/selfhost/install.sh'
 ```
 
-Use the direct script for external PostgreSQL or multiple OAuth providers.
-The SSH wizard supports external R2/S3/GCS storage and a choice of GitHub,
-Bitbucket Cloud, or GitLab (gitlab.com or self-managed) for sign-in.
+Use the direct script for multiple OAuth providers at once or plain HTTP.
+The SSH wizard supports bundled or external PostgreSQL, bundled Silo or external
+R2/S3/GCS storage, and a choice of GitHub, Bitbucket Cloud, or GitLab
+(gitlab.com or self-managed) for sign-in.
 
 From a checkout already on the server, move it to the release first:
 
@@ -316,7 +320,7 @@ Bitbucket Cloud can be configured as a sign-in provider next to GitHub,
 GitLab, or as the only provider. The dashboard login page shows one button per
 configured provider ("Continue with
 GitHub" / "Continue with Bitbucket" / "Continue with GitLab"), and each identity resolves to the same
-kind of account — invitations, admin emails, and RBAC work identically.
+kind of account — admin emails and RBAC work identically (invitations match the confirmed primary email on Bitbucket, whereas GitHub matches any verified email).
 `cmpatch login` signs in through the same dashboard page in the browser, so
 Bitbucket users get the CLI signed in the same way — the provider choice
 happens on the login page, not in the CLI.
@@ -376,8 +380,7 @@ Bitbucket primary email must be **confirmed**; sign-in fails otherwise with a
 GitLab (gitlab.com or self-hosted) can be configured as a sign-in provider
 next to GitHub/Bitbucket, or as a provider when they are omitted. The
 dashboard login page shows one button per configured provider, and every
-identity resolves to the same kind of account — invitations, admin emails,
-and RBAC work identically. `cmpatch login` signs in through the same
+identity resolves to the same kind of account — admin emails and RBAC work identically (invitations match the confirmed primary email on GitLab, whereas GitHub matches any verified email). `cmpatch login` signs in through the same
 dashboard page in the browser, so GitLab users get the CLI signed in the
 same way — the provider choice happens on the login page, not in the CLI.
 
@@ -974,15 +977,13 @@ from `.env.selfhost`, or the OAuth App/consumer lacks the callback URL.
 ## Install the CLI
 
 The `cmpatch` CLI drives sign-in, app/deployment setup, and releases. Install it
-from a clone of this repository:
+from npm (requires Node.js `20.19+` or `22.12+`):
 
 ```bash
-yarn install
-yarn cli:install-global
+npm install -g @codemagic/patch-cli
 ```
 
-Run both at the repository root; `cmpatch` is then on your `PATH`. See
-[`cli/README.md`](../cli/README.md) for details and how to uninstall.
+See [`cli/README.md`](../cli/README.md) for commands and options.
 
 ## CLI login
 
@@ -1032,7 +1033,8 @@ know. The single `default-team` is resolved automatically, so no team flag is
 needed:
 
 ```bash
-# By email — matches the invitee's verified primary email on first sign-in.
+# By email — matches a verified provider email on first sign-in
+# (GitHub: any verified address; Bitbucket/GitLab: identity email).
 cmpatch member invite \
   --server-url https://updates.example.com \
   --email coworker@example.com \
@@ -1074,11 +1076,10 @@ Before you can wire the SDK or publish an update, create an **app** and read its
 app  →  deployments (Staging, Production)  →  deployment key
 ```
 
-**1. Create the app.** Creating an app automatically provisions two deployments,
-`Staging` and `Production`:
+**1. Create the app.** Create one app per platform (`--platform ios` or `--platform android`); each app automatically provisions two deployments, `Staging` and `Production`:
 
 ```bash
-cmpatch app create --server-url https://updates.example.com --name MyApp
+cmpatch app create --server-url https://updates.example.com --name MyApp-iOS --platform ios
 ```
 
 The single `default-team` is resolved automatically, so no `--team` is needed.
@@ -1087,7 +1088,7 @@ The single `default-team` is resolved automatically, so no `--team` is needed.
 each:
 
 ```bash
-cmpatch deployment list --server-url https://updates.example.com --app MyApp
+cmpatch deployment list --server-url https://updates.example.com --app MyApp-iOS
 ```
 
 Each row shows its deployment key — the `DEPLOYMENT_KEY` column in the default

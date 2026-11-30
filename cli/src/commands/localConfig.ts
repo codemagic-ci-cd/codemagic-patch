@@ -2,6 +2,7 @@ import { basename, isAbsolute, relative } from "node:path";
 
 import type { ConfigCommand, ContextCommand, InitCommand } from "../commandTypes";
 import { APP_FRAMEWORK, teamAppsPath } from "../appFramework";
+import { missingAppPlatformHint } from "../appPlatform";
 import { authenticatedRequest, isAuthenticationFailure } from "../authenticatedRequest";
 import { PRODUCT_NAME, SELFHOST_DOCS_URL } from "../branding";
 import { normalizeServerUrl } from "../credentialStore";
@@ -56,6 +57,7 @@ import {
   canPromptInteractively,
   type CommandDeps,
   UsageError,
+  ValidationError,
 } from "./shared";
 
 export async function executeConfigCommand(
@@ -176,10 +178,22 @@ export async function executeContextCommand(
   return {
     ...context,
     sdkConfig: {
-      apiUrl: assertHttpUrl(serverUrl).replace(/\/+$/, ""),
+      // The URL the server advertises for itself, which may not be the one
+      // this run reached it at; a server that advertises none is at that one.
+      apiUrl:
+        readSdkApiUrl(response) ?? assertHttpUrl(serverUrl).replace(/\/+$/, ""),
       downloadBaseUrl: readSdkDownloadBaseUrl(response),
     },
   };
+}
+
+/** `api_url` of `GET /v1/sdk-config`: the operator's `PUBLIC_API_URL`, absent on an older server. */
+export function readSdkApiUrl(response: unknown): string | undefined {
+  return isRecord(response) &&
+    typeof response.api_url === "string" &&
+    response.api_url.trim().length > 0
+    ? response.api_url.trim().replace(/\/+$/, "")
+    : undefined;
 }
 
 export function readSdkDownloadBaseUrl(response: unknown): string {
@@ -451,6 +465,7 @@ async function linkProjectFlow(
           return createFirstApp(deps, deps.prompt as PromptFn, {
             defaultName: `${projectName ?? basename(projectRoot)}-${platform}`,
             noun: `${platform} app`,
+            platform,
             serverUrl,
             teamId: team.id,
             ...(flags.token !== undefined ? { token: flags.token } : {}),
@@ -470,6 +485,11 @@ async function linkProjectFlow(
       interactive,
       createApp,
     );
+    assertAppPlatform(app, platform);
+    // Linking records nothing on the server: the hint says how to.
+    if (app.platform === null && deps.stderr !== undefined) {
+      writeLine(deps.stderr, missingAppPlatformHint(app, platform));
+    }
     const deployments = await listNamedResources(
       deps,
       serverUrl,
@@ -953,6 +973,7 @@ async function createFirstApp(
   input: {
     defaultName: string;
     noun: string;
+    platform: NativePlatform;
     serverUrl: string;
     teamId: string;
     token?: string;
@@ -964,6 +985,7 @@ async function createFirstApp(
       body: JSON.stringify({
         framework: APP_FRAMEWORK,
         name,
+        platform: input.platform,
         require_code_signing: false,
         team_id: input.teamId,
       }),
@@ -999,7 +1021,30 @@ function readCreatedApp(response: unknown): NamedResource {
     throw new Error("App creation returned an invalid response");
   }
 
-  return { id: app.id, name: app.name };
+  return {
+    id: app.id,
+    name: app.name,
+    ...("platform" in app
+      ? { platform: app.platform === "ios" || app.platform === "android" ? app.platform : null }
+      : {}),
+  };
+}
+
+/** An app that records the other platform cannot be linked as this one. */
+function assertAppPlatform(app: NamedResource, platform: NativePlatform): void {
+  if (app.platform === undefined || app.platform === null || app.platform === platform) {
+    return;
+  }
+  throw new ValidationError(
+    `App ${app.name} (${app.id}) records platform ${app.platform}, so it cannot be linked as the ${platform} app. Pass a ${platform} app with --${platform}-app or --${platform}-app-id, or link it for ${app.platform}.`,
+  );
+}
+
+/** The apps that could be this platform's: its own, and those that record none. */
+function appsForPlatform(apps: NamedResource[], platform: NativePlatform): NamedResource[] {
+  return apps.filter(
+    (app) => app.platform === undefined || app.platform === null || app.platform === platform,
+  );
 }
 
 /** init's own value flags, which the wiring flag parser lets through. */
@@ -1320,16 +1365,19 @@ async function selectAppForPlatform(
     return findByIdOrName(apps, flags.app, "app");
   }
 
+  // An app that records the other platform is never listed or inferred.
+  const offered = appsForPlatform(apps, platform);
+
   if (interactive && deps.prompt !== undefined) {
     // Reached only after the flag branches above: an explicit selector names
     // an app the user expects to exist, and creating one behind it would hide
     // a typo.
     if (createApp === null) {
-      return promptResource(deps.prompt, `Select app for ${platform}`, apps, "app");
+      return promptResource(deps.prompt, `Select app for ${platform}`, offered, "app");
     }
 
     // A picker with nothing in it is not a question.
-    if (apps.length === 0) {
+    if (offered.length === 0) {
       return createApp(platform);
     }
 
@@ -1341,7 +1389,7 @@ async function selectAppForPlatform(
     const chosen = await promptResourceOrCreate(
       deps.prompt,
       `Select app for ${platform}`,
-      apps,
+      offered,
       "app",
       `Create a new app for ${platform}`,
     );
@@ -1350,7 +1398,7 @@ async function selectAppForPlatform(
   }
 
   return selectSingleForPlatform(
-    apps,
+    offered,
     `${platform} app`,
     `--${platform}-app or --${platform}-app-id`,
     autoSelected,

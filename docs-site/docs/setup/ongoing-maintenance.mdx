@@ -124,9 +124,15 @@ docker compose --project-name codemagic-patch-selfhost --env-file .env.selfhost 
 
 If you use [Cloudflare or CloudFront](/docs/reference/cdn) and clients report stale updates, look in server logs for `delivery cache purge completed with failures`. On Cloudflare, also check that the old two-hour Edge TTL Cache Rule from the previous setup guide has been deleted. It overrides the origin `s-maxage` and stretches the stale window. See [CDN settings](/docs/reference/cdn#add-cache-rules).
 
+Other server signals worth watching in logs and status output:
+
+- **Overdue webhook deliveries** (`> 5` minutes old with 0 attempts): shown on **Connectors**, `cmpatch webhook list`, and `cmpatch doctor`, indicating a stalled worker or delivery loop.
+- **`503 metrics_read_timeout`** or **`503` with `Retry-After: 5` on `/v1/metrics/events`**: metric reads timed out on the dedicated 2-connection read pool (30-second limit), or the metric ingest batcher queue saturated under heavy load.
+- **`db_pool.connection_error` warnings**: a Postgres connection dropped; the server keeps running and recovers automatically on new connections.
+
 ## Disk size {#disk-growth}
 
-The default single-host stack keeps release artifacts in object storage and device metrics in Postgres. The server keeps raw metric events for 8 days, then folds them into small daily totals that are kept indefinitely; the window is fixed and needs no cron job. Disk usage for Postgres should be around 2 GB per 100,000 daily active users. See [Machine size](/docs/install#machine-size) for starting sizes. Plan more disk before the volume fills.
+The default single-host stack keeps release artifacts in object storage and device metrics in Postgres. The server keeps raw metric events for 8 days, precomputes provisional daily totals for those recent days in the background, and then folds older days into small daily totals kept indefinitely; the window is fixed and needs no cron job. Disk usage for Postgres should be around 2 GB per 100,000 daily active users. See [Machine size](/docs/install#machine-size) for starting sizes. Plan more disk before the volume fills.
 
 Postgres keeps the space the fold frees inside the table files instead of returning it to the operating system. New rows reuse it, so the volume stops growing. To shrink the volume after the first fold on a large history, run `VACUUM FULL metric_event` in a quiet window: it locks the table until it finishes, and metric ingest waits meanwhile. [pg_repack](https://github.com/reorg/pg_repack) does the same with only brief locks, if its extension is installed on the database.
 

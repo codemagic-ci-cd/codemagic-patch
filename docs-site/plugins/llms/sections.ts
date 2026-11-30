@@ -20,6 +20,7 @@ export const LLMS_SECTIONS: LlmsSection[] = [
       'introduction/comparison',
       'introduction/comparison-capacitor',
       'introduction/pricing',
+      'introduction/cost-at-scale',
       'introduction/support',
     ],
   },
@@ -92,6 +93,7 @@ export const LLMS_SECTIONS: LlmsSection[] = [
 /** The "Where to start" list at the top of llms.txt, by doc id. */
 export const LLMS_START_HERE: {label: string; docId: string}[] = [
   {label: 'Docs home', docId: 'intro'},
+  {label: 'Install the Patch skill', docId: 'intro'},
   {label: 'Try Patch locally', docId: 'local-quickstart'},
   {label: 'How it works', docId: 'introduction/how-it-works'},
   {label: 'Install for production', docId: 'setup/install'},

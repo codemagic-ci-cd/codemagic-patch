@@ -146,9 +146,9 @@ Patch organizes updates using apps and deployments.
 
 | Concept | What it is |
 | --- | --- |
-| App | A logical application. Use a separate app per platform (e.g. `MyApp-iOS`, `MyApp-Android`). |
-| Deployment | A release channel inside an app. Every app is created with `Staging` and `Production`. |
-| Deployment key | The public identifier the SDK uses to fetch updates. Found via `deployment list` in the CLI or on the deployment's dashboard page. Not a secret, it's baked into the app binary. |
+| App | A logical application. Use a separate app per platform (e.g. `MyApp-iOS`, `MyApp-Android`). An app can optionally record its platform (`ios` or `android`), so the server refuses releases, binary registrations, and promotions for the other platform and the CLI can take the platform from the app. |
+| Deployment | A release channel inside an app. Every app is created with `Staging` and `Production`. Supports optional per-deployment crash-rollback auto-disable guardrails. |
+| Deployment key | The public identifier the SDK uses to fetch updates. Found via `deployment list` in the CLI or on the deployment's dashboard page. It is not a secret. A default key is built into the app binary, and individual calls can pass another key at runtime. |
 | Release | A published bundle targeting one deployment + binary version. Identified by a label like `v1`. Supports gradual rollout, mandatory updates, and rollback. |
 | Binary version | The native app version a release targets (e.g. `1.2.3`). The SDK only installs releases that match the running binary version. |
 
@@ -173,7 +173,7 @@ flowchart LR
   test --> prod[Promote to Production]
 ```
 
-Each deployment has a deployment key embedded in the app. Development builds typically use `Staging`; production builds use `Production`. This keeps test updates away from end users.
+Each build includes a default deployment key. Development builds typically use `Staging` and production builds use `Production`, which keeps test updates away from end users. An installed app can also pass another deployment key per update check at runtime. See [Test a release in production with selected users](/docs/using-patch/preparing-for-production#test-with-selected-users).
 
 :::warning
 Always use separate deployment keys for iOS and Android. The manifest path does not include the platform, so reusing one key across both platforms (with the same binary version) lets releases overwrite each other.

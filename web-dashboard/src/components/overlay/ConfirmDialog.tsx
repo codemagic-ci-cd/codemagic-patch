@@ -46,6 +46,8 @@ interface ConfirmDialogBaseProps {
   cancelLabel?: ReactNode;
   /** Pending state: spinner on confirm, all dismissal paths disabled. */
   busy?: boolean;
+  /** Disables only the confirm button without blocking Cancel/Esc dismissal. */
+  confirmDisabled?: boolean;
   /**
    * Inline problem slot rendered as an assertive danger callout (blocking
    * errors are aria-live assertive), e.g. a 409 active-release-job
@@ -90,6 +92,7 @@ function ConfirmDialogContent(props: ConfirmDialogProps) {
     confirmLabel,
     cancelLabel = "Cancel",
     busy = false,
+    confirmDisabled = false,
     error,
     children,
   } = props;
@@ -99,7 +102,8 @@ function ConfirmDialogContent(props: ConfirmDialogProps) {
   const destructive =
     props.variant === "typeToConfirm" ? true : (props.destructive ?? false);
   const confirmBlocked =
-    props.variant === "typeToConfirm" && typed !== props.confirmationText;
+    confirmDisabled ||
+    (props.variant === "typeToConfirm" && typed !== props.confirmationText);
 
   const requestClose = () => {
     if (!busy) {

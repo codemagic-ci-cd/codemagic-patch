@@ -87,7 +87,7 @@ const deploymentTimeseries: CommandDefinition = {
         { header: "APPLIED", path: "success" },
       ],
       empty: "No activity in this range.",
-      ...timeseriesFooter(result),
+      ...timeseriesFooter(result, deps.now()),
       json: result,
       kind: "list",
       // Buckets start at UTC midnight, so the date part is the day.
@@ -117,9 +117,10 @@ function readTimeseriesRange(values: FlagValues, now: number): { from?: string; 
 /**
  * The lines under the daily table: the server's range summary (none from a server
  * without `summary`, never a local sum), the per-release series the JSON carries, and
- * the binary versions that reported, which are the values the filter flags take.
+ * the binary versions that reported, which are the values the filter flags take, and
+ * how old the precomputed recent days are when `refreshed_at` is set.
  */
-function timeseriesFooter(result: unknown): { footer?: string } {
+function timeseriesFooter(result: unknown, now: number): { footer?: string } {
   if (!isRecord(result)) return {};
   const lines: string[] = [];
   if (isRecord(result.summary)) {
@@ -155,7 +156,23 @@ function timeseriesFooter(result: unknown): { footer?: string } {
     );
   }
 
+  const refreshedAt = typeof result.refreshed_at === "string" ? Date.parse(result.refreshed_at) : NaN;
+  if (!Number.isNaN(refreshedAt)) {
+    lines.push(
+      `Recent days are precomputed: the latest ${formatAgo(now - refreshedAt)}, the others within the last 3 hours.`,
+    );
+  }
+
   return lines.length === 0 ? {} : { footer: lines.join("\n") };
+}
+
+/** "less than a minute ago", "4 min ago", "3 hours ago". */
+function formatAgo(ms: number): string {
+  const minutes = Math.floor(ms / 60_000);
+  if (minutes < 1) return "less than a minute ago";
+  if (minutes < 60) return `${String(minutes)} min ago`;
+  const hours = Math.floor(minutes / 60);
+  return hours === 1 ? "1 hour ago" : `${String(hours)} hours ago`;
 }
 
 // ---------------------------------------------------------------------------

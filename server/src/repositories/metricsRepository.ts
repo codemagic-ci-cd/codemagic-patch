@@ -4,6 +4,7 @@ import {
   addUtcDays,
   isExpiredMetricEvent,
   isFutureMetricEvent,
+  parseUtcDay,
   utcDay,
   type BinaryVersionFilter,
   type DeploymentId,
@@ -11,23 +12,25 @@ import {
   type FailureDistribution,
   type FailureDistributionEntry,
   type FailureEventPage,
-  type MetricEvent,
   type MetricEventName,
+  type MetricIngestResult,
   type ReleaseDeliveryBreakdown,
   type ReleaseId,
   type ReleaseMetrics,
 } from "../domain";
-import { withTransaction, type DatabasePool } from "../db";
+import { isQueryTimeoutError, withTransaction, type DatabasePool } from "../db";
 import {
   activeDeviceFilterKey,
   binaryVersionFilterValues,
   binaryVersionMatchSql,
 } from "./binaryVersionFilterSql";
+import { FAILURE_SUBTYPE_EXPR_SQL } from "./metricDayAggregationSql";
+import type { MetricEventRow } from "./rowMappers";
 import {
-  mapMetricEventRow,
-  type DeploymentRow,
-  type MetricEventRow,
-} from "./rowMappers";
+  createWriteBatcher,
+  type WriteBatcher,
+  type WriteBatcherStats,
+} from "./writeBatcher";
 
 export interface PersistMetricEventInput {
   attributes: Record<string, unknown> | null;
@@ -46,41 +49,7 @@ export interface PersistMetricEventInput {
   targetPackageHash: string | null;
 }
 
-export type PersistMetricEventResult =
-  | {
-      event: MetricEvent;
-      outcome: "created";
-    }
-  | {
-      event: MetricEvent;
-      outcome: "duplicate";
-    }
-  | {
-      outcome: "not_found";
-      reason: "deployment_not_found";
-    }
-  | {
-      /**
-       * A `Failed` event for a package the device has already reported
-       * `Applied` for. Nothing was stored.
-       */
-      outcome: "superseded";
-    }
-  | {
-      /**
-       * An event dated on or before the retention cutoff, eight UTC days
-       * before `receivedAt`: its day is folded or about to be. Nothing was
-       * stored.
-       */
-      outcome: "expired";
-    }
-  | {
-      /**
-       * An event emitted more than a day ahead of `receivedAt`. Nothing was
-       * stored.
-       */
-      outcome: "future";
-    };
+export type PersistMetricEventResult = MetricIngestResult;
 
 export interface TimeseriesBucketRow {
   activeDevices: number;
@@ -109,6 +78,11 @@ export interface DeploymentTimeseriesRows {
     targetPackageHash: string | null;
   }>;
   seriesTruncated: boolean;
+  /**
+   * When the newest provisional day inside the range was computed; null when
+   * the range holds none or every unfolded day was read from raw rows.
+   */
+  refreshedAt: Date | null;
   /** Deployment-wide rollup: each device counted once per bucket. */
   totals: TimeseriesBucketRow[];
 }
@@ -145,7 +119,33 @@ export interface ListFailureEventsOptions extends ListFailureBucketOptions {
   limit: number;
 }
 
+/**
+ * Rows one shared ingest statement carries at most. Each `Failed` or
+ * `Applied` among them takes an advisory lock, and those come out of
+ * PostgreSQL's shared lock table, so the cap also bounds what the concurrent
+ * statements of every server instance can hold there.
+ */
+const METRIC_EVENT_BATCH_ROWS = 200;
+/**
+ * Most shared ingest statements, and so pool connections, in use at once.
+ * Statements are shared only while every writer is busy, so more writers
+ * mean smaller batches.
+ */
+const METRIC_EVENT_MAX_CONCURRENT_WRITES = 4;
+/**
+ * Rows that may wait for a shared ingest statement. Past it ingest fails the
+ * request, which the client retries, rather than queue without bound.
+ */
+const METRIC_EVENT_PENDING_ROWS = 10_000;
+
+type MetricEventBatcher = WriteBatcher<
+  PersistMetricEventInput,
+  PersistMetricEventResult
+>;
+
 export interface MetricsRepository {
+  /** Resolves once every ingest write already accepted has settled. */
+  drainMetricEvents(): Promise<void>;
   getReleaseDeliveryBreakdown(
     input: ReleaseDeliveryLookup,
   ): Promise<ReleaseDeliveryBreakdown>;
@@ -182,18 +182,29 @@ export interface MetricsRepository {
   persistMetricEvent(
     input: PersistMetricEventInput,
   ): Promise<PersistMetricEventResult>;
+  /** One result per input, in input order. */
+  persistMetricEvents(
+    inputs: readonly PersistMetricEventInput[],
+  ): Promise<PersistMetricEventResult[]>;
+  /** Ingest write statistics since the previous call. */
+  takeMetricEventWriteStats(): WriteBatcherStats;
 }
 
 interface Queryable {
   query<T>(sql: string, values?: unknown[]): Promise<{ rows: T[] }>;
 }
 
+function emptyRecord<T>(): Record<string, T> {
+  return Object.create(null) as Record<string, T>;
+}
+
 export const ZERO_RELEASE_METRICS: ReleaseMetrics = {
   active: 0,
   downloaded: 0,
   failed: 0,
-  failureReasonDetailCounts: {},
-  failureReasons: {},
+  failureReasonDetailCounts: emptyRecord(),
+  failureReasons: emptyRecord(),
+  failureSubtypes: emptyRecord(),
   installed: 0,
   success: 0,
 };
@@ -201,21 +212,128 @@ export const ZERO_RELEASE_METRICS: ReleaseMetrics = {
 export const ZERO_RELEASE_DELIVERY: ReleaseDeliveryBreakdown = {
   fullBundle: { downloads: 0, sizeBytes: null },
   patch: { downloads: 0, sizeBytes: null, fromReleaseLabel: null },
+  embeddedPatch: { downloads: 0, sizeBytes: null },
 };
 
+/**
+ * A metric read cancelled by the read pool's statement timeout, or one that
+ * waited too long for a read connection or for a new one to open.
+ */
+export class MetricsReadTimeoutError extends Error {
+  constructor(options?: { cause?: unknown }) {
+    super("metrics read timed out", options);
+    this.name = "MetricsReadTimeoutError";
+  }
+}
+
+const STATEMENT_TIMEOUT_SQLSTATE = "57014";
+// pg-pool reports its timeouts by message alone: the wait for a connection
+// of a full pool, and the opening of a new one.
+const POOL_TIMEOUT_MESSAGES = new Set([
+  "timeout exceeded when trying to connect",
+  "Connection terminated due to connection timeout",
+]);
+
+function isMetricsReadTimeout(error: unknown): boolean {
+  return (
+    isQueryTimeoutError(error) ||
+    (error instanceof Error &&
+      ((error as { code?: unknown }).code === STATEMENT_TIMEOUT_SQLSTATE ||
+        POOL_TIMEOUT_MESSAGES.has(error.message)))
+  );
+}
+
+async function metricsRead<T>(read: () => Promise<T>): Promise<T> {
+  try {
+    return await read();
+  } catch (error) {
+    throw isMetricsReadTimeout(error)
+      ? new MetricsReadTimeoutError({ cause: error })
+      : error;
+  }
+}
+
+/** `readPool`, with its timeouts thrown as `MetricsReadTimeoutError`. */
+function createMetricsReader(readPool: Queryable): Queryable {
+  return { query: (sql, values) => metricsRead(() => readPool.query(sql, values)) };
+}
+
+/**
+ * Runs each statement with `statement_timeout` set to what is left of
+ * `limitMs` from now on; without a limit, `client` as it is. `now` is the
+ * clock in ms; tests set it.
+ */
+export function withinReadTimeLimit(
+  client: Queryable,
+  limitMs: number | undefined,
+  now: () => number = () => performance.now(),
+): Queryable {
+  if (limitMs === undefined) {
+    return client;
+  }
+  const startedAt = now();
+  return {
+    async query<T>(sql: string, values?: unknown[]) {
+      const leftMs = Math.ceil(limitMs - (now() - startedAt));
+      if (leftMs <= 0) {
+        throw new MetricsReadTimeoutError();
+      }
+      await client.query("SELECT set_config('statement_timeout', $1, true)", [String(leftMs)]);
+      return client.query<T>(sql, values);
+    },
+  };
+}
+
+/** Provisional days refreshed longer ago than this send the timeseries back to raw rows. */
+const PROVISIONAL_STALE_AFTER_MS = 3 * 60 * 60 * 1000;
+
+/**
+ * Reads of `metric_event` and its daily aggregates go to `readPool`; ingest
+ * and the release-table lookups stay on `pool`.
+ */
 export function createPostgresMetricsRepository(
   pool: DatabasePool | Pool,
+  readPool: DatabasePool | Pool = pool,
+  options: {
+    provisionalStaleAfterMs?: number;
+    /** One limit for all statements of a timeseries read together, in ms. */
+    readTimeLimitMs?: number;
+  } = {},
 ): MetricsRepository {
+  const reads = createMetricsReader(readPool);
+  const provisionalStaleAfterMs =
+    options.provisionalStaleAfterMs ?? PROVISIONAL_STALE_AFTER_MS;
+  const batcher: MetricEventBatcher = createWriteBatcher({
+    flush: (inputs) => writeMetricEvents(pool, inputs),
+    isRowFault: isDataError,
+    maxBatchRows: METRIC_EVENT_BATCH_ROWS,
+    // Half the pool at most, so ingest under load leaves connections for
+    // every other query.
+    maxConcurrentWrites: Math.max(
+      1,
+      Math.min(
+        METRIC_EVENT_MAX_CONCURRENT_WRITES,
+        Math.floor(pool.options.max / 2),
+      ),
+    ),
+    maxPendingRows: METRIC_EVENT_PENDING_ROWS,
+  });
+
   return {
+    drainMetricEvents() {
+      return batcher.drain();
+    },
+
     async getReleaseDeliveryBreakdown(input) {
-      const [downloads, artifacts, previous] = await Promise.all([
+      const [downloads, artifacts, previous, embeddedHashes] = await Promise.all([
         countDownloadsByDeliveryType(
-          pool,
+          reads,
           input.deploymentId,
           input.targetPackageHash,
         ),
         loadReleaseArtifactSizes(pool, input),
         findPreviousReleaseJump(pool, input),
+        listEmbeddedPackageHashes(pool, input),
       ]);
 
       const previousHash = previous?.targetPackageHash ?? null;
@@ -223,6 +341,13 @@ export function createPostgresMetricsRepository(
         previousHash === null
           ? null
           : (artifacts.patchSizes.get(previousHash) ?? null);
+      const embeddedHash = embeddedHashes.find((hash) =>
+        artifacts.patchSizes.has(hash),
+      );
+      const embeddedPatchSize =
+        embeddedHash === undefined
+          ? null
+          : (artifacts.patchSizes.get(embeddedHash) ?? null);
 
       return {
         fullBundle: {
@@ -234,44 +359,24 @@ export function createPostgresMetricsRepository(
           sizeBytes: previousPatchSize,
           fromReleaseLabel: previous?.releaseLabel ?? null,
         },
+        embeddedPatch: {
+          downloads: downloads.embeddedPatch,
+          sizeBytes: embeddedPatchSize,
+        },
       };
     },
 
     async persistMetricEvent(input) {
-      if (isFutureMetricEvent(input.emittedAt, input.receivedAt)) {
-        return { outcome: "future" };
-      }
-      // Judged from the date alone, with no watermark read or lock: a day
-      // accepted here cannot be folded before this insert commits
-      // (`isExpiredMetricEvent`).
-      if (isExpiredMetricEvent(input.emittedAt, input.receivedAt)) {
-        return { outcome: "expired" };
-      }
+      const [result] = await persistMetricEvents(batcher, [input]);
+      return requireRow(result, "metric_event");
+    },
 
-      const deployment = await findDeploymentByKey(pool, input.deploymentKey);
-      if (!deployment) {
-        return {
-          outcome: "not_found",
-          reason: "deployment_not_found",
-        };
-      }
+    persistMetricEvents(inputs) {
+      return persistMetricEvents(batcher, inputs);
+    },
 
-      const targetPackageHash = input.targetPackageHash;
-      if (
-        targetPackageHash === null ||
-        (input.eventName !== "Failed" && input.eventName !== "Applied")
-      ) {
-        return insertMetricEvent(pool, deployment, input);
-      }
-
-      return withTransaction(pool, (client) =>
-        persistWithFailureSupersession(
-          client,
-          deployment,
-          input,
-          targetPackageHash,
-        ),
-      );
+    takeMetricEventWriteStats() {
+      return batcher.takeStats();
     },
 
     async listDeploymentTimeseries(deploymentId, range) {
@@ -281,28 +386,38 @@ export function createPostgresMetricsRepository(
       // still cover every hash in the range. The version list ignores
       // `binaryVersion` so a filtered chart can still name the other versions.
       //
-      // Days past the raw window come from the daily aggregates instead,
-      // which cannot split a day. So `to` is rounded up to the next UTC
-      // midnight for both sources, as the route rounds `from` down to its
-      // UTC day: every bucket is a whole day, and a `to` inside a day reads
-      // the same rows before and after that day is folded. The response
-      // still echoes `to` as given. A day is in exactly one of the two
-      // sources at any snapshot, so each query reads both in a single
-      // statement; split in two, a fold committing in between would drop the
-      // day or count it twice. Raw rows are bucketed by UTC day explicitly so
-      // they line up with the folded days whatever the session TimeZone is.
-      // Distinct devices are compared in the C collation, which finds the
-      // same duplicates as the database locale for a fraction of the sort.
+      // A day comes from one of three sources: days before the fold
+      // watermark from the daily aggregates; the days from the watermark
+      // through the deployment's newest provisional day `B` from the
+      // provisional aggregates; anything after `B` from raw rows. With no
+      // provisional day, or one refreshed longer ago than
+      // `provisionalStaleAfterMs`, there is no `B` and every unfolded day is
+      // read raw. Aggregates cannot split a day, so `to` is rounded up to the
+      // next UTC midnight for every source, as the route rounds `from` down
+      // to its UTC day: every bucket is a whole day, and a `to` inside a day
+      // reads the same rows whichever source holds it. The response still
+      // echoes `to` as given.
       //
-      // Raw rows are read without the fold watermark. A replica from before
-      // the ingest cutoff can still write a raw row for a folded day during a
-      // rolling upgrade, and it is counted on top of that day's aggregates;
-      // only an event past the SDK's 7-day limit gets there, so the overlap
-      // is accepted. Without the watermark every read is one plain statement
-      // with nothing the planner has to guess, and a read whose columns an
-      // index covers never visits the table. The sources are still summed per
-      // bucket, and Active-device rows per join key before the join, so a
-      // repeated key cannot multiply the other counts.
+      // The bounds statement and both queries share one REPEATABLE READ
+      // snapshot. A fold commits a day's aggregates and the watermark
+      // together, so in that snapshot each day is in exactly one source: a
+      // fold or refresh committing during the read is not seen, and the
+      // provisional rows of a day already folded, which the refresh deletes
+      // later, fall before the watermark and are not read. The bounds go in
+      // as plain parameters, not subqueries, so the planner sees real values
+      // and a raw read whose columns an index covers never visits the table.
+      // Raw rows are bucketed by UTC day explicitly so they line up with the
+      // aggregate days whatever the session TimeZone is. Distinct devices are
+      // compared in the C collation, which finds the same duplicates as the
+      // database locale for a fraction of the sort.
+      //
+      // Without `B`, raw rows are read without the fold watermark. A replica
+      // from before the ingest cutoff can still write a raw row for a folded
+      // day during a rolling upgrade, and it is counted on top of that day's
+      // aggregates; only an event past the SDK's 7-day limit gets there, so
+      // the overlap is accepted. The sources are summed per bucket, and
+      // Active-device rows per join key before the join, so a repeated key
+      // cannot multiply the other counts.
       const toDay = utcDay(range.to);
       const end =
         toDay.getTime() === range.to.getTime() ? toDay : addUtcDays(toDay, 1);
@@ -315,153 +430,258 @@ export function createPostgresMetricsRepository(
         "Failed",
         "Active",
       ];
-      const [result, binaryVersions] = await Promise.all([
-        pool.query<{
-        active_devices: number;
-        bucket_start: Date;
-        downloaded: number;
-        failed: number;
-        installed: number;
-        is_total: boolean;
-        series_truncated: boolean;
-        success: number;
-        target_package_hash: string | null;
-      }>(
-        `
-          WITH folded_counts AS (
-            SELECT
-              day,
-              target_package_hash,
-              (GROUPING(target_package_hash) = 1) AS is_total,
-              COALESCE(SUM(event_count) FILTER (WHERE event_name = 'Downloaded'), 0)::integer AS downloaded,
-              COALESCE(SUM(event_count) FILTER (WHERE event_name = 'Ready'), 0)::integer AS installed,
-              COALESCE(SUM(event_count) FILTER (WHERE event_name = 'Applied'), 0)::integer AS success,
-              COALESCE(SUM(event_count) FILTER (WHERE event_name = 'Failed'), 0)::integer AS failed
-            FROM metric_event_daily_count
-            WHERE deployment_id = $1
-              AND day >= ($2::timestamptz AT TIME ZONE 'UTC')::date
-              AND day < ($3::timestamptz AT TIME ZONE 'UTC')::date
-              AND ${binaryVersionMatchSql("binary_version", "$6", "$7")}
-            GROUP BY GROUPING SETS ((day, target_package_hash), (day))
-          ),
-          folded_active_devices AS (
-            SELECT day, scope, target_package_hash, SUM(device_count) AS device_count
-            FROM metric_active_device_daily_count
-            WHERE deployment_id = $1
-              AND version_filter = $8
-              AND version_value = $9
-              AND day >= ($2::timestamptz AT TIME ZONE 'UTC')::date
-              AND day < ($3::timestamptz AT TIME ZONE 'UTC')::date
-            GROUP BY day, scope, target_package_hash
-          ),
-          buckets_by_source AS (
-            SELECT
-              date_trunc('day', emitted_at, 'UTC') AS bucket_start,
-              target_package_hash,
-              (GROUPING(target_package_hash) = 1) AS is_total,
-              COUNT(DISTINCT device_id COLLATE "C") FILTER (WHERE event_name = 'Active')::integer AS active_devices,
-              COUNT(*) FILTER (WHERE event_name = 'Downloaded')::integer AS downloaded,
-              COUNT(*) FILTER (WHERE event_name IN ('Ready', 'Installed'))::integer AS installed,
-              COUNT(*) FILTER (WHERE event_name IN ('Applied', 'Success'))::integer AS success,
-              COUNT(*) FILTER (WHERE event_name = 'Failed')::integer AS failed
-            FROM metric_event
-            WHERE deployment_id = $1
-              AND emitted_at >= $2
-              AND emitted_at < $3
-              AND event_name = ANY($5::text[])
-              AND ${binaryVersionMatchSql("binary_version", "$6", "$7")}
-            GROUP BY GROUPING SETS (
-              (date_trunc('day', emitted_at, 'UTC'), target_package_hash),
-              (date_trunc('day', emitted_at, 'UTC'))
-            )
-            UNION ALL
-            SELECT
-              (folded_counts.day::timestamp AT TIME ZONE 'UTC') AS bucket_start,
-              folded_counts.target_package_hash,
-              folded_counts.is_total,
-              COALESCE(active.device_count, 0) AS active_devices,
-              folded_counts.downloaded,
-              folded_counts.installed,
-              folded_counts.success,
-              folded_counts.failed
-            FROM folded_counts
-            LEFT JOIN folded_active_devices active
-              ON active.day = folded_counts.day
-              AND active.scope = CASE WHEN folded_counts.is_total THEN 'deployment' ELSE 'package' END
-              AND active.target_package_hash IS NOT DISTINCT FROM folded_counts.target_package_hash
-          ),
-          bucketed AS MATERIALIZED (
-            SELECT
-              bucket_start,
-              target_package_hash,
-              is_total,
-              SUM(active_devices)::integer AS active_devices,
-              SUM(downloaded)::integer AS downloaded,
-              SUM(installed)::integer AS installed,
-              SUM(success)::integer AS success,
-              SUM(failed)::integer AS failed
-            FROM buckets_by_source
-            GROUP BY bucket_start, target_package_hash, is_total
-          ),
-          ranked_hashes AS (
-            SELECT
-              target_package_hash,
-              ROW_NUMBER() OVER (
-                ORDER BY
-                  SUM(active_devices + downloaded + installed + success + failed) DESC,
-                  target_package_hash ASC NULLS LAST
-              ) AS series_rank
-            FROM bucketed
-            WHERE NOT is_total
-            GROUP BY target_package_hash
-          )
-          SELECT
-            bucketed.active_devices,
-            bucketed.bucket_start,
-            bucketed.downloaded,
-            bucketed.failed,
-            bucketed.installed,
-            bucketed.is_total,
-            (SELECT COUNT(*) > $4 FROM ranked_hashes) AS series_truncated,
-            bucketed.success,
-            bucketed.target_package_hash
-          FROM bucketed
-          LEFT JOIN ranked_hashes
-            ON NOT bucketed.is_total
-            AND bucketed.target_package_hash IS NOT DISTINCT FROM ranked_hashes.target_package_hash
-          WHERE bucketed.is_total OR ranked_hashes.series_rank <= $4
-          ORDER BY ranked_hashes.series_rank NULLS LAST, bucketed.bucket_start
-        `,
-          [
-            deploymentId,
-            range.from,
-            end,
-            range.seriesLimit,
-            eventNames,
-            ...binaryVersionFilterValues(range.binaryVersion),
-            ...activeDeviceFilterKey(range.binaryVersion),
-          ],
-        ),
-        pool.query<{ binary_version: string }>(
-          `
-            SELECT binary_version
-            FROM metric_event
-            WHERE deployment_id = $1
-              AND emitted_at >= $2
-              AND emitted_at < $3
-              AND binary_version IS NOT NULL
-              AND event_name = ANY($4::text[])
-            UNION
-            SELECT binary_version
-            FROM metric_event_daily_count
-            WHERE deployment_id = $1
-              AND day >= ($2::timestamptz AT TIME ZONE 'UTC')::date
-              AND day < ($3::timestamptz AT TIME ZONE 'UTC')::date
-              AND binary_version IS NOT NULL
-          `,
-          [deploymentId, range.from, end, eventNames],
-        ),
-      ]);
+      // Every statement runs in order on one read connection, so one
+      // timeseries read holds one of the read pool's connections, for at
+      // most `readTimeLimitMs` in all.
+      const { binaryVersions, provisional, result } = await metricsRead(() =>
+        withTransaction(readPool, async (connection) => {
+          const client = withinReadTimeLimit(connection, options.readTimeLimitMs);
+          await connection.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY");
+          // `used_refreshed_at`: of the newest provisional day inside the
+          // requested range, so null when the range has none.
+          const bounds = await client.query<{
+            folded_before: string | null;
+            newest_day: string | null;
+            stale: boolean | null;
+            used_refreshed_at: Date | null;
+          }>(
+            `
+              SELECT
+                fold.folded_before::text AS folded_before,
+                days.newest_day::text AS newest_day,
+                days.stale,
+                days.used_refreshed_at
+              FROM metric_event_fold_state fold
+              LEFT JOIN LATERAL (
+                SELECT
+                  MAX(day) AS newest_day,
+                  BOOL_OR(
+                    refreshed_at < now() - make_interval(secs => $2::double precision / 1000)
+                  ) AS stale,
+                  (
+                    ARRAY_AGG(refreshed_at ORDER BY day DESC) FILTER (
+                      WHERE day >= ($3::timestamptz AT TIME ZONE 'UTC')::date
+                        AND day < ($4::timestamptz AT TIME ZONE 'UTC')::date
+                    )
+                  )[1] AS used_refreshed_at
+                FROM metric_provisional_day
+                WHERE deployment_id = $1
+                  AND day >= fold.folded_before
+              ) days ON true
+            `,
+            [deploymentId, provisionalStaleAfterMs, range.from, end],
+          );
+          const boundsRow = bounds.rows[0];
+          const provisional =
+            boundsRow?.folded_before && boundsRow.newest_day && !boundsRow.stale
+              ? {
+                  from: boundsRow.folded_before,
+                  refreshedAt: boundsRow.used_refreshed_at,
+                  through: boundsRow.newest_day,
+                }
+              : null;
+          const afterNewest = provisional
+            ? addUtcDays(parseUtcDay(provisional.through), 1)
+            : null;
+          const rawFrom =
+            afterNewest && afterNewest.getTime() > range.from.getTime()
+              ? afterNewest
+              : range.from;
+
+          const result = await client.query<{
+            active_devices: number;
+            bucket_start: Date;
+            downloaded: number;
+            failed: number;
+            installed: number;
+            is_total: boolean;
+            series_truncated: boolean;
+            success: number;
+            target_package_hash: string | null;
+          }>(
+            `
+              WITH aggregate_counts AS (
+                SELECT day, target_package_hash, binary_version, event_name, event_count
+                FROM metric_event_daily_count
+                WHERE deployment_id = $1
+                  AND day >= ($2::timestamptz AT TIME ZONE 'UTC')::date
+                  AND day < ($3::timestamptz AT TIME ZONE 'UTC')::date
+                UNION ALL
+                SELECT day, target_package_hash, binary_version, event_name, event_count
+                FROM metric_event_provisional_daily_count
+                WHERE deployment_id = $1
+                  AND day >= ($2::timestamptz AT TIME ZONE 'UTC')::date
+                  AND day < ($3::timestamptz AT TIME ZONE 'UTC')::date
+                  AND day >= $11::date
+                  AND day <= $12::date
+              ),
+              folded_counts AS (
+                SELECT
+                  day,
+                  target_package_hash,
+                  (GROUPING(target_package_hash) = 1) AS is_total,
+                  COALESCE(SUM(event_count) FILTER (WHERE event_name = 'Downloaded'), 0)::integer AS downloaded,
+                  COALESCE(SUM(event_count) FILTER (WHERE event_name = 'Ready'), 0)::integer AS installed,
+                  COALESCE(SUM(event_count) FILTER (WHERE event_name = 'Applied'), 0)::integer AS success,
+                  COALESCE(SUM(event_count) FILTER (WHERE event_name = 'Failed'), 0)::integer AS failed
+                FROM aggregate_counts
+                WHERE ${binaryVersionMatchSql("binary_version", "$6", "$7")}
+                GROUP BY GROUPING SETS ((day, target_package_hash), (day))
+              ),
+              aggregate_active_devices AS (
+                SELECT day, scope, target_package_hash, device_count
+                FROM metric_active_device_daily_count
+                WHERE deployment_id = $1
+                  AND version_filter = $8
+                  AND version_value = $9
+                  AND day >= ($2::timestamptz AT TIME ZONE 'UTC')::date
+                  AND day < ($3::timestamptz AT TIME ZONE 'UTC')::date
+                UNION ALL
+                SELECT day, scope, target_package_hash, device_count
+                FROM metric_active_device_provisional_daily_count
+                WHERE deployment_id = $1
+                  AND version_filter = $8
+                  AND version_value = $9
+                  AND day >= ($2::timestamptz AT TIME ZONE 'UTC')::date
+                  AND day < ($3::timestamptz AT TIME ZONE 'UTC')::date
+                  AND day >= $11::date
+                  AND day <= $12::date
+              ),
+              folded_active_devices AS (
+                SELECT day, scope, target_package_hash, SUM(device_count) AS device_count
+                FROM aggregate_active_devices
+                GROUP BY day, scope, target_package_hash
+              ),
+              buckets_by_source AS (
+                SELECT
+                  date_trunc('day', emitted_at, 'UTC') AS bucket_start,
+                  target_package_hash,
+                  (GROUPING(target_package_hash) = 1) AS is_total,
+                  COUNT(DISTINCT device_id COLLATE "C") FILTER (WHERE event_name = 'Active')::integer AS active_devices,
+                  COUNT(*) FILTER (WHERE event_name = 'Downloaded')::integer AS downloaded,
+                  COUNT(*) FILTER (WHERE event_name IN ('Ready', 'Installed'))::integer AS installed,
+                  COUNT(*) FILTER (WHERE event_name IN ('Applied', 'Success'))::integer AS success,
+                  COUNT(*) FILTER (WHERE event_name = 'Failed')::integer AS failed
+                FROM metric_event
+                WHERE deployment_id = $1
+                  AND emitted_at >= $10
+                  AND emitted_at < $3
+                  AND event_name = ANY($5::text[])
+                  AND ${binaryVersionMatchSql("binary_version", "$6", "$7")}
+                GROUP BY GROUPING SETS (
+                  (date_trunc('day', emitted_at, 'UTC'), target_package_hash),
+                  (date_trunc('day', emitted_at, 'UTC'))
+                )
+                UNION ALL
+                SELECT
+                  (folded_counts.day::timestamp AT TIME ZONE 'UTC') AS bucket_start,
+                  folded_counts.target_package_hash,
+                  folded_counts.is_total,
+                  COALESCE(active.device_count, 0) AS active_devices,
+                  folded_counts.downloaded,
+                  folded_counts.installed,
+                  folded_counts.success,
+                  folded_counts.failed
+                FROM folded_counts
+                LEFT JOIN folded_active_devices active
+                  ON active.day = folded_counts.day
+                  AND active.scope = CASE WHEN folded_counts.is_total THEN 'deployment' ELSE 'package' END
+                  AND active.target_package_hash IS NOT DISTINCT FROM folded_counts.target_package_hash
+              ),
+              bucketed AS MATERIALIZED (
+                SELECT
+                  bucket_start,
+                  target_package_hash,
+                  is_total,
+                  SUM(active_devices)::integer AS active_devices,
+                  SUM(downloaded)::integer AS downloaded,
+                  SUM(installed)::integer AS installed,
+                  SUM(success)::integer AS success,
+                  SUM(failed)::integer AS failed
+                FROM buckets_by_source
+                GROUP BY bucket_start, target_package_hash, is_total
+              ),
+              ranked_hashes AS (
+                SELECT
+                  target_package_hash,
+                  ROW_NUMBER() OVER (
+                    ORDER BY
+                      SUM(active_devices + downloaded + installed + success + failed) DESC,
+                      target_package_hash ASC NULLS LAST
+                  ) AS series_rank
+                FROM bucketed
+                WHERE NOT is_total
+                GROUP BY target_package_hash
+              )
+              SELECT
+                bucketed.active_devices,
+                bucketed.bucket_start,
+                bucketed.downloaded,
+                bucketed.failed,
+                bucketed.installed,
+                bucketed.is_total,
+                (SELECT COUNT(*) > $4 FROM ranked_hashes) AS series_truncated,
+                bucketed.success,
+                bucketed.target_package_hash
+              FROM bucketed
+              LEFT JOIN ranked_hashes
+                ON NOT bucketed.is_total
+                AND bucketed.target_package_hash IS NOT DISTINCT FROM ranked_hashes.target_package_hash
+              WHERE bucketed.is_total OR ranked_hashes.series_rank <= $4
+              ORDER BY ranked_hashes.series_rank NULLS LAST, bucketed.bucket_start
+            `,
+            [
+              deploymentId,
+              range.from,
+              end,
+              range.seriesLimit,
+              eventNames,
+              ...binaryVersionFilterValues(range.binaryVersion),
+              ...activeDeviceFilterKey(range.binaryVersion),
+              rawFrom,
+              provisional?.from ?? null,
+              provisional?.through ?? null,
+            ],
+          );
+          const binaryVersions = await client.query<{ binary_version: string }>(
+            `
+              SELECT binary_version
+              FROM metric_event
+              WHERE deployment_id = $1
+                AND emitted_at >= $5
+                AND emitted_at < $3
+                AND binary_version IS NOT NULL
+                AND event_name = ANY($4::text[])
+              UNION
+              SELECT binary_version
+              FROM metric_event_daily_count
+              WHERE deployment_id = $1
+                AND day >= ($2::timestamptz AT TIME ZONE 'UTC')::date
+                AND day < ($3::timestamptz AT TIME ZONE 'UTC')::date
+                AND binary_version IS NOT NULL
+              UNION
+              SELECT binary_version
+              FROM metric_event_provisional_daily_count
+              WHERE deployment_id = $1
+                AND day >= ($2::timestamptz AT TIME ZONE 'UTC')::date
+                AND day < ($3::timestamptz AT TIME ZONE 'UTC')::date
+                AND day >= $6::date
+                AND day <= $7::date
+                AND binary_version IS NOT NULL
+            `,
+            [
+              deploymentId,
+              range.from,
+              end,
+              eventNames,
+              rawFrom,
+              provisional?.from ?? null,
+              provisional?.through ?? null,
+            ],
+          );
+          return { binaryVersions, provisional, result };
+        }),
+      );
 
       const totals: TimeseriesBucketRow[] = [];
       const pointsByHash = new Map<string | null, TimeseriesBucketRow[]>();
@@ -496,6 +716,7 @@ export function createPostgresMetricsRepository(
 
       return {
         binaryVersions: binaryVersions.rows.map((row) => row.binary_version),
+        refreshedAt: provisional?.refreshedAt ?? null,
         series,
         seriesTruncated,
         totals,
@@ -509,12 +730,13 @@ export function createPostgresMetricsRepository(
       const metrics = new Map<string, ReleaseMetrics>();
 
       for (const hash of uniqueHashes) {
-        // Fresh failureReasons per entry — the shared constant's empty object
+        // Fresh failure maps per entry — the shared constant's empty objects
         // must not be mutated through one deployment's breakdown.
         metrics.set(hash, {
           ...ZERO_RELEASE_METRICS,
-          failureReasonDetailCounts: {},
-          failureReasons: {},
+          failureReasonDetailCounts: emptyRecord(),
+          failureReasons: emptyRecord(),
+          failureSubtypes: emptyRecord(),
         });
       }
 
@@ -524,7 +746,7 @@ export function createPostgresMetricsRepository(
 
       // Each query below reads raw and folded days in a single statement, for
       // the snapshot reason given in `listDeploymentTimeseries`.
-      const result = await pool.query<{
+      const result = await reads.query<{
         active: number;
         downloaded: number;
         failed: number;
@@ -563,24 +785,29 @@ export function createPostgresMetricsRepository(
           active: row.active,
           downloaded: row.downloaded,
           failed: row.failed,
-          failureReasons: {},
-          failureReasonDetailCounts: {},
+          failureReasonDetailCounts: emptyRecord(),
+          failureReasons: emptyRecord(),
+          failureSubtypes: emptyRecord(),
           installed: row.installed,
           success: row.success,
         });
       }
 
-      // `detail_count` rides along with the reason counts because the
-      // dashboard needs it to decide whether a reason row is worth opening:
-      // a reason no device ever sent a payload for has nothing behind it, and
-      // offering a drill-down into an empty dialog is a dead end. A failure
-      // counts as detailed when its payload carried a code, message, or exit
-      // reason, the fields the drill-down shows. That is every payload the
-      // contract allows, and it is what the folded rows still record.
-      const reasons = await pool.query<{
+      // `detail_count` and `subtype` ride along in one query with the reason
+      // counts so `sum(failureSubtypes[reason]) <= failureReasons[reason]` and
+      // `failureReasonDetailCounts[reason] <= failureReasons[reason]` hold on
+      // a single snapshot. The dashboard needs `detail_count` to decide
+      // whether a reason row is worth opening: a reason no device ever sent a
+      // payload for has nothing behind it, and offering a drill-down into an
+      // empty dialog is a dead end. A failure counts as detailed when its
+      // payload carried a code, message, or exit reason, the fields the
+      // drill-down shows. That is every payload the contract allows, and it is
+      // what the folded rows still record.
+      const reasons = await reads.query<{
         count: number;
         detail_count: number;
         reason: string;
+        subtype: string | null;
         target_package_hash: string;
       }>(
         `
@@ -588,6 +815,7 @@ export function createPostgresMetricsRepository(
             SELECT
               target_package_hash,
               COALESCE(NULLIF(attributes ->> 'reason', ''), 'unknown') AS reason,
+              ${FAILURE_SUBTYPE_EXPR_SQL} AS subtype,
               COUNT(*) AS event_count,
               COUNT(*) FILTER (
                 WHERE COALESCE(
@@ -600,11 +828,12 @@ export function createPostgresMetricsRepository(
             WHERE deployment_id = $1
               AND target_package_hash = ANY($2::text[])
               AND event_name = 'Failed'
-            GROUP BY target_package_hash, reason
+            GROUP BY 1, 2, 3
             UNION ALL
             SELECT
               target_package_hash,
               reason,
+              subtype,
               event_count,
               CASE WHEN COALESCE(code, message, exit_reason) IS NOT NULL THEN event_count ELSE 0 END
             FROM metric_failure_daily_count
@@ -614,21 +843,33 @@ export function createPostgresMetricsRepository(
           SELECT
             target_package_hash,
             reason,
+            subtype,
             SUM(event_count)::integer AS count,
             SUM(detail_count)::integer AS detail_count
           FROM counted
-          GROUP BY target_package_hash, reason
+          GROUP BY target_package_hash, reason, subtype
         `,
         [deploymentId, uniqueHashes],
       );
 
       for (const row of reasons.rows) {
         const entry = metrics.get(row.target_package_hash);
-        if (entry) {
-          entry.failureReasons[row.reason] = row.count;
-          if (row.detail_count > 0) {
-            entry.failureReasonDetailCounts[row.reason] = row.detail_count;
+        if (!entry) {
+          continue;
+        }
+        entry.failureReasons[row.reason] =
+          (entry.failureReasons[row.reason] ?? 0) + row.count;
+        if (row.detail_count > 0) {
+          entry.failureReasonDetailCounts[row.reason] =
+            (entry.failureReasonDetailCounts[row.reason] ?? 0) + row.detail_count;
+        }
+        if (row.subtype !== null) {
+          let bySubtype = entry.failureSubtypes[row.reason];
+          if (!bySubtype) {
+            bySubtype = emptyRecord();
+            entry.failureSubtypes[row.reason] = bySubtype;
           }
+          bySubtype[row.subtype] = (bySubtype[row.subtype] ?? 0) + row.count;
         }
       }
 
@@ -636,7 +877,7 @@ export function createPostgresMetricsRepository(
     },
 
     async listReleaseMetricsByBinaryVersion(deploymentId, targetPackageHash) {
-      const result = await pool.query<{
+      const result = await reads.query<{
         binary_version: string | null;
         downloaded: number;
         failed: number;
@@ -690,7 +931,7 @@ export function createPostgresMetricsRepository(
       const reason = bind(options.reason);
       const hashes = hashPredicate(options.targetPackageHashes, bind);
 
-      const result = await pool.query<{
+      const result = await reads.query<{
         code: string | null;
         code_count: number;
         first_seen_at: Date;
@@ -751,7 +992,7 @@ export function createPostgresMetricsRepository(
       // two capped axes plus one total row.
       const bucket = failureBucketClauses(deploymentId, options);
       const limit = bucket.bind(options.limit);
-      const result = await pool.query<{
+      const result = await reads.query<{
         entry_count: number;
         exit_reason: string | null;
         is_total: boolean;
@@ -840,7 +1081,7 @@ export function createPostgresMetricsRepository(
       const cursorId = bucket.bind(cursor?.id ?? null);
       const limit = bucket.bind(options.limit + 1);
 
-      const result = await pool.query<MetricEventRow>(
+      const result = await reads.query<MetricEventRow>(
         `
           SELECT id, emitted_at, device_id, failure_payload
           FROM metric_event
@@ -878,26 +1119,37 @@ export function createPostgresMetricsRepository(
   };
 }
 
+/**
+ * A raw patch download with no running package was diffed from the embedded
+ * bundle; folded rows from before `patch_base` existed count as from a release.
+ */
 async function countDownloadsByDeliveryType(
   client: Queryable,
   deploymentId: DeploymentId,
   targetPackageHash: string | null,
-): Promise<{ fullBundle: number; patch: number }> {
+): Promise<{ embeddedPatch: number; fullBundle: number; patch: number }> {
   if (targetPackageHash === null) {
-    return { fullBundle: 0, patch: 0 };
+    return { embeddedPatch: 0, fullBundle: 0, patch: 0 };
   }
 
-  const result = await client.query<{ full_bundle: number; patch: number }>(
+  const result = await client.query<{
+    embedded_patch: number;
+    full_bundle: number;
+    patch: number;
+  }>(
     `
       WITH counted AS (
-        SELECT attributes ->> 'delivery_type' AS delivery_type, COUNT(*) AS event_count
+        SELECT
+          attributes ->> 'delivery_type' AS delivery_type,
+          NULLIF(running_package_hash, '') IS NULL AS from_embedded,
+          COUNT(*) AS event_count
         FROM metric_event
         WHERE deployment_id = $1
           AND target_package_hash = $2
           AND event_name = 'Downloaded'
-        GROUP BY delivery_type
+        GROUP BY 1, 2
         UNION ALL
-        SELECT delivery_type, event_count
+        SELECT delivery_type, patch_base = 'embedded', event_count
         FROM metric_event_daily_count
         WHERE deployment_id = $1
           AND target_package_hash = $2
@@ -905,7 +1157,8 @@ async function countDownloadsByDeliveryType(
       )
       SELECT
         COALESCE(SUM(event_count) FILTER (WHERE delivery_type = 'full_bundle'), 0)::integer AS full_bundle,
-        COALESCE(SUM(event_count) FILTER (WHERE delivery_type = 'patch'), 0)::integer AS patch
+        COALESCE(SUM(event_count) FILTER (WHERE delivery_type = 'patch' AND from_embedded IS NOT TRUE), 0)::integer AS patch,
+        COALESCE(SUM(event_count) FILTER (WHERE delivery_type = 'patch' AND from_embedded), 0)::integer AS embedded_patch
       FROM counted
     `,
     [deploymentId, targetPackageHash],
@@ -913,6 +1166,7 @@ async function countDownloadsByDeliveryType(
 
   const row = result.rows[0];
   return {
+    embeddedPatch: row?.embedded_patch ?? 0,
     fullBundle: row?.full_bundle ?? 0,
     patch: row?.patch ?? 0,
   };
@@ -967,6 +1221,38 @@ async function loadReleaseArtifactSizes(
   }
 
   return { fullBundleSize, patchSizes };
+}
+
+/**
+ * The embedded hashes of the release's binary version, most relevant first:
+ * the registered baseline, then every hash that has had a manifest, newest
+ * first.
+ */
+async function listEmbeddedPackageHashes(
+  client: Queryable,
+  input: ReleaseDeliveryLookup,
+): Promise<string[]> {
+  const result = await client.query<{ package_hash: string }>(
+    `
+      SELECT package_hash
+      FROM (
+        SELECT embedded_package_hash AS package_hash, 0 AS rank, NULL::timestamptz AS created_at
+        FROM binary_version_fingerprint
+        WHERE deployment_id = $1
+          AND binary_version = $2
+          AND embedded_package_hash IS NOT NULL
+        UNION ALL
+        SELECT package_hash, 1, created_at
+        FROM binary_version_embedded_hash
+        WHERE deployment_id = $1
+          AND binary_version = $2
+      ) AS candidate
+      ORDER BY rank, created_at DESC, package_hash
+    `,
+    [input.deploymentId, input.targetBinaryVersion],
+  );
+
+  return result.rows.map((row) => row.package_hash);
 }
 
 async function findPreviousReleaseJump(
@@ -1172,159 +1458,299 @@ function decodeFailureEventCursor(
 }
 
 /**
- * Failure supersession (server tech spec §Metrics Service → Failure
- * Supersession). A device that reports `Applied` for a package got there in
- * the end, so the `Failed` events it reported for that package on the way
- * were transient — a retry that worked — and are removed rather than left to
- * count against the release forever. A device does not fail an update it has
- * already confirmed, so once its `Applied` is stored any `Failed` it sends for
- * the same package is ignored: one that arrives late because the client
- * flushes and retries in batches, or a retransmission of one the `Applied`
- * already deleted.
- *
- * The advisory lock serializes the two paths per device and package. Without
- * it, under READ COMMITTED, a `Failed` whose check ran before the `Applied`
- * committed and whose insert ran after the `Applied`'s DELETE would slip
- * through both and stick. The key is only ever hashed, so a collision costs
- * nothing but an unrelated device waiting its turn.
- *
- * Must run inside a transaction: the advisory lock is transaction-scoped.
+ * Stores the events of one ingest request and reports one result per input,
+ * in input order. Events that pass the date checks go through `batcher`,
+ * which may write them together with other requests' events.
  */
-async function persistWithFailureSupersession(
-  client: Queryable,
-  deployment: DeploymentRow,
-  input: PersistMetricEventInput,
-  targetPackageHash: string,
-): Promise<PersistMetricEventResult> {
-  await client.query(
-    "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
-    [[deployment.id, input.deviceId, targetPackageHash].join("\n")],
-  );
-
-  const scope = [deployment.id, input.deviceId, targetPackageHash];
-
-  if (input.eventName === "Failed") {
-    const succeeded = await client.query(
-      `
-        SELECT 1
-        FROM metric_event
-        WHERE deployment_id = $1
-          AND device_id = $2
-          AND target_package_hash = $3
-          AND event_name IN ('Applied', 'Success')
-        LIMIT 1
-      `,
-      scope,
-    );
-    if (succeeded.rows.length > 0) {
-      return { outcome: "superseded" };
+async function persistMetricEvents(
+  batcher: MetricEventBatcher,
+  inputs: readonly PersistMetricEventInput[],
+): Promise<PersistMetricEventResult[]> {
+  const refused = inputs.map((input): PersistMetricEventResult | null => {
+    if (isFutureMetricEvent(input.emittedAt, input.receivedAt)) {
+      return { outcome: "future" };
     }
-  } else {
-    // Every raw `Failed` is removed (server tech spec §Failure
-    // Supersession); a folded one is only a count by now and stays counted,
-    // so a failure past the cutoff goes while its day's fold has not run yet.
-    // A fold deleting that day at the same moment can deadlock with this
-    // DELETE only over two or more of the device's `Failed` rows on the day;
-    // PostgreSQL then aborts one side, and the client's retry or the next
-    // fold run repeats it.
-    await client.query(
-      `
-        DELETE FROM metric_event
-        WHERE deployment_id = $1
-          AND device_id = $2
-          AND target_package_hash = $3
-          AND event_name = 'Failed'
-      `,
-      scope,
-    );
-  }
+    // Judged from the date alone, with no watermark read or lock: a day
+    // accepted here cannot be folded before this insert commits
+    // (`isExpiredMetricEvent`).
+    return isExpiredMetricEvent(input.emittedAt, input.receivedAt)
+      ? { outcome: "expired" }
+      : null;
+  });
 
-  return insertMetricEvent(client, deployment, input);
+  const stored = await batcher.submit(
+    inputs.filter((_, index) => refused[index] === null),
+  );
+  let storedIndex = 0;
+  return refused.map(
+    (result) => result ?? requireRow(stored[storedIndex++], "metric_event"),
+  );
 }
 
 /**
- * Inserts one event, or reports the row an earlier delivery of the same
- * `event_id` already left behind.
+ * Takes the failure-supersession lock of every device and package among the
+ * rows, in key order so that two writes locking the same pairs cannot
+ * deadlock. The key is only ever hashed, so a collision costs nothing but an
+ * unrelated device waiting its turn.
  */
-async function insertMetricEvent(
-  client: Queryable,
-  deployment: DeploymentRow,
-  input: PersistMetricEventInput,
-): Promise<PersistMetricEventResult> {
-  const inserted = await client.query<MetricEventRow>(
-    `
-      INSERT INTO metric_event (
-        id,
-        event_id,
-        event_name,
-        emitted_at,
-        team_id,
-        app_id,
-        deployment_id,
-        deployment_key,
-        binary_version,
-        running_package_hash,
-        target_package_hash,
-        device_id,
-        platform,
-        attributes,
-        failure_payload,
-        created_at
-      ) VALUES (
-        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
-        $11, $12, $13, $14, $15, NOW()
+const LOCK_OUTCOME_SCOPES_SQL = `
+  WITH keys AS MATERIALIZED (
+    SELECT DISTINCT hashtextextended(
+      deployment.id || chr(10) || e.device_id || chr(10) || e.target_package_hash,
+      0
+    ) AS key
+    FROM jsonb_to_recordset($1::jsonb) AS e(
+      deployment_key TEXT,
+      device_id TEXT,
+      target_package_hash TEXT
+    )
+    JOIN deployment ON deployment.deployment_key = e.deployment_key
+    ORDER BY key
+  )
+  SELECT pg_advisory_xact_lock(key) FROM keys
+`;
+
+const SUPERSESSION_CTES_SQL = `
+  applied AS (
+    SELECT DISTINCT deployment_id, device_id, target_package_hash
+    FROM chosen
+    WHERE event_name = 'Applied'
+      AND deployment_id IS NOT NULL
+      AND target_package_hash IS NOT NULL
+  ),
+  removed AS (
+    DELETE FROM metric_event
+    USING applied
+    WHERE metric_event.deployment_id = applied.deployment_id
+      AND metric_event.device_id = applied.device_id
+      AND metric_event.target_package_hash = applied.target_package_hash
+      AND metric_event.target_package_hash IS NOT NULL
+      AND metric_event.event_name = 'Failed'
+  ),
+  superseded AS (
+    SELECT chosen.event_id
+    FROM chosen
+    WHERE chosen.event_name = 'Failed'
+      AND chosen.target_package_hash IS NOT NULL
+      AND (
+        EXISTS (
+          SELECT 1
+          FROM applied
+          WHERE applied.deployment_id = chosen.deployment_id
+            AND applied.device_id = chosen.device_id
+            AND applied.target_package_hash = chosen.target_package_hash
+        )
+        OR EXISTS (
+          SELECT 1
+          FROM metric_event
+          WHERE metric_event.deployment_id = chosen.deployment_id
+            AND metric_event.device_id = chosen.device_id
+            AND metric_event.target_package_hash = chosen.target_package_hash
+            AND metric_event.target_package_hash IS NOT NULL
+            AND metric_event.event_name IN ('Applied', 'Success')
+        )
       )
-      ON CONFLICT (event_id) DO NOTHING
-      RETURNING *
-    `,
-    [
-      input.id,
-      input.eventId,
-      input.eventName,
-      input.emittedAt,
+  ),
+`;
+
+/**
+ * The ingest statement. Without `supersession` it leaves out the failure
+ * supersession steps, which a write carrying no `Failed` or `Applied` for a
+ * package does not need: most writes are such, and planning the steps costs
+ * each of them more than the insert itself.
+ *
+ * `chosen` is the row that stands for each `event_id`: the first one whose
+ * deployment exists, so an occurrence with an unknown key cannot shadow a
+ * valid one from another request. Rows go in by `event_id`, the same order in
+ * every write, so two writes carrying the same retransmitted events cannot
+ * deadlock on the unique index.
+ */
+function writeMetricEventsSql(supersession: boolean): string {
+  return `
+  WITH input AS (
+    SELECT
+      e.*,
+      deployment.id AS deployment_id,
       deployment.team_id,
-      deployment.app_id,
-      deployment.id,
-      input.deploymentKey,
-      input.binaryVersion,
-      input.runningPackageHash,
-      input.targetPackageHash,
-      input.deviceId,
-      input.platform,
-      input.attributes,
-      input.failurePayload,
-    ],
-  );
-
-  const row = inserted.rows[0];
-  if (row) {
-    return {
-      event: mapMetricEventRow(row),
-      outcome: "created",
-    };
-  }
-
-  const existing = await client.query<MetricEventRow>(
-    "SELECT * FROM metric_event WHERE event_id = $1",
-    [input.eventId],
-  );
-
-  return {
-    event: mapMetricEventRow(requireRow(existing.rows[0], "metric_event")),
-    outcome: "duplicate",
-  };
+      deployment.app_id
+    FROM jsonb_to_recordset($1::jsonb) AS e(
+      ordinal INT,
+      id TEXT,
+      event_id TEXT,
+      event_name TEXT,
+      emitted_at TIMESTAMPTZ,
+      deployment_key TEXT,
+      binary_version TEXT,
+      running_package_hash TEXT,
+      target_package_hash TEXT,
+      device_id TEXT,
+      platform TEXT,
+      attributes JSONB,
+      failure_payload JSONB
+    )
+    LEFT JOIN deployment ON deployment.deployment_key = e.deployment_key
+  ),
+  chosen AS (
+    SELECT DISTINCT ON (event_id) *
+    FROM input
+    WHERE deployment_id IS NOT NULL
+    ORDER BY event_id, ordinal
+  ),
+  ${supersession ? SUPERSESSION_CTES_SQL : ""}
+  inserted AS (
+    INSERT INTO metric_event (
+      id,
+      event_id,
+      event_name,
+      emitted_at,
+      team_id,
+      app_id,
+      deployment_id,
+      deployment_key,
+      binary_version,
+      running_package_hash,
+      target_package_hash,
+      device_id,
+      platform,
+      attributes,
+      failure_payload,
+      created_at
+    )
+    SELECT
+      chosen.id,
+      chosen.event_id,
+      chosen.event_name,
+      chosen.emitted_at,
+      chosen.team_id,
+      chosen.app_id,
+      chosen.deployment_id,
+      chosen.deployment_key,
+      chosen.binary_version,
+      chosen.running_package_hash,
+      chosen.target_package_hash,
+      chosen.device_id,
+      chosen.platform,
+      chosen.attributes,
+      chosen.failure_payload,
+      NOW()
+    FROM chosen
+    ${supersession ? "WHERE NOT EXISTS (SELECT 1 FROM superseded WHERE superseded.event_id = chosen.event_id)" : ""}
+    ORDER BY chosen.event_id
+    ON CONFLICT (event_id) DO NOTHING
+    RETURNING event_id
+  )
+  SELECT
+    input.ordinal,
+    input.deployment_id IS NOT NULL AS deployment_found,
+    ${supersession ? "superseded.event_id IS NOT NULL" : "FALSE"} AS superseded,
+    inserted.event_id IS NOT NULL AND chosen.ordinal = input.ordinal AS created
+  FROM input
+  LEFT JOIN chosen ON chosen.event_id = input.event_id
+  ${supersession ? "LEFT JOIN superseded ON superseded.event_id = input.event_id" : ""}
+  LEFT JOIN inserted ON inserted.event_id = input.event_id
+`;
 }
 
-async function findDeploymentByKey(
-  client: Queryable,
-  deploymentKey: string,
-): Promise<DeploymentRow | null> {
-  const result = await client.query<DeploymentRow>(
-    "SELECT * FROM deployment WHERE deployment_key = $1",
-    [deploymentKey],
-  );
+const WRITE_METRIC_EVENTS_SQL = writeMetricEventsSql(false);
+const WRITE_OUTCOME_METRIC_EVENTS_SQL = writeMetricEventsSql(true);
 
-  return result.rows[0] ?? null;
+/**
+ * Writes the events in one statement, which also resolves each deployment
+ * key, and reports one result per input, in input order: one round trip and
+ * one commit however many events it carries. An `event_id` an earlier
+ * delivery already stored, or a later occurrence of one repeated within
+ * `inputs`, is a `duplicate`.
+ *
+ * The statement applies failure supersession (server tech spec §Metrics
+ * Service → Failure Supersession). A device that reports `Applied` for a
+ * package got there in the end, so the `Failed` events it reported for that
+ * package on the way were transient and are removed rather than left to count
+ * against the release forever; a folded one is only a count by now and stays
+ * counted. A device does not fail an update it has already confirmed, so a
+ * `Failed` for a package the device has an `Applied` for, stored or in the
+ * same write, is not stored: it arrived late because the client flushes and
+ * retries in batches, or is a retransmission of one the `Applied` deleted.
+ *
+ * A write that carries a `Failed` or `Applied` for a package runs in a
+ * transaction that first locks each such device and package. Without the
+ * lock, under READ COMMITTED, a `Failed` whose check ran before the `Applied`
+ * committed and whose insert ran after the `Applied`'s DELETE would slip
+ * through both and stick.
+ *
+ * A fold deleting a day whose `Failed` rows the DELETE here is also taking can
+ * still deadlock with it. PostgreSQL then aborts one side, and the client's
+ * retry or the next fold run repeats it.
+ */
+async function writeMetricEvents(
+  pool: DatabasePool | Pool,
+  inputs: readonly PersistMetricEventInput[],
+): Promise<PersistMetricEventResult[]> {
+  const rows = inputs.map((input, ordinal) => ({
+    attributes: input.attributes,
+    binary_version: input.binaryVersion,
+    deployment_key: input.deploymentKey,
+    device_id: input.deviceId,
+    emitted_at: input.emittedAt,
+    event_id: input.eventId,
+    event_name: input.eventName,
+    failure_payload: input.failurePayload,
+    id: input.id,
+    ordinal,
+    platform: input.platform,
+    running_package_hash: input.runningPackageHash,
+    target_package_hash: input.targetPackageHash,
+  }));
+  const outcomeScopes = inputs
+    .filter(
+      (input) =>
+        input.targetPackageHash !== null &&
+        (input.eventName === "Failed" || input.eventName === "Applied"),
+    )
+    .map((input) => ({
+      deployment_key: input.deploymentKey,
+      device_id: input.deviceId,
+      target_package_hash: input.targetPackageHash,
+    }));
+
+  const write = (client: Queryable, sql: string) =>
+    client.query<{
+      created: boolean;
+      deployment_found: boolean;
+      ordinal: number;
+      superseded: boolean;
+    }>(sql, [JSON.stringify(rows)]);
+  const stored =
+    outcomeScopes.length === 0
+      ? await write(pool, WRITE_METRIC_EVENTS_SQL)
+      : await withTransaction(pool, async (client) => {
+          await client.query(LOCK_OUTCOME_SCOPES_SQL, [
+            JSON.stringify(outcomeScopes),
+          ]);
+          return write(client, WRITE_OUTCOME_METRIC_EVENTS_SQL);
+        });
+
+  const storedByOrdinal = new Map(stored.rows.map((row) => [row.ordinal, row]));
+  return inputs.map((_, ordinal) => {
+    const row = requireRow(storedByOrdinal.get(ordinal), "metric_event");
+    if (!row.deployment_found) {
+      return { outcome: "not_found", reason: "deployment_not_found" };
+    }
+    if (row.superseded) {
+      return { outcome: "superseded" };
+    }
+    return { outcome: row.created ? "created" : "duplicate" };
+  });
+}
+
+/**
+ * True for the PostgreSQL errors a statement's own rows cause: data
+ * exceptions (class 22), constraint violations (23) and program limits such
+ * as an index entry too large (54). Anything else, a timeout or a lost
+ * connection, says nothing about the rows.
+ */
+function isDataError(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === "string" && /^(22|23|54)/.test(code);
 }
 
 function requireRow<T>(row: T | undefined, tableName: string): T {

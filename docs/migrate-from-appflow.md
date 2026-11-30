@@ -36,12 +36,14 @@ start:
   `appId` against Ionic's cloud. Patch devices talk to a self-hosted API server for
   manifest routing (`apiUrl`) and download artifacts from separate static storage/a CDN
   (`downloadBaseUrl`) — you configure both.
-- **All client configuration is native-resource/`capacitor.config.ts`-only, resolved
-  once.** Appflow's `getConfig()`/`setConfig()` let a running app read and rewrite its
-  own Live Updates config at runtime; this SDK has **no equivalent** — configuration is
-  resolved once, at plugin `load()`, from `capacitor.config.ts` or a native resource
-  override (see the [SDK README's Configuration section](../client-capacitor/README.md#configuration)).
-  A workflow that reconfigures channels at runtime needs restructuring, not a drop-in swap.
+- **Client configuration is read once from `capacitor.config.ts` or native resources.**
+  Appflow's `getConfig()` and `setConfig()` let a running app read and rewrite its Live
+  Updates config at runtime. This SDK has no equivalent. Configuration is read once at
+  plugin `load()` from `capacitor.config.ts` or a native resource override (see the
+  [SDK README's Configuration section](../client-capacitor/README.md#configuration)).
+  To check another deployment at runtime, pass `deploymentKey` per call to `start()`,
+  `sync()`, or `checkForUpdate()`. The SDK does not store `deploymentKey` between calls,
+  and the configured key remains required as the default.
 - **No OTA path across the migration.** A device running the old plugin can never
   receive a Codemagic Patch release — the swap ships as a regular store/binary release
   (see [§1.4](#14-ship-the-migration-as-a-binary-release)).
@@ -61,8 +63,8 @@ start:
 
   export CODEMAGIC_PATCH_SERVER_URL=<url>
   cmpatch-capacitor login
-  cmpatch-capacitor app create --name my-app-ios        # each app is seeded with Staging + Production
-  cmpatch-capacitor app create --name my-app-android
+  cmpatch-capacitor app create --name my-app-ios --platform ios        # each app is seeded with Staging + Production
+  cmpatch-capacitor app create --name my-app-android --platform android
   cmpatch-capacitor deployment list --app my-app-ios       # note the new deployment keys
   cmpatch-capacitor deployment list --app my-app-android
   ```
@@ -78,8 +80,9 @@ Everywhere this guide says "deployment key," use the value printed by
 ```sh
 npm uninstall @capacitor/live-updates
 npm install @codemagic/capacitor-patch
-npx cap sync
 ```
+
+Configure `capacitor.config.ts` ([§1.2](#12-replace-the-live-updates-config-block)), migrate your JS calls ([§1.3](#13-migrate-the-js-integration)), build your web app, and then run `npx cap sync` (from `@codemagic/capacitor-patch` 0.2.0, `npx cap sync` writes `CodemagicPatchBuild.json` from the built `webDir` and fails if `index.html` is missing).
 
 ### 1.2 Replace the Live Updates config block
 
@@ -100,19 +103,21 @@ this table is only the rename/rework map.
 
 ### 1.3 Migrate the JS integration
 
-There is no `LiveUpdates.reload()`/`setConfig()` runtime API. Configuration is fixed at
-`capacitor.config.ts` build time. Call `start()` once your first screen has rendered;
+There is no `getConfig()` or `setConfig()` API. Configuration is read once at
+plugin `load()` from `capacitor.config.ts` or native resources. To check another
+deployment at runtime, pass `deploymentKey` per call to `start()`, `sync()`, or
+`checkForUpdate()`. Call `start()` once your first screen has rendered;
 with `checkFrequency: CheckFrequency.ON_APP_RESUME` it also checks each time the app
 returns to the foreground, so no resume listener of your own is needed.
 
 | `@capacitor/live-updates` | `@codemagic/capacitor-patch` | Notes |
 | --- | --- | --- |
-| Automatic update on launch/resume (`autoUpdateMethod: 'background'`) | `start({ checkFrequency })` | Checks on start, and on foreground return with `ON_APP_RESUME` |
-| `LiveUpdates.sync({ channel? })` | `sync(options?, onProgress?)` | Same name, same "check, download, install in one call" shape. No per-call `channel` override — the deployment key is fixed per platform build |
-| `LiveUpdates.getConfig()` / `setConfig()` | — | No equivalent (config is resolved once, not runtime-readable/writable — see [above](#the-mental-model-carries-over)) |
+| Automatic update on launch/resume (`autoUpdateMethod: 'background'`) | `start({ checkFrequency })` | Checks on start, and on foreground return with `ON_APP_RESUME`. Also accepts `deploymentKey` |
+| `LiveUpdates.sync({ channel? })` | `sync(options?, onProgress?)` | Same name, same "check, download, install in one call" shape. Pass `deploymentKey` in `options` to check another deployment. The SDK does not store `deploymentKey` between calls, so pass the same key on every update check or pass it to `start()`. See [Test a release in production with selected users](https://patch.codemagic.io/docs/using-patch/preparing-for-production#test-with-selected-users) |
+| `LiveUpdates.getConfig()` / `setConfig()` | — | No equivalent. Config is read once at plugin `load()` and cannot be read or changed at runtime (see [above](#the-mental-model-carries-over)). To check another deployment without `setConfig()`, pass `deploymentKey` to `start()`, `sync()`, or `checkForUpdate()` |
 | `LiveUpdates.reload()` | `restartApp()` | Applies a downloaded update immediately |
 | — (Live Updates has no readiness call) | `notifyAppReady()` | New: confirms that a freshly installed package booted. Until it is called the package stays pending, and a package still unconfirmed after `maxLaunchAttempts` launches (default 2) is rolled back. `start()` and `sync()` call it internally, so only step-by-step integrations call it themselves |
-| — | `checkForUpdate()`, `downloadUpdate()`, `installUpdate()` | Step-by-step equivalents of `sync()`'s single call, for apps that want to show their own progress/prompt UI — no Appflow Live Updates equivalent (its API is `sync()`-only) |
+| — | `checkForUpdate(deploymentKey?)`, `downloadUpdate()`, `installUpdate()` | Step-by-step equivalents of `sync()`'s single call, for apps that want to show their own progress/prompt UI — no Appflow Live Updates equivalent (its API is `sync()`-only) |
 | — | `getRunningBundleUpdateMetadata()` | Reports the running OTA release (`{ label, packageHash, releaseNotes }`, or `null` on the embedded bundle) — Appflow's `getConfig()` exposes the active `channel`/version instead |
 | — | `isNextVersionReady()` | Whether a different update is already installed and waiting for the next reload, for an "Update ready — restart?" prompt |
 | — | `allowRestart()` / `disallowRestart()` | Suppress an automatic restart during a sensitive UI flow — no Appflow equivalent |
@@ -125,8 +130,11 @@ The full API surface and option types live in
 
 The SDK swap itself cannot be delivered over the air:
 
-1. Ship a store/binary release containing `@codemagic/capacitor-patch`, configured
-   against your Patch server.
+1. Build in order (`web build` → `npx cap sync` → native build) and ship a
+   store/binary release containing `@codemagic/capacitor-patch`, configured
+   against your Patch server. Register the store artifact with
+   `cmpatch-capacitor binary register --app <name> --deployment Production --artifact <path>`
+   so the first OTA update is delivered as a patch.
 2. Keep the old Appflow-configured build available (or Appflow itself running) until
    enough of the fleet has rotated onto the new binary.
 3. Publish subsequent OTA updates with
@@ -145,7 +153,7 @@ cloud builds triggered from it); there is no separate CLI for channels/releases 
 
 | Appflow dashboard action | `cmpatch-capacitor` | Notes |
 | --- | --- | --- |
-| Create an app | `app create --name <name>` | Seeds `Staging` + `Production` deployments |
+| Create an app | `app create --name <name> [--platform ios\|android]` | Seeds `Staging` + `Production` deployments |
 | Create/manage a channel | `deployment create/list/rename/remove --app <name>` | `deployment list` prints deployment keys |
 | Upload a build to a channel | `release create --bundle-path <dir>` | Takes the pre-built web asset directory or a zip of it — Appflow instead builds your app in the cloud from a connected repo |
 | Move a build between channels | `release promote` | Same bundle, nothing re-uploaded — e.g. Staging to Production |

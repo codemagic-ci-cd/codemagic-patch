@@ -7,7 +7,7 @@ import {
   type StoredCredential,
 } from "./credentialStore";
 import { PRODUCT_NAME } from "./branding";
-import { request } from "./http";
+import { request, type ResponseType } from "./http";
 import { isRecord } from "./output";
 import { HttpProblemError } from "./problem-details";
 import {
@@ -31,11 +31,35 @@ export type AuthenticatedRequestInit = Omit<RequestInitLike, "headers"> & {
 };
 
 export type AuthenticatedRequestOptions = {
+  /**
+   * The account the stored sign-in must belong to, for a request confirmed for
+   * that account (`logout --all`). Another run can sign in to a different
+   * account between the confirmation and the request, or while a refresh
+   * waits; a stored sign-in of any other user is then never sent, and the
+   * request fails with {@link StoredCredentialChangedError}. It applies only
+   * when the stored sign-in is the credential: a given token is sent as is.
+   */
+  expectedUser?: { email: string; id: string };
   init?: AuthenticatedRequestInit;
+  responseType?: ResponseType;
   serverUrl: string;
   token?: string;
   url: string;
 };
+
+/** The stored sign-in no longer belongs to the expected user; nothing was sent with it. */
+export class StoredCredentialChangedError extends ValidationError {
+  constructor(
+    serverUrl: string,
+    expected: { email: string },
+    current: StoredCredential | null,
+  ) {
+    super(
+      `The stored sign-in for ${serverUrl} changed to another account while this command ran (${expected.email} was expected, ${current?.user.email ?? "none"} is stored now). Nothing was sent as that account; run the command again.`,
+    );
+    this.name = "StoredCredentialChangedError";
+  }
+}
 
 type AuthSource =
   | {
@@ -77,10 +101,16 @@ export async function authenticatedRequest(
     // Token logins persist a personal access token with no refresh token, so a
     // 401 means the token was revoked or expired — clear it and ask to re-login.
     if (authSource.credential.kind === "token") {
-      await removeStoredCredential(options.serverUrl, { env: deps.env });
-      throw new StoredAuthenticationError(
-        `Stored ${PRODUCT_NAME} token was rejected. Run \`cmpatch login --server-url ${options.serverUrl} --token <token>\` to sign in again.`,
+      const rejected = authSource.credential;
+      await withCredentialStoreLock({ env: deps.env }, () =>
+        removeRejectedCredential(deps, options, rejected),
       );
+      throw new StoredAuthenticationError({
+        credential: "token",
+        hint: `Run \`cmpatch login --server-url ${options.serverUrl} --token <token>\` to sign in again.`,
+        message: `Stored ${PRODUCT_NAME} token was rejected.`,
+        serverUrl: options.serverUrl,
+      });
     }
 
     // Refresh tokens rotate, and presenting a used one makes the server revoke the
@@ -90,6 +120,9 @@ export async function authenticatedRequest(
     const credential = authSource.credential;
     const refreshed = await withCredentialStoreLock({ env: deps.env }, async () => {
       const current = await loadStoredCredential(options.serverUrl, { env: deps.env });
+      // A different access token is usually another run's refresh, but it can
+      // also be a sign-in to another account: never retry as that one.
+      assertExpectedUser(options, current);
       if (current && current.accessToken !== credential.accessToken) {
         return current;
       }
@@ -101,10 +134,13 @@ export async function authenticatedRequest(
           throw refreshError;
         }
 
-        await removeStoredCredential(options.serverUrl, { env: deps.env });
-        throw new StoredAuthenticationError(
-          `Stored ${PRODUCT_NAME} session expired or was revoked. Run \`cmpatch login --server-url ${options.serverUrl}\` to sign in again.`,
-        );
+        await removeRejectedCredential(deps, options, credential);
+        throw new StoredAuthenticationError({
+          credential: "session",
+          hint: `Run \`cmpatch login --server-url ${options.serverUrl}\` to sign in again.`,
+          message: `Stored ${PRODUCT_NAME} session expired or was revoked.`,
+          serverUrl: options.serverUrl,
+        });
       }
     });
 
@@ -123,6 +159,7 @@ async function performAuthenticatedRequest(
       options.url,
       withAuthorizationHeader(options.init, accessToken),
       deps.sleep ? { sleep: deps.sleep } : undefined,
+      options.responseType,
     );
   } catch (error) {
     if (error instanceof HttpProblemError) {
@@ -157,6 +194,7 @@ async function resolveAuthSource(
   }
 
   const stored = await loadStoredCredential(options.serverUrl, { env: deps.env });
+  assertExpectedUser(options, stored);
   if (stored) {
     return {
       credential: stored,
@@ -167,6 +205,34 @@ async function resolveAuthSource(
   return {
     kind: "none",
   };
+}
+
+function assertExpectedUser(
+  options: AuthenticatedRequestOptions,
+  current: StoredCredential | null,
+): void {
+  const expected = options.expectedUser;
+  if (expected !== undefined && current?.user.id !== expected.id) {
+    throw new StoredCredentialChangedError(options.serverUrl, expected, current);
+  }
+}
+
+/**
+ * Forget the stored credential the server rejected, only while the store still
+ * holds a sign-in of the same user: another account's sign-in made meanwhile
+ * was not the one rejected. Callers hold the store's lock (it is not reentrant,
+ * so the lock is taken at the call site, not here).
+ */
+async function removeRejectedCredential(
+  deps: AuthenticatedRequestDeps,
+  options: AuthenticatedRequestOptions,
+  rejected: StoredCredential,
+): Promise<void> {
+  const current = await loadStoredCredential(options.serverUrl, { env: deps.env });
+  if (current?.user.id !== rejected.user.id) {
+    return;
+  }
+  await removeStoredCredential(options.serverUrl, { env: deps.env });
 }
 
 async function refreshStoredCredential(
@@ -184,6 +250,8 @@ async function refreshStoredCredential(
           "content-type": "application/json",
         },
         method: "POST",
+        // The caller's limit covers the refresh its request waits for.
+        ...(options.init?.signal ? { signal: options.init.signal } : {}),
       },
     ),
   );
@@ -282,8 +350,45 @@ function isNonEmptyString(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0;
 }
 
-/** A rejected saved login remains an authentication failure after its HTTP error is explained. */
-export class StoredAuthenticationError extends ValidationError {}
+/**
+ * A stored credential the server rejected: an expired or revoked session, or a
+ * revoked or expired stored token. The CLI has already removed it. It stays a
+ * ValidationError (exit 3), and under JSON output it is printed as `{ "error":
+ * … }` with these details (`toJson`) rather than as stderr text: it is not a
+ * usage error, and a caller reading only stdout needs the remedy.
+ */
+export class StoredAuthenticationError extends ValidationError {
+  readonly credential: "session" | "token";
+  readonly hint: string;
+  readonly serverUrl: string;
+
+  constructor(details: {
+    credential: "session" | "token";
+    hint: string;
+    message: string;
+    serverUrl: string;
+  }) {
+    super(`${details.message} ${details.hint}`);
+    this.name = "StoredAuthenticationError";
+    this.credential = details.credential;
+    this.hint = details.hint;
+    this.serverUrl = details.serverUrl;
+  }
+
+  toJson(): Record<string, string> {
+    return {
+      credential: this.credential,
+      detail: this.message,
+      hint: this.hint,
+      reason:
+        this.credential === "token"
+          ? "stored_token_rejected"
+          : "stored_session_rejected",
+      server_url: this.serverUrl,
+      title: "Stored credential rejected",
+    };
+  }
+}
 
 export function isAuthenticationFailure(error: unknown): boolean {
   return error instanceof StoredAuthenticationError ||

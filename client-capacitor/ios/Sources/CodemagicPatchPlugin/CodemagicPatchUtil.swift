@@ -1,5 +1,7 @@
 // Adapted from codemagic-ci-cd/codemagic-patch@f22294f7c2599b79979b8620e5cb6db4bf3bdf0a
-// client/ios/CodemagicPatchUtil.swift (Apache-2.0).
+// client/ios/CodemagicPatchUtil.swift (Apache-2.0). `positiveMillis` is ported from
+// client/ios/CodemagicPatchClient/CodemagicPatchUtil.swift at the internal monorepo's commit
+// a91334717c3e925095746946c6ce768bf36bb34a (CMP-176).
 import Foundation
 import Security
 
@@ -33,6 +35,19 @@ enum CodemagicPatchUtil {
             signatureData as CFData,
             nil
         )
+    }
+
+    /// A positive whole number of milliseconds from JSON, otherwise nil.
+    static func positiveMillis(_ value: Any?) -> Int64? {
+        guard let number = value as? NSNumber,
+              CFGetTypeID(number) != CFBooleanGetTypeID() else {
+            return nil
+        }
+        let millis = number.doubleValue
+        guard millis > 0, millis <= 9_007_199_254_740_991, millis.rounded(.down) == millis else {
+            return nil
+        }
+        return Int64(millis)
     }
 
     static func currentIsoTimestamp() -> String {

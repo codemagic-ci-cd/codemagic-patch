@@ -34,6 +34,7 @@ import {
   METRICS_TIMESERIES_RANGE_DAYS_LIMIT,
   METRICS_TIMESERIES_RANGE_ORDER_ERROR,
   METRICS_TIMESERIES_RANGE_TOO_LARGE_ERROR,
+  UNSTORABLE_METRIC_EVENT_ERROR,
 } from "./routeSupport";
 import type {
   FailureBucketQuery,
@@ -191,23 +192,67 @@ export function parseMetricEventInput(body: unknown):
     return metricOptionalStringProblem("platform");
   }
 
+  const stored = {
+    attributes,
+    binaryVersion: binaryVersion.value,
+    deploymentKey: body.deployment_key as string,
+    deviceId: body.device_id as string,
+    eventId: body.event_id as string,
+    platform: platform.value,
+    runningPackageHash: runningPackageHash.value,
+    targetPackageHash: targetPackageHash.value,
+  };
+  if (eventName === "Failed" && attributes !== null && !isStorable(attributes.payload)) {
+    // Keep the failure count when only its raw detail cannot be stored.
+    stored.attributes = { ...attributes };
+    delete stored.attributes.payload;
+  }
+  // Checked here, per envelope, because ingest writes many requests' events
+  // in one statement: an unstorable value there fails the statement for all
+  // of them, and resending the envelope can never succeed.
+  if (!isStorable(stored)) {
+    return {
+      kind: "error",
+      problem: singleFieldValidationProblem(
+        UNSTORABLE_METRIC_EVENT_ERROR,
+        "body",
+        "invalid_value",
+      ),
+    };
+  }
+
   return {
     kind: "success",
     value: {
-      attributes,
-      binaryVersion: binaryVersion.value,
-      deploymentKey: body.deployment_key as string,
-      deviceId: body.device_id as string,
+      ...stored,
       emittedAt,
-      eventId: body.event_id as string,
       eventName,
-      failurePayload: decodeFailurePayload(attributes),
+      failurePayload: decodeFailurePayload(stored.attributes),
       id: createMetricEventId(),
-      platform: platform.value,
-      runningPackageHash: runningPackageHash.value,
-      targetPackageHash: targetPackageHash.value,
     },
   };
+}
+
+const UNPAIRED_SURROGATE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+/**
+ * False when a string anywhere in `value`, object keys included, holds a NUL
+ * or an unpaired surrogate: PostgreSQL stores neither in `text` or `jsonb`.
+ */
+function isStorable(value: unknown): boolean {
+  if (typeof value === "string") {
+    return !value.includes("\u0000") && !UNPAIRED_SURROGATE.test(value);
+  }
+  if (Array.isArray(value)) {
+    return value.every(isStorable);
+  }
+  if (isJsonObject(value)) {
+    return Object.entries(value).every(
+      ([key, item]) => isStorable(key) && isStorable(item),
+    );
+  }
+  return true;
 }
 
 /**
@@ -238,7 +283,7 @@ export function decodeFailurePayload(
     return null;
   }
 
-  return isJsonObject(decoded) ? decoded : null;
+  return isJsonObject(decoded) && isStorable(decoded) ? decoded : null;
 }
 
 /**

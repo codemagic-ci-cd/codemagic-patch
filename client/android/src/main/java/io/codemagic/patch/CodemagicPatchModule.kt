@@ -22,6 +22,7 @@ import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.Request
 import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
@@ -46,6 +47,7 @@ class CodemagicPatchModule(private val reactContext: ReactApplicationContext) :
   private val storage = CodemagicPatchStorage(reactContext)
   private val downloader = CodemagicPatchDownloader(storage)
   private val installer = CodemagicPatchPackageInstaller(storage)
+  private val embeddedManifestStore = CodemagicPatchEmbeddedManifestStore(storage)
   private val metricsRetryLock = Any()
   private var metricsRetryAttempt = 0
   private var metricsRetryScheduled = false
@@ -62,17 +64,38 @@ class CodemagicPatchModule(private val reactContext: ReactApplicationContext) :
   }
 
   @ReactMethod
-  override fun fetchManifest(promise: Promise) {
+  override fun fetchManifest(request: ReadableMap, promise: Promise) {
+    val requestedKey =
+        if (request.hasKey("deploymentKey") && !request.isNull("deploymentKey")) {
+          request.getString("deploymentKey")?.takeIf { it.isNotBlank() }
+        } else {
+          null
+        }
     runOnNetwork(promise, "NETWORK_ERROR") {
       // Capture boot/config context on the io executor so it cannot interleave
       // with lifecycle mutations (Spec §Thread Safety). Only the subsequent
       // network I/O runs on this network executor.
       val captured = captureOnIo {
+        val deploymentKey = requestedKey ?: deploymentKey()
         val binaryVersion = binaryVersionOrNull()
-        Pair(binaryVersion, manifestContext(binaryVersion))
+        val runningHash = nativeBootPackageHash(binaryVersion)
+        val embeddedHash = if (runningHash == null) embeddedPairOrNull()?.packageHash else null
+        val context = manifestContext(deploymentKey, binaryVersion, runningHash, embeddedHash)
+        val identity = if (binaryVersion != null && embeddedHash != null) {
+          CodemagicPatchEmbeddedManifestIdentity(deploymentKey, binaryVersion, embeddedHash)
+        } else {
+          null
+        }
+        CapturedManifestContext(
+          binaryVersion = binaryVersion,
+          context = context,
+          embedded = identity,
+          remembered = identity?.let { embeddedManifestStore.read(it) },
+          memoryGeneration = embeddedManifestStore.generation(),
+        )
       }
-      val binaryVersion = captured.first
-      val context = captured.second
+      val binaryVersion = captured.binaryVersion
+      val context = captured.context
       if (binaryVersion == null) {
         return@runOnNetwork Arguments.createMap().apply {
           putString("status", "not-found")
@@ -84,6 +107,9 @@ class CodemagicPatchModule(private val reactContext: ReactApplicationContext) :
       }
 
       val downloadBaseUrl = config("CodemagicPatchDownloadBaseUrl").trimEnd('/')
+      if (captured.embedded != null) {
+        return@runOnNetwork fetchManifestAtEmbeddedHash(downloadBaseUrl, captured)
+      }
       val deploymentKey = context.getString("deploymentKey")!!
       val runningHash = context.getString("runningPackageHash")
       val primaryPath =
@@ -130,6 +156,86 @@ class CodemagicPatchModule(private val reactContext: ReactApplicationContext) :
     }
   }
 
+  private class CapturedManifestContext(
+    val binaryVersion: String?,
+    val context: WritableMap,
+    val embedded: CodemagicPatchEmbeddedManifestIdentity?,
+    val remembered: CodemagicPatchManifestAnswer?,
+    val memoryGeneration: Long,
+  )
+
+  /** On the embedded bundle: asks at the embedded hash unless the remembered binary-version answer still holds. */
+  private fun fetchManifestAtEmbeddedHash(downloadBaseUrl: String, captured: CapturedManifestContext): WritableMap {
+    val identity = captured.embedded!!
+    val deploymentKey = identity.deploymentKey
+    val binaryVersion = identity.binaryVersion
+    val urls = mapOf(
+      CodemagicPatchManifestRequest.EMBEDDED_HASH to
+          "$downloadBaseUrl/$deploymentKey/$binaryVersion/${identity.embeddedPackageHash}/manifest.json",
+      CodemagicPatchManifestRequest.BINARY_VERSION to
+          "$downloadBaseUrl/$deploymentKey/$binaryVersion/manifest.json",
+    )
+    val answers = mutableMapOf<CodemagicPatchManifestRequest, HttpBody>()
+    fun nextStep() = codemagicPatchNextEmbeddedManifestStep(
+      captured.remembered,
+      answers[CodemagicPatchManifestRequest.EMBEDDED_HASH]?.answer,
+      answers[CodemagicPatchManifestRequest.BINARY_VERSION]?.answer,
+    )
+    // Only the request at the embedded hash reads a 403 as "no manifest".
+    fun options(request: CodemagicPatchManifestRequest) =
+        HttpOptions(accept403 = request == CodemagicPatchManifestRequest.EMBEDDED_HASH, digest = true)
+
+    // The first request goes out together with meta, as on today's path.
+    val first = (nextStep() as CodemagicPatchEmbeddedManifestStep.Ask).request
+    val metaResult = getAsync("$downloadBaseUrl/$deploymentKey/meta.json")
+    val firstResult = getAsync(urls.getValue(first), options(first))
+    val deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(12)
+    answers[first] = firstResult.awaitOrThrow(deadlineNanos)
+    val metaJson = metaResult.awaitOrNull(deadlineNanos)?.takeIf { it.status == 200 }?.body
+
+    var step = nextStep()
+    while (step is CodemagicPatchEmbeddedManifestStep.Ask) {
+      val request = step.request
+      val answer = try {
+        getWithStatus(urls.getValue(request), options(request))
+      } catch (e: Exception) {
+        // The binary-version answer is already in hand: a failed request at the hash must
+        // not lose it. The memory stays, so the next check asks at the hash again.
+        if (request != CodemagicPatchManifestRequest.EMBEDDED_HASH ||
+            CodemagicPatchManifestRequest.BINARY_VERSION !in answers) throw e
+        step = CodemagicPatchEmbeddedManifestStep.Use(
+          CodemagicPatchManifestRequest.BINARY_VERSION,
+          CodemagicPatchMemoryChange.KEEP,
+        )
+        break
+      }
+      answers[request] = answer
+      step = nextStep()
+    }
+    val use = step as CodemagicPatchEmbeddedManifestStep.Use
+    val body = answers.getValue(use.request)
+    val memory = answers[CodemagicPatchManifestRequest.BINARY_VERSION]?.answer?.let {
+      CodemagicPatchEmbeddedManifestMemory(identity, it)
+    }
+    captureOnIo { embeddedManifestStore.apply(use.memory, memory, captured.memoryGeneration) }
+
+    return Arguments.createMap().apply {
+      putString(
+        "source",
+        if (use.request == CodemagicPatchManifestRequest.EMBEDDED_HASH) "embedded-package" else "binary-version",
+      )
+      putMap("context", captured.context)
+      putString("metaJson", metaJson)
+      if (body.status == 404) {
+        putString("status", "not-found")
+        putNull("manifestJson")
+      } else {
+        putString("status", "ok")
+        putString("manifestJson", body.body)
+      }
+    }
+  }
+
   @ReactMethod
   override fun getDeviceId(promise: Promise) {
     runOnIo(promise) { getDeviceId() }
@@ -164,18 +270,23 @@ class CodemagicPatchModule(private val reactContext: ReactApplicationContext) :
       require(artifactType == "patch" || artifactType == "full_bundle") { "invalid artifactType" }
       val binaryVersion = binaryVersionOrNull() ?: error("binary version unavailable")
       val url = request.getString("url") ?: error("url is required")
+      val deploymentKey = request.getString("deploymentKey")?.takeIf { it.isNotBlank() }
+        ?: error("deploymentKey is required")
       val runningHash = nativeBootPackageHash(binaryVersion)
       val req = CodemagicPatchDownloader.Request(
         packageHash = hash,
         artifactType = artifactType,
         url = url,
+        deploymentKey = deploymentKey,
         expectedBytes = if (request.hasKey("expectedBytes") && !request.isNull("expectedBytes")) {
           request.getDouble("expectedBytes").toLong()
         } else {
           null
         },
         metadata = request.getMap("metadata")?.toHashMap() ?: emptyMap(),
-        patchBaseHash = runningHash,
+        runningPackageHash = runningHash,
+        embeddedPackageHash =
+            if (runningHash == null && artifactType == "patch") embeddedPairOrNull()?.packageHash else null,
       )
       val totalForProgress = req.expectedBytes?.takeIf { it > 0 } ?: 0L
       downloader.download(req) { receivedBytes ->
@@ -187,18 +298,29 @@ class CodemagicPatchModule(private val reactContext: ReactApplicationContext) :
 
   @ReactMethod
   override fun installUpdate(request: ReadableMap, promise: Promise) {
-    runOnIo(promise) {
-      val hash = request.getString("packageHash") ?: error("packageHash is required")
-      val binaryVersion = binaryVersionOrNull() ?: error("binary version unavailable")
-      installer.install(
-        CodemagicPatchPackageInstaller.InstallContext(
-          packageHash = hash,
-          binaryVersion = binaryVersion,
-          deploymentKey = config("CodemagicPatchDeploymentKey"),
-          runningPackageHash = nativeBootPackageHash(binaryVersion),
+    CodemagicPatchExecutors.io.execute {
+      try {
+        val hash = request.getString("packageHash") ?: error("packageHash is required")
+        val deploymentKey = request.getString("deploymentKey")?.takeIf { it.isNotBlank() }
+          ?: error("deploymentKey is required")
+        val binaryVersion = binaryVersionOrNull() ?: error("binary version unavailable")
+        val runningHash = nativeBootPackageHash(binaryVersion)
+        installer.install(
+          CodemagicPatchPackageInstaller.InstallContext(
+            packageHash = hash,
+            binaryVersion = binaryVersion,
+            deploymentKey = deploymentKey,
+            runningPackageHash = runningHash,
+            embeddedPair = if (runningHash == null) embeddedPairOrNull() else null,
+            openEmbeddedFile = { path -> reactContext.assets.open(path) },
+          )
         )
-      )
-      null
+        promise.resolve(null)
+      } catch (error: CodemagicPatchDownloadSupersededException) {
+        promise.reject("NOT_DOWNLOADED", error.message, error)
+      } catch (error: Exception) {
+        promise.reject("INTEGRITY_ERROR", error.message, error)
+      }
     }
   }
 
@@ -206,6 +328,34 @@ class CodemagicPatchModule(private val reactContext: ReactApplicationContext) :
   override fun confirmPendingUpdate(promise: Promise) {
     runOnIo(promise) {
       installer.confirmPending()
+      null
+    }
+  }
+
+  @ReactMethod
+  override fun setPackageDeploymentKey(request: ReadableMap, promise: Promise) {
+    runOnIo(promise) {
+      val hash = request.getString("packageHash") ?: error("packageHash is required")
+      require(storage.isSafePackageHash(hash)) { "unsafe packageHash" }
+      val deploymentKey = request.getString("deploymentKey")?.takeIf { it.isNotBlank() }
+        ?: error("deploymentKey is required")
+      val metadata = storage.packageMetadata(hash)
+        ?.takeIf { it.optString("package_hash") == hash }
+        ?: error("package metadata missing")
+      codemagicPatchRestampPackageMetadata(metadata, deploymentKey)
+      storage.writeJson("packages/$hash/update.json", metadata)
+      null
+    }
+  }
+
+  @ReactMethod
+  override fun discardPendingUpdate(request: ReadableMap, promise: Promise) {
+    runOnIo(promise) {
+      val hash = request.getString("packageHash") ?: error("packageHash is required")
+      val state = storage.readState()
+      if (state.discardPending(hash)) {
+        storage.writeState(state)
+      }
       null
     }
   }
@@ -221,6 +371,7 @@ class CodemagicPatchModule(private val reactContext: ReactApplicationContext) :
   @ReactMethod
   override fun clearUpdatesForTests(promise: Promise) {
     runOnIo(promise) {
+      CodemagicPatchEmbeddedManifestStore.invalidate()
       installer.clearForTests()
       null
     }
@@ -615,11 +766,11 @@ class CodemagicPatchModule(private val reactContext: ReactApplicationContext) :
    */
   private fun prepareBootState() {
     val binaryVersion = binaryVersionOrNull() ?: return
-    CodemagicPatch.prepareBootState(reactContext, storage, binaryVersion) { packageHash, failedAt ->
+    CodemagicPatch.prepareBootState(reactContext, storage, binaryVersion) { packageHash, failedAt, packageDeploymentKey ->
       CodemagicPatch.writeCrashRollbackEvent(
         storage = storage,
         binaryVersion = binaryVersion,
-        deploymentKey = config("CodemagicPatchDeploymentKey"),
+        deploymentKey = packageDeploymentKey ?: config("CodemagicPatchDeploymentKey"),
         deviceId = getDeviceId(),
         packageHash = packageHash,
         emittedAt = failedAt,
@@ -773,23 +924,24 @@ class CodemagicPatchModule(private val reactContext: ReactApplicationContext) :
     if (!storage.isSafePackageHash(packageHash)) return
 
     val metadata = storage.packageMetadata(packageHash) ?: return
-    val emittedAt = event.optString("emitted_at", CodemagicPatchUtil.currentIsoTimestamp())
-    if (eventName == "Active") {
-      metadata.put("last_active_reported_at", emittedAt)
-    } else {
-      metadata.put("success_reported_at", emittedAt)
+    if (codemagicPatchStampMetricReport(event, metadata, CodemagicPatchUtil::currentIsoTimestamp)) {
+      storage.writeJson("packages/$packageHash/update.json", metadata)
     }
-    storage.writeJson("packages/$packageHash/update.json", metadata)
   }
 
-  private fun manifestContext(binaryVersion: String? = binaryVersionOrNull()): WritableMap =
+  private fun manifestContext(
+    deploymentKey: String,
+    binaryVersion: String?,
+    runningPackageHash: String?,
+    embeddedPackageHash: String?,
+  ): WritableMap =
       Arguments.createMap().apply {
-        putString("deploymentKey", deploymentKey())
+        putString("deploymentKey", deploymentKey)
         if (binaryVersion == null) putNull("binaryVersion") else putString("binaryVersion", binaryVersion)
-        putString(
-          "runningPackageHash",
-          if (binaryVersion == null) null else nativeBootPackageHash(binaryVersion)
-        )
+        val buildTime = CodemagicPatchBuildRecord.buildTime(reactContext)
+        if (buildTime == null) putNull("buildTime") else putDouble("buildTime", buildTime.toDouble())
+        putString("runningPackageHash", runningPackageHash)
+        putString("embeddedPackageHash", embeddedPackageHash)
         putString("deviceId", getDeviceId())
         putBoolean("publicKeyConfigured", config("CodemagicPatchPublicKey").isNotBlank())
       }
@@ -819,6 +971,9 @@ class CodemagicPatchModule(private val reactContext: ReactApplicationContext) :
   private fun binaryVersionOrNull(): String? =
       e2eConfig("CodemagicPatchBinaryVersion")
           ?: CodemagicPatch.packageManagerBinaryVersion(reactContext)
+
+  private fun embeddedPairOrNull(): CodemagicPatchEmbeddedPair? =
+      CodemagicPatchBuildRecord.embeddedPair(reactContext)
 
   private fun nativeBootPackageHash(binaryVersion: String? = binaryVersionOrNull()): String? {
     val version = binaryVersion ?: return null
@@ -902,25 +1057,45 @@ class CodemagicPatchModule(private val reactContext: ReactApplicationContext) :
     }
   }
 
-  private data class HttpBody(val status: Int, val body: String?)
+  /** [answer] is set only for a request made with [HttpOptions.digest]. */
+  private data class HttpBody(
+    val status: Int,
+    val body: String?,
+    val answer: CodemagicPatchManifestAnswer? = null,
+  )
 
-  // Synchronous GET on the pooled client: 200..299 -> body, 404 -> null, else throws.
-  private fun getWithStatus(url: String): HttpBody {
+  /** [accept403] answers a 403 like a 404 instead of throwing; [digest] hashes a 2xx body's bytes before decoding. */
+  private data class HttpOptions(val accept403: Boolean = false, val digest: Boolean = false)
+
+  // 200..299 -> body, 404 -> null, else throws.
+  private fun readHttpBody(response: Response, options: HttpOptions): HttpBody {
+    val status = response.code
+    return when {
+      status == 404 || (status == 403 && options.accept403) ->
+          HttpBody(status, null, CodemagicPatchManifestAnswer.of(status, null).takeIf { options.digest })
+      status in 200..299 && options.digest -> {
+        val bytes = response.body?.bytes() ?: ByteArray(0)
+        // Decoded the way ResponseBody.string() decodes, from the bytes already read.
+        val text = bytes.toResponseBody(response.body?.contentType()).string()
+        HttpBody(status, text, CodemagicPatchManifestAnswer.of(status, bytes))
+      }
+      status in 200..299 -> HttpBody(status, response.body?.string())
+      else -> error("HTTP $status")
+    }
+  }
+
+  // Synchronous GET on the pooled client.
+  private fun getWithStatus(url: String, options: HttpOptions = HttpOptions()): HttpBody {
     val request = Request.Builder().url(url).get().build()
     CodemagicPatchExecutors.httpClient.newCall(request).execute().use { response ->
-      val status = response.code
-      return when {
-        status == 404 -> HttpBody(404, null)
-        status in 200..299 -> HttpBody(status, response.body?.string())
-        else -> error("HTTP $status")
-      }
+      return readHttpBody(response, options)
     }
   }
 
   // Async GET on a dispatcher thread, returning a joinable result for the concurrent
-  // meta + candidate fetch. Same status mapping as getWithStatus; non-2xx (except 404)
+  // meta + candidate fetch. Same status mapping as getWithStatus; a status it throws on
   // completes the result exceptionally.
-  private fun getAsync(url: String): AsyncResult<HttpBody> {
+  private fun getAsync(url: String, options: HttpOptions = HttpOptions()): AsyncResult<HttpBody> {
     val result = AsyncResult<HttpBody>()
     val request = Request.Builder().url(url).get().build()
     CodemagicPatchExecutors.httpClient.newCall(request).enqueue(object : Callback {
@@ -931,13 +1106,7 @@ class CodemagicPatchModule(private val reactContext: ReactApplicationContext) :
       override fun onResponse(call: Call, response: Response) {
         response.use {
           try {
-            val status = it.code
-            result.complete(
-                when {
-                  status == 404 -> HttpBody(404, null)
-                  status in 200..299 -> HttpBody(status, it.body?.string())
-                  else -> error("HTTP $status")
-                })
+            result.complete(readHttpBody(it, options))
           } catch (e: Throwable) {
             result.completeExceptionally(e)
           }

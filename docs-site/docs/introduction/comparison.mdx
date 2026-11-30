@@ -40,12 +40,13 @@ The headline difference is build vs buy.
 | Pricing | Free tier, then usage-based pricing | Free to self-host under 1 million MAU, [commercial pricing](/docs/introduction/pricing) at scale; [hosted rates](/docs/introduction/pricing#hosted-by-codemagic) separately |
 | Bare React Native | Works, but needs Expo modules in bare projects | Bare RN and Expo (prebuild plugin) |
 | Fingerprinting | Yes | Yes |
-| Binary diffs | Yes | Yes |
-| Channels | EAS channels and branches | Staging and Production deployments |
-| Rollout and rollback | Yes | Yes |
+| Binary diffs | Yes | Yes (including first OTA from a registered store build) |
+| Channels | EAS channels and branches | Staging and Production deployments (plus per-call runtime `deploymentKey`) |
+| Rollout and rollback | Yes | Yes, plus opt-in crash-rollback auto-disable |
+| Notifications | Webhooks | Signed webhooks (Standard Webhooks) and Slack `/patch` digests |
 | Dashboard | Expo / EAS web UI | Patch web dashboard |
-| Metrics | Release history, installs, failures | Release history, installs, failures |
-| Team access | EAS org roles | User roles |
+| Metrics | Release history, installs, failures | Release history, installs, failures (with reason/subtype drill-down) |
+| Team access | EAS org roles | RBAC via dashboard and CLI |
 | Local evaluation | Against EAS | Full stack on localhost |
 | Source | Client SDK open source; update server is proprietary | SDK, CLI, and server are source-available |
 
@@ -53,7 +54,7 @@ Expo Updates is a strong default if you already use EAS Build and EAS Update tog
 
 Costs can climb quickly past free limits if you ship often or have a large install base. That is the main trade-off against running Patch yourself, or asking Codemagic to host it.
 
-Patch does not require EAS. Most teams self-host (Docker Compose or your own deployment), use `cmpatch` from CI or locally, and point the SDK at their API and storage domains. Setup is more involved than EAS Update, but you control hosting, scaling, and data. If you want the same product without running the stack, Codemagic can host Patch; see [Pricing](/docs/introduction/pricing#hosted-by-codemagic).
+Patch does not require EAS. Most teams self-host (Docker Compose, Fly.io via `cmpatch selfhost install --fly`, or your own deployment), use `cmpatch` from CI or locally, and point the SDK at their API and storage domains. Setup is more involved than EAS Update, but you control hosting, scaling, and data. If you want the same product without running the stack, Codemagic can host Patch; see [Pricing](/docs/introduction/pricing#hosted-by-codemagic).
 
 Both offer a team-facing UI for managing releases, not only CLI workflows.
 
@@ -73,9 +74,9 @@ After App Center CodePush, a family of compatible forks and hosted successors re
 | Update check | Typically server API checks | Static manifest on storage or CDN |
 | Bundle download | Storage behind the service or your configured CDN | Storage or CDN URLs from the manifest |
 | Web console | Varies (hosted dashboard or limited tooling) | Dashboard with release management, metrics, and IAM |
-| Team access | Access keys / org settings on the fork | RBAC managed in the dashboard |
+| Team access | Access keys / org settings on the fork | RBAC managed in the dashboard and CLI |
 | Audit trail | Varies | CLI identity tied to your OAuth provider (GitHub, Bitbucket Cloud, or GitLab) |
-| Backups and DR | Build your own if self-hosting; hosted forks handle theirs | Built-in `backup.sh`, `restore.sh`, and `upgrade.sh` |
+| Backups and DR | Build your own if self-hosting; hosted forks handle theirs | Built-in `cmpatch selfhost backup`, `restore`, and `upgrade` (plus server scripts) |
 | Stewardship | Community forks or third-party hosts | Built and maintained by [Codemagic](https://codemagic.io) |
 | License / terms | Varies by fork | [Codemagic Server License](/docs/introduction/pricing) |
 
@@ -98,9 +99,9 @@ Migrating? See [Migrating from CodePush](/docs/migration/migrating-from-codepush
 | Bundle download | Your storage (often CDN-backed) | Storage or CDN URLs from manifest |
 | Web console | Local console for editing releases | Cloud dashboard with release management, metrics and IAM |
 | Adoption metrics | Not built in | Dashboard and CLI (downloads, ready, applied / failure) |
-| Team access | Share backend credentials | RBAC with management in the dashboard |
+| Team access | Share backend credentials | RBAC managed in the dashboard and CLI |
 | Audit trail | No built in audit logging | CLI identity is tied to your OAuth provider (GitHub, Bitbucket Cloud, or GitLab) |
-| Backups and DR | Build your own backup/restore process | Built-in `backup.sh`, `restore.sh`, and `upgrade.sh` |
+| Backups and DR | Build your own backup/restore process | Built-in `cmpatch selfhost backup`, `restore`, and `upgrade` (plus server scripts) |
 | Migrations | Required for new major features | Only for management changes |
 | Stewardship | Community open source | Built and maintained by [Codemagic](https://codemagic.io) |
 | License | MIT | [Codemagic Server License](/docs/introduction/pricing) |

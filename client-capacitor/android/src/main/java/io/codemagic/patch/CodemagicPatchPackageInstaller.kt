@@ -1,27 +1,30 @@
 // Adapted from codemagic-ci-cd/codemagic-patch@f22294f7c2599b79979b8620e5cb6db4bf3bdf0a
 // client/android/src/main/java/io/codemagic/patch/CodemagicPatchPackageInstaller.kt
-// (Apache-2.0). One deliberate divergence from upstream, documented in
-// specs/UPSTREAM-DIVERGENCE.md: upstream's InstallContext carries a deploymentKey
-// resolved by the caller from native config resources. This package's
-// InstallUpdateRequest (src/definitions.ts) has no such field, and capacitor.config.ts
-// reading (ADR-0003) is not implemented yet — that is Phase 4's job, once
-// downloadUpdate() actually needs a deployment key to know what to fetch. Until then,
-// the deployment key travels with the download record itself
-// (downloads/{hash}/download.json's own "deployment_key" field, written by whatever
-// created that record) and this installer simply relays it into update.json, rather
-// than requiring a config lookup it has no way to perform correctly yet.
+// (Apache-2.0), including the check of the installUpdate request's key against
+// download.json's "deployment_key" before it is relayed into update.json.
+//
+// Storing the download record's release time as `update.json.released_at_ms` is ported
+// from the same upstream file at the internal monorepo's commit
+// a91334717c3e925095746946c6ce768bf36bb34a (CMP-176).
 package io.codemagic.patch
 
 import android.system.Os
 import org.json.JSONObject
 import java.io.File
 
+/** The download record names another key: a later download of the same hash replaced it. */
+internal class CodemagicPatchDownloadSupersededException(
+    message: String,
+) : IllegalStateException(message)
+
 internal class CodemagicPatchPackageInstaller(
     private val storage: CodemagicPatchStorage,
+    private val embeddedBundle: CodemagicPatchEmbeddedBundle,
 ) {
     data class InstallContext(
         val packageHash: String,
         val binaryVersion: String,
+        val deploymentKey: String,
         val runningPackageHash: String?,
     )
 
@@ -35,8 +38,12 @@ internal class CodemagicPatchPackageInstaller(
         require(record.optString("package_hash") == context.packageHash) {
             "download record package hash mismatch"
         }
+        require(context.deploymentKey.isNotBlank()) { "deploymentKey is required" }
         val deploymentKey = record.optString("deployment_key")
         require(deploymentKey.isNotBlank()) { "download record deployment key is missing" }
+        if (deploymentKey != context.deploymentKey) {
+            throw CodemagicPatchDownloadSupersededException("download record belongs to another deployment key")
+        }
         val artifactType = record.optString("artifact_type")
         require(artifactType == "patch" || artifactType == "full_bundle") {
             "download record artifact type is invalid"
@@ -49,40 +56,34 @@ internal class CodemagicPatchPackageInstaller(
         tmpRoot.deleteRecursively()
         tmpRoot.mkdirs()
 
-        val payload = File(storage.root, "downloads/${context.packageHash}/$expectedPayload")
-        if (!payload.isFile) error("download payload missing")
-        if (artifactType == "patch") {
-            val base = record.optString("base_package_hash")
-            val baseEligible =
-                base.isNotBlank() &&
-                    base == context.runningPackageHash &&
-                    storage.metadataMatchesBinary(base, context.binaryVersion)
-            val baseContents = storage.packageContentsDir(base)
-            if (!baseEligible || !baseContents.isDirectory) {
-                error("patch base package missing")
+        // Removed also after a throw: a failed patch would otherwise leave the staged embedded tree.
+        try {
+            val payload = File(storage.root, "downloads/${context.packageHash}/$expectedPayload")
+            if (!payload.isFile) error("download payload missing")
+            if (artifactType == "patch") {
+                val baseContents = patchBaseDirectory(context, record.optString("base_package_hash"), tmpRoot)
+                if (!NativeBundleOps.applyDirectoryPatch(baseContents.absolutePath, payload.absolutePath, tmpContents.absolutePath)) {
+                    error("patch application failed")
+                }
+            } else {
+                if (!NativeBundleOps.extractBundle(payload.absolutePath, tmpContents.absolutePath)) {
+                    error("bundle extraction failed")
+                }
             }
-            if (!NativeBundleOps.applyDirectoryPatch(baseContents.absolutePath, payload.absolutePath, tmpContents.absolutePath)) {
-                error("patch application failed")
-            }
-        } else {
-            if (!NativeBundleOps.extractBundle(payload.absolutePath, tmpContents.absolutePath)) {
-                error("bundle extraction failed")
-            }
-        }
 
-        if (!NativeBundleOps.validateContentsTree(tmpContents.absolutePath)) {
+            if (!NativeBundleOps.validateContentsTree(tmpContents.absolutePath)) {
+                error("unsafe package contents")
+            }
+
+            val computedHash = NativeHashing.computePackageHash(tmpContents.absolutePath)
+            if (computedHash != context.packageHash) {
+                error("package hash mismatch")
+            }
+
+            promotePackageContents(context.packageHash, tmpContents)
+        } finally {
             tmpRoot.deleteRecursively()
-            error("unsafe package contents")
         }
-
-        val computedHash = NativeHashing.computePackageHash(tmpContents.absolutePath)
-        if (computedHash != context.packageHash) {
-            tmpRoot.deleteRecursively()
-            error("package hash mismatch")
-        }
-
-        promotePackageContents(context.packageHash, tmpContents)
-        tmpRoot.deleteRecursively()
 
         val updateJson =
             codemagicPatchUpdateJson(
@@ -121,6 +122,29 @@ internal class CodemagicPatchPackageInstaller(
         garbageCollectSupersededPackages(context.runningPackageHash)
     }
 
+    /**
+     * The running package's contents, or, while the embedded bundle runs, a copy of the
+     * files its build record lists, staged under `tmp/{hash}/embedded/contents`.
+     */
+    private fun patchBaseDirectory(
+        context: InstallContext,
+        base: String,
+        tmpRoot: File,
+    ): File {
+        val running = context.runningPackageHash
+        if (running != null) {
+            val baseContents = storage.packageContentsDir(base)
+            val eligible = base.isNotBlank() && base == running && storage.metadataMatchesBinary(base, context.binaryVersion)
+            if (!eligible || !baseContents.isDirectory) error("patch base package missing")
+            return baseContents
+        }
+        val pair = embeddedBundle.pair()
+        if (pair == null || base != pair.packageHash) error("patch base package missing")
+        val staged = File(tmpRoot, "embedded/contents")
+        codemagicPatchStageEmbeddedFiles(pair.files, embeddedBundle.openFile, staged)
+        return staged
+    }
+
     fun confirmPending() {
         storage.mutateState { state ->
             val pending = state.pending?.packageHash
@@ -130,6 +154,32 @@ internal class CodemagicPatchPackageInstaller(
                 state.clearPendingLaunchTracking()
             }
         }
+    }
+
+    /**
+     * Moves an installed package to the deployment whose manifest now names it, so its
+     * metrics go there: `Active` is due again under the new key.
+     */
+    fun setPackageDeploymentKey(
+        packageHash: String,
+        deploymentKey: String,
+    ) {
+        val metadata = storage.packageMetadata(packageHash)?.takeIf { it.optString("package_hash") == packageHash }
+        requireNotNull(metadata) { "package metadata missing" }
+        storage.writeJson("packages/$packageHash/update.json", codemagicPatchRestampedUpdateJson(metadata, deploymentKey))
+    }
+
+    /**
+     * Drops `pending` (and its launch counters) when it is still [packageHash], then
+     * reclaims the package unless it is the one running.
+     */
+    fun discardPending(
+        packageHash: String,
+        runningPackageHash: String?,
+    ) {
+        var discarded = false
+        storage.mutateState { discarded = it.discardPending(packageHash) }
+        if (discarded) garbageCollectSupersededPackages(runningPackageHash)
     }
 
     /**
@@ -226,8 +276,20 @@ internal fun codemagicPatchUpdateJson(
         .put("installed_at", installedAt)
         .put("source", artifactType)
         .put("signature_verified", metadata.optBoolean("signatureVerified", false))
+        .apply {
+            codemagicPatchPositiveMillis(metadata.opt("releasedAt"))?.let { put("released_at_ms", it) }
+        }
 
 private fun nullableMetadataString(
     metadata: JSONObject,
     key: String,
 ): Any = if (metadata.isNull(key)) JSONObject.NULL else metadata.optString(key)
+
+internal fun codemagicPatchRestampedUpdateJson(
+    metadata: JSONObject,
+    deploymentKey: String,
+): JSONObject =
+    JSONObject(metadata.toString()).apply {
+        put("deployment_key", deploymentKey)
+        remove("last_active_reported_at")
+    }

@@ -1,10 +1,16 @@
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 
 import { withTransaction } from "../db";
-import type { ReleaseId, ReleaseJobId, ReleaseTarget } from "../domain";
+import type { ReleaseId, ReleaseJobId } from "../domain";
 import type { DatabasePool } from "../db";
 import { makeBundleInternalKey } from "../worker/artifactKeys";
 import type { BundleSource, ReconcileContext } from "../worker/types";
+import {
+  groupTargetsByBinaryVersion,
+  loadActiveTargetsByBinaryVersion,
+  loadBinaryVersionRegistry,
+  loadLatestActiveTargets,
+} from "./deliveryState";
 import {
   mapDeploymentRow,
   mapReleaseJobRow,
@@ -69,106 +75,68 @@ export function createPostgresReconcileContextRepository(
           [deploymentRow.id],
         );
 
-        const activeTargetRows = await client.query<ReleaseTargetRow>(
-          `
-            WITH latest_active_generation AS (
-              SELECT release_id, MAX(reconcile_generation) AS reconcile_generation
-              FROM release_target
-              WHERE status = 'active'
-              GROUP BY release_id
-            )
-            SELECT rt.*
-            FROM release_target rt
-            JOIN latest_active_generation lag
-              ON lag.release_id = rt.release_id
-             AND lag.reconcile_generation = rt.reconcile_generation
-            JOIN release r
-              ON r.id = rt.release_id
-            WHERE rt.status = 'active'
-              AND r.deployment_id = $1
-              AND r.status = 'published'
-            ORDER BY rt.binary_version ASC, r.created_at DESC, rt.id ASC
-          `,
-          [deploymentRow.id],
+        const activeTargetsByBinaryVersion = await loadActiveTargetsByBinaryVersion(
+          client,
+          deploymentRow.id,
         );
 
         const historicalTargetRows = await client.query<ReleaseTargetRow>(
           `
-            WITH latest_active_generation AS (
-              SELECT release_id, MAX(reconcile_generation) AS reconcile_generation
-              FROM release_target
-              WHERE status = 'active'
-              GROUP BY release_id
+            WITH historical_targets AS (
+              SELECT DISTINCT ON (rt.release_id, rt.binary_version)
+                rt.*,
+                r.created_at AS release_created_at
+              FROM release_target rt
+              JOIN release r
+                ON r.id = rt.release_id
+              WHERE rt.status = 'active'
+                AND r.deployment_id = $1
+                AND r.status IN ('published', 'disabled')
+              ORDER BY rt.release_id, rt.binary_version, rt.reconcile_generation DESC, rt.id DESC
             )
-            SELECT rt.*
-            FROM release_target rt
-            JOIN latest_active_generation lag
-              ON lag.release_id = rt.release_id
-             AND lag.reconcile_generation = rt.reconcile_generation
-            JOIN release r
-              ON r.id = rt.release_id
-            WHERE rt.status = 'active'
-              AND r.deployment_id = $1
-              AND r.status IN ('published', 'disabled')
-            ORDER BY rt.binary_version ASC, r.created_at DESC, rt.id ASC
+            SELECT
+              id,
+              release_id,
+              binary_version,
+              resolution_source,
+              fingerprint,
+              reconcile_generation,
+              status,
+              job_id,
+              created_at
+            FROM historical_targets
+            ORDER BY binary_version ASC, release_created_at DESC, id ASC
           `,
           [deploymentRow.id],
         );
 
-        const previousActiveTargetRows = await client.query<ReleaseTargetRow>(
-          `
-            WITH latest_active_generation AS (
-              SELECT MAX(reconcile_generation) AS reconcile_generation
-              FROM release_target
-              WHERE release_id = $1
-                AND status = 'active'
-            )
-            SELECT rt.*
-            FROM release_target rt
-            CROSS JOIN latest_active_generation lag
-            WHERE rt.release_id = $1
-              AND rt.status = 'active'
-              AND rt.reconcile_generation = lag.reconcile_generation
-            ORDER BY rt.binary_version ASC, rt.id ASC
-          `,
-          [releaseRow.id],
-        );
-
-        const inferredFingerprintRows = await client.query<{
-          binary_version: string;
-          fingerprint: string;
-        }>(
-          `
-            SELECT binary_version, fingerprint
-            FROM binary_version_fingerprint
-            WHERE deployment_id = $1
-            ORDER BY binary_version ASC
-          `,
-          [deploymentRow.id],
+        const previousActiveTargets = await loadLatestActiveTargets(client, releaseRow.id);
+        const binaryVersionRegistry = await loadBinaryVersionRegistry(client, deploymentRow.id);
+        const recordedEmbeddedHashesByBinaryVersion = await loadRecordedEmbeddedHashes(
+          client,
+          deploymentRow.id,
         );
 
         return {
-          activeTargetsByBinaryVersion: groupTargetsByBinaryVersion(
-            activeTargetRows.rows.map(mapReleaseTargetRow),
-          ),
+          activeTargetsByBinaryVersion,
           appSettings: {
             requireCodeSigning: appSettingsRow.require_code_signing,
           },
+          binaryVersionRegistry,
           bundleSource: deriveBundleSource(
             mapReleaseRow(releaseRow),
             releaseRow.source_bundle_release_id,
           ),
           deployment: mapDeploymentRow(deploymentRow),
+          embeddedBundlesPresent: new Set<string>(),
           historicalTargetsByBinaryVersion: groupTargetsByBinaryVersion(
             historicalTargetRows.rows.map(mapReleaseTargetRow),
           ),
-          inferredFingerprints: new Map(
-            inferredFingerprintRows.rows.map((row) => [row.binary_version, row.fingerprint] as const),
-          ),
           job: mapReleaseJobRow(jobRow),
           patchWindow,
-          previousActiveTargets: previousActiveTargetRows.rows.map(mapReleaseTargetRow),
+          previousActiveTargets,
           publishedReleases: publishedReleaseRows.rows.map(mapReleaseRow),
+          recordedEmbeddedHashesByBinaryVersion,
           release: mapReleaseRow(releaseRow),
         };
       });
@@ -176,16 +144,28 @@ export function createPostgresReconcileContextRepository(
   };
 }
 
-function groupTargetsByBinaryVersion(targets: ReleaseTarget[]): Map<string, ReleaseTarget[]> {
-  const grouped = new Map<string, ReleaseTarget[]>();
+async function loadRecordedEmbeddedHashes(
+  client: PoolClient,
+  deploymentId: string,
+): Promise<Map<string, string[]>> {
+  const result = await client.query<{ binary_version: string; package_hash: string }>(
+    `
+      SELECT binary_version, package_hash
+      FROM binary_version_embedded_hash
+      WHERE deployment_id = $1
+      ORDER BY binary_version ASC, package_hash ASC
+    `,
+    [deploymentId],
+  );
 
-  for (const target of targets) {
-    const currentTargets = grouped.get(target.binaryVersion) ?? [];
-    currentTargets.push(target);
-    grouped.set(target.binaryVersion, currentTargets);
+  const hashesByVersion = new Map<string, string[]>();
+  for (const row of result.rows) {
+    const hashes = hashesByVersion.get(row.binary_version) ?? [];
+    hashes.push(row.package_hash);
+    hashesByVersion.set(row.binary_version, hashes);
   }
 
-  return grouped;
+  return hashesByVersion;
 }
 
 function deriveBundleSource(

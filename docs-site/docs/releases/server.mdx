@@ -20,6 +20,140 @@ Reference: [Configuration](/docs/reference/configuration) ·
 [Operations](/docs/reference/operations) ·
 [GitHub releases](https://github.com/codemagic-ci-cd/codemagic-patch/releases?q=codemagic-patch-server)
 
+## 0.12.0 {#v0-12-0}
+
+*30th November 2026*
+
+### Upgrade impact
+
+- Runs migrations `0024` through `0033` (provisional daily metric aggregates,
+  binary version and embedded bundle registration, Slack connections, app and
+  binary platform columns, embedded patch metrics, system-created invitations,
+  failure subtypes, and deployment auto-disable).
+- Migration `0032_metric_failure_subtype` backfills `Failed` rows for any
+  unfolded provisional days before altering `metric_failure_daily_count`.
+- No configuration changes are required. Adds the optional `PUBLIC_API_URL`
+  setting for deployments where the CLI and SDKs reach the API at a different
+  origin than the dashboard.
+- Do not roll back to an older image after the migrations. Server 0.11.0 does
+  not start on a migrated database. See
+  [Upgrades](/docs/setup/ongoing-maintenance#upgrades).
+
+### Deployment auto-disable {#v0-12-0-auto-disable}
+
+Adds per-deployment auto-disable policies so a broken release stops reaching
+new devices without manual intervention. Auto-disable is off by default and
+configured on the deployment page or with `cmpatch deployment setting`.
+
+```bash
+cmpatch deployment setting --app MyApp-iOS --deployment Production \
+  --auto-disable=true --auto-disable-warning-threshold=0.15 \
+  --auto-disable-disable-threshold=0.5 --auto-disable-min-reports=200
+```
+
+- Evaluates the newest published release about every five minutes using only
+  crash rollbacks (`install_fail` with subtype `crash_rollback`) from recent
+  unfolded days; network and other errors do not count.
+- Supports separate warning and disable thresholds: crossing the warning
+  threshold sends one `release.health_alert` webhook, and crossing the disable
+  threshold disables the release automatically.
+- Shows auto-disable status, rate, and report counts on the release page and
+  in release API responses.
+
+See [Auto-disable a bad release](/docs/using-patch/production-control#auto-disable-a-bad-release).
+
+### Binary version registration and embedded bundle diffs {#v0-12-0-binary-registration}
+
+Adds a binary version registry for store builds so Patch can verify native
+fingerprints before release and serve a device's first OTA update as a patch
+from its embedded bundle.
+
+```bash
+cmpatch binary register --artifact build/MyApp.ipa --yes
+```
+
+- Stores each binary version's registered native fingerprint, build metadata,
+  platform, and embedded bundle, and exposes them on the dashboard's
+  **Binary versions** card and release targets view.
+- Generates diff patches from the registered embedded bundle and publishes
+  manifests at the embedded hash for
+  [React Native SDK 0.9.0](/docs/releases/react-native#v0-9-0) and
+  [Capacitor SDK 0.2.0](/docs/releases/capacitor-sdk#v0-2-0).
+- Reports embedded-bundle patch sizes and download counts under
+  `delivery.embedded_patch` in release metrics and on the dashboard's
+  **Downloads** card.
+- Refuses registering a store build for the other platform in the same
+  deployment (`409 platform_differs`).
+- Includes `released_at` in every manifest so newer SDKs skip releases
+  published before the installed binary was built.
+
+See [Register each store build](/docs/using-patch/fingerprinting#register-each-store-build)
+and [Binary version compatibility](/docs/using-patch/binary-version-capacitor#register-the-store-build).
+
+### Slack `/patch` digests {#v0-12-0-slack}
+
+Adds per-team Slack app connections for the `/patch` slash command, which
+posts a digest of the team's latest releases and metrics in Slack.
+
+```bash
+cmpatch slack connect
+```
+
+- Stores one Slack app per team with signed request verification and
+  `slack.manage` permissions for admins and owners.
+- Manage the connection from the dashboard or with `cmpatch slack` in
+  [CLI 0.12.0](/docs/releases/cli#v0-12-0).
+
+See [Slack](/docs/reference/cli-reference#slack).
+
+### Metrics scale and database resilience
+
+- Batches concurrent `POST /v1/metrics/events` writes into shared database
+  statements while keeping per-device failure supersession and returning `202`
+  only after commit.
+- Precomputes provisional daily aggregates for unfolded days in the background
+  and moves metric reads to a dedicated connection pool with a 30-second
+  timeout (`503 metrics_read_timeout`), reporting freshness in `refreshed_at`.
+- Enables PostgreSQL TCP keepalive and per-pool query timeouts so dropped
+  connections do not exit the server or leave the webhook delivery loop stuck,
+  and flags overdue unattempted webhook deliveries on API responses and the
+  **Connectors** page.
+
+### Other changes
+
+- Records an optional `platform` (`ios` or `android`) on each app, filters app
+  lists by platform, and refuses release uploads, promotions, or binary
+  registrations for the other platform (`409 platform-mismatch`).
+- Persists `attributes.failure_subtype` in folded and provisional aggregates,
+  returns nested `failure_subtypes` on release and deployment metrics
+  endpoints, and shows an indented subtype breakdown on the dashboard.
+- Adds rollback target preview and change guards so callers can inspect which
+  release a rollback will activate before confirming.
+- Reports an overall health verdict and low-disk warnings on the server status
+  endpoint and dashboard **Status** page.
+- Adds `GET /v1/teams/:teamId/access` for the caller's effective team roles
+  and permissions, adds `created` to membership and invitation creation
+  responses, and marks the team's sole owner with `restriction: "last_owner"`
+  on the member list.
+- Matches team invitations against any verified GitHub email address on the
+  user's account rather than only the primary address.
+- Adds an empty-apps welcome onboarding panel and a **Docs** sidebar link on
+  the dashboard, and serves `PUBLIC_API_URL` as `api_url` from
+  `GET /v1/sdk-config`.
+- Builds the server container image on Node.js 22.23.5 and updates Fastify,
+  `@fastify/static`, `@fastify/busboy`, `find-my-way`, `fast-uri`, `fflate`,
+  and `react-router` to patched versions.
+
+### Fixes
+
+- Keeps previously published `patch_url` entries in manifests that a reconcile
+  job does not re-plan, preventing jobs for other releases from dropping valid
+  patches.
+- Handles idle and in-transaction PostgreSQL connection drops without crashing
+  the server process.
+
+See the [server release](https://github.com/codemagic-ci-cd/codemagic-patch/releases/tag/codemagic-patch-server-v0.12.0).
+
 ## 0.11.0 {#v0-11-0}
 
 *19th November 2026*

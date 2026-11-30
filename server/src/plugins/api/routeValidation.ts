@@ -3,6 +3,8 @@ import {
   type ProblemDetails,
   type ProblemFieldError,
 } from "../../app/problemDetails";
+import type { AppPlatform } from "../../domain";
+import { INVALID_APP_PLATFORM_ERROR } from "./routeConstants";
 
 export type ValidationErrorReason =
   | "blocked_address"
@@ -166,4 +168,32 @@ export function rolloutPercentageReason(value: unknown): ValidationErrorReason {
 
 export function isJsonObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+/**
+ * An app's `platform` wherever a body or query names one: `ios`, `android`,
+ * or null (also what an omitted value means). A query never yields null.
+ */
+export function parseOptionalAppPlatform(
+  value: unknown,
+  field: string,
+):
+  | { kind: "error"; problem: ProblemDetails }
+  | { kind: "success"; value: AppPlatform | null } {
+  if (value === undefined || value === null) {
+    return { kind: "success", value: null };
+  }
+
+  if (value === "ios" || value === "android") {
+    return { kind: "success", value };
+  }
+
+  return {
+    kind: "error",
+    problem: singleFieldValidationProblem(
+      INVALID_APP_PLATFORM_ERROR,
+      field,
+      typeof value === "string" ? "invalid_value" : "invalid_type",
+    ),
+  };
 }

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 
 import type { DeliveryAdapter, StorageAdapter } from "../adapters";
-import type { ReleaseJobId } from "../domain";
+import type { ReleaseJobId, ReleaseJobTriggerType } from "../domain";
 import type {
   ReleaseArtifactRepository,
   ReleaseFailureInfo,
@@ -11,7 +11,12 @@ import type {
   ReleaseRepository,
   ReleaseTargetRepository,
 } from "../repositories";
-import { computeDesiredState, resolveReconcileTargets } from "./computeDesiredState";
+import { makeEmbeddedBundleInternalKey } from "./artifactKeys";
+import {
+  computeDesiredState,
+  listEmbeddedBundleSources,
+  resolveReconcileTargets,
+} from "./computeDesiredState";
 import { diffPlan } from "./diffPlan";
 import { executeReconcilePlan, WorkerPhaseError } from "./executeReconcilePlan";
 import { inspectActualState } from "./inspectActualState";
@@ -19,6 +24,7 @@ import { manifestSerializer } from "./manifestSerializer";
 import { computePackageHashFromZipBuffer } from "../packageHash";
 import { renderDesiredState } from "./renderDesiredState";
 import { resolveManifestArtifactSizes } from "./resolveManifestArtifactSizes";
+import { resolvePublishedPatches } from "./resolvePublishedPatches";
 import type {
   BundleSource,
   ManifestSerializer,
@@ -107,41 +113,58 @@ export async function reconcileRelease(
     resolvedContext = context;
 
     const resolvedTargets = resolveReconcileTargets(context);
+    const inferredFingerprint = buildInferredFingerprintWrite(context);
     const persistedTargets = await dependencies.targetRepository.persistPendingReleaseTargets(
       jobId,
       claimGeneration,
       resolvedTargets,
       {
-        inferredFingerprint: buildInferredFingerprintWrite(context),
+        inferredFingerprint,
       },
     );
     if (persistedTargets.outcome !== "updated") {
       throw new LostClaimError();
     }
 
+    // Reflect a newly persisted inferred fingerprint before computing desired
+    // chains, rollout fallbacks, and mandatory flags so older fingerprint
+    // targets on this version take effect in the same reconcile.
+    const effectiveContext =
+      inferredFingerprint !== undefined
+        ? withInferredRegistryEntry(context, inferredFingerprint)
+        : context;
+    resolvedContext = effectiveContext;
+
     // Surface fingerprint disagreements only on the attempt that owns the claim,
     // so a lost-claim retry does not emit a duplicate operator-review warning.
-    const fingerprintDisagreement = detectFingerprintDisagreement(context);
+    const fingerprintDisagreement = detectFingerprintDisagreement(effectiveContext);
     if (fingerprintDisagreement) {
       await safeWarn(dependencies.logger, "binary version fingerprint disagreement", {
-        deploymentId: context.deployment.id,
-        releaseId: context.release.id,
+        deploymentId: effectiveContext.deployment.id,
+        releaseId: effectiveContext.release.id,
         binaryVersion: fingerprintDisagreement.binaryVersion,
         storedFingerprint: fingerprintDisagreement.storedFingerprint,
         releaseFingerprint: fingerprintDisagreement.releaseFingerprint,
       });
     }
 
+    const plannedContext: ReconcileContext = {
+      ...effectiveContext,
+      embeddedBundlesPresent: await checkEmbeddedBundles(effectiveContext, dependencies),
+    };
+    resolvedContext = plannedContext;
+
     const desiredDraft = await resolveManifestArtifactSizes(
-      computeDesiredState(context),
-      context,
+      computeDesiredState(plannedContext),
+      plannedContext,
       dependencies.storage,
     );
     const desired = renderDesiredState(
-      desiredDraft,
+      await resolvePublishedPatches(desiredDraft, plannedContext, dependencies.storage),
       serializer,
       dependencies.delivery,
     );
+    await recordEmbeddedHashes(jobId, claimGeneration, plannedContext, desired, dependencies);
     const actual = await inspectActualState(desired, dependencies.storage, {
       heartbeat: async () => {
         await heartbeatOrThrow(jobId, claimGeneration, dependencies.jobRepository);
@@ -154,7 +177,7 @@ export async function reconcileRelease(
       await persistPublishedArtifacts(desired, dependencies);
       await heartbeatOrThrow(jobId, claimGeneration, dependencies.jobRepository);
       await finalizeSuccess(jobId, claimGeneration, dependencies.finalizeRepository);
-      await bestEffortCleanupStagedBundle(context.bundleSource, dependencies);
+      await bestEffortCleanupStagedBundle(plannedContext.bundleSource, dependencies);
       return {
         outcome: "noop",
         reason: "already_reconciled",
@@ -163,7 +186,7 @@ export async function reconcileRelease(
 
     await executeReconcilePlan({
       actual,
-      context,
+      context: plannedContext,
       desired,
       heartbeat: async () => {
         await heartbeatOrThrow(jobId, claimGeneration, dependencies.jobRepository);
@@ -183,7 +206,7 @@ export async function reconcileRelease(
       dependencies.logger,
       dependencies.metrics,
     );
-    await bestEffortCleanupStagedBundle(context.bundleSource, dependencies);
+    await bestEffortCleanupStagedBundle(plannedContext.bundleSource, dependencies);
 
     return {
       outcome: "succeeded",
@@ -363,35 +386,139 @@ async function ensureTargetPackageHash(
   };
 }
 
+const INFERENCE_TRIGGER_TYPES: ReadonlySet<ReleaseJobTriggerType> = new Set([
+  "release_created",
+  "release_promoted",
+  "release_rolled_back",
+]);
+
 function buildInferredFingerprintWrite(context: ReconcileContext):
   | {
       binaryVersion: string;
+      engine: string | null;
       fingerprint: string;
       inferredFromReleaseId: ReconcileContext["release"]["id"];
     }
   | undefined {
+  if (!INFERENCE_TRIGGER_TYPES.has(context.job.triggerType)) {
+    return undefined;
+  }
+
   if (context.release.fingerprint === null) {
     return undefined;
   }
 
   const explicitBinaryVersion = context.release.targetBinaryVersion;
-  if (context.inferredFingerprints.has(explicitBinaryVersion)) {
+  if (context.binaryVersionRegistry.has(explicitBinaryVersion)) {
     return undefined;
   }
 
   return {
     binaryVersion: explicitBinaryVersion,
+    engine: context.release.fingerprintEngine,
     fingerprint: context.release.fingerprint,
     inferredFromReleaseId: context.release.id,
   };
 }
 
+function withInferredRegistryEntry(
+  context: ReconcileContext,
+  inferred: {
+    binaryVersion: string;
+    engine: string | null;
+    fingerprint: string;
+  },
+): ReconcileContext {
+  if (context.binaryVersionRegistry.has(inferred.binaryVersion)) {
+    return context;
+  }
+
+  const nextRegistry = new Map(context.binaryVersionRegistry);
+  nextRegistry.set(inferred.binaryVersion, {
+    binaryVersion: inferred.binaryVersion,
+    buildTime: null,
+    embeddedBundleId: null,
+    embeddedPackageHash: null,
+    engine: inferred.engine,
+    expansionFloor: null,
+    fingerprint: inferred.fingerprint,
+    source: "inferred",
+  });
+
+  return {
+    ...context,
+    binaryVersionRegistry: nextRegistry,
+  };
+}
+
+/**
+ * One HEAD per baseline the job would patch from. A missing bundle is a
+ * baseline without a source: it keeps its manifest and gets no patch.
+ */
+async function checkEmbeddedBundles(
+  context: ReconcileContext,
+  dependencies: Pick<ReconcileReleaseDependencies, "logger" | "storage">,
+): Promise<Set<string>> {
+  const present = new Set<string>();
+
+  for (const source of listEmbeddedBundleSources(context)) {
+    const storageKey = makeEmbeddedBundleInternalKey(context.deployment.id, source.bundleId);
+    if (await dependencies.storage.head(storageKey)) {
+      present.add(source.binaryVersion);
+      continue;
+    }
+
+    await safeWarn(dependencies.logger, "embedded bundle missing", {
+      binaryVersion: source.binaryVersion,
+      deploymentId: context.deployment.id,
+      packageHash: source.packageHash,
+      releaseId: context.release.id,
+      storageKey,
+    });
+  }
+
+  return present;
+}
+
+// Before anything is written: a hash whose manifest was written by a job that
+// then failed must stay known.
+async function recordEmbeddedHashes(
+  jobId: ReleaseJobId,
+  claimGeneration: number,
+  context: ReconcileContext,
+  desired: ReturnType<typeof renderDesiredState>,
+  dependencies: Pick<ReconcileReleaseDependencies, "targetRepository">,
+): Promise<void> {
+  const hashes = desired.manifests.flatMap((manifest) => {
+    const { binaryVersion, currentPackageHash } = manifest;
+    const current = context.binaryVersionRegistry.get(binaryVersion)?.embeddedPackageHash;
+    const recorded = context.recordedEmbeddedHashesByBinaryVersion.get(binaryVersion) ?? [];
+    return manifest.kind === "primary" &&
+      currentPackageHash !== null &&
+      currentPackageHash === current &&
+      !recorded.includes(currentPackageHash)
+      ? [{ binaryVersion, packageHash: currentPackageHash }]
+      : [];
+  });
+  if (hashes.length === 0) {
+    return;
+  }
+
+  const result = await dependencies.targetRepository.recordEmbeddedHashes(
+    jobId,
+    claimGeneration,
+    hashes,
+  );
+  if (result.outcome !== "updated") {
+    throw new LostClaimError();
+  }
+}
+
 /**
  * Detect a disagreement between this release's fingerprint and the fingerprint
- * already stored for the same binary version. The first OTA release targeting a
- * binary version is authoritative for that version's fingerprint; later releases
- * with a different fingerprint do not overwrite the stored value, but the
- * disagreement is surfaced for operator review.
+ * already stored for the same binary version. Neither a registered nor an
+ * inferred row is overwritten by a release job, and the disagreement is
+ * surfaced for operator review.
  *
  * Returns undefined when there is nothing to flag — including a release
  * re-reconciled after it wrote its own fingerprint, whose stored value then
@@ -409,8 +536,9 @@ function detectFingerprintDisagreement(context: ReconcileContext):
   }
 
   const binaryVersion = context.release.targetBinaryVersion;
-  const storedFingerprint = context.inferredFingerprints.get(binaryVersion);
-  if (storedFingerprint === undefined || storedFingerprint === context.release.fingerprint) {
+  const storedEntry = context.binaryVersionRegistry.get(binaryVersion);
+  const storedFingerprint = storedEntry?.fingerprint ?? null;
+  if (storedFingerprint === null || storedFingerprint === context.release.fingerprint) {
     return undefined;
   }
 

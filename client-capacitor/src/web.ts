@@ -51,6 +51,14 @@ export class CodemagicPatchWeb extends WebPlugin implements CodemagicPatchPlugin
     this.unsupported('confirmPendingUpdate');
   }
 
+  async setPackageDeploymentKey(): Promise<void> {
+    this.unsupported('setPackageDeploymentKey');
+  }
+
+  async discardPendingUpdate(): Promise<void> {
+    this.unsupported('discardPendingUpdate');
+  }
+
   async stageEmbeddedRevert(): Promise<void> {
     this.unsupported('stageEmbeddedRevert');
   }

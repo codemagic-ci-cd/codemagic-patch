@@ -7,14 +7,24 @@
 // package takes `root` as an init parameter instead, so tests can point it at an
 // isolated temp directory without touching the real Documents directory — see
 // CodemagicPatchNativeConformanceTests.swift.
+//
+// The release-time condition in `metadataMatchesBinary` is ported from
+// client/ios/CodemagicPatchClient/CodemagicPatchStorage.swift at the internal monorepo's commit
+// a91334717c3e925095746946c6ce768bf36bb34a (CMP-176). The build time is an init
+// parameter for the same reason `root` is; it defaults to the app's own build record.
 import Foundation
 import Darwin
 
 final class CodemagicPatchStorage {
     let root: URL
+    private let buildTime: () -> Int64?
+    private let clearLock = NSLock()
+    /// Advanced by `clearUpdatesForTests()`; a check started before a clear writes no memory.
+    private var clearGeneration = 0
 
-    init(root: URL) {
+    init(root: URL, buildTime: @escaping () -> Int64? = { CodemagicPatchBuildRecord.buildTime }) {
         self.root = root
+        self.buildTime = buildTime
         try? FileManager.default.createDirectory(
             at: root.appendingPathComponent("state", isDirectory: true),
             withIntermediateDirectories: true
@@ -69,13 +79,20 @@ final class CodemagicPatchStorage {
         return readJson("packages/\(packageHash)/update.json")
     }
 
+    /// Same binary version, and not released before this binary was built. The build
+    /// record is read only for a package that has a stored release time.
     func metadataMatchesBinary(packageHash: String, binaryVersion: String) -> Bool {
         guard CodemagicPatchStorage.isSafePackageHash(packageHash),
-              let metadata = readJson("packages/\(packageHash)/update.json") else {
+              let metadata = readJson("packages/\(packageHash)/update.json"),
+              metadata["package_hash"] as? String == packageHash,
+              metadata["binary_version"] as? String == binaryVersion else {
             return false
         }
-        return metadata["package_hash"] as? String == packageHash &&
-            metadata["binary_version"] as? String == binaryVersion
+        guard let releasedAt = CodemagicPatchUtil.positiveMillis(metadata["released_at_ms"]),
+              let builtAt = buildTime() else {
+            return true
+        }
+        return releasedAt >= builtAt
     }
 
     // MARK: - Writes
@@ -204,6 +221,29 @@ final class CodemagicPatchStorage {
 
     func removeRelative(_ relativePath: String) {
         removeItemDurably(at: url(relativePath))
+    }
+
+    // MARK: - Clear generation
+
+    var currentClearGeneration: Int {
+        clearLock.lock()
+        defer { clearLock.unlock() }
+        return clearGeneration
+    }
+
+    func advanceClearGeneration() {
+        clearLock.lock()
+        defer { clearLock.unlock() }
+        clearGeneration += 1
+    }
+
+    /// Runs `body` only while no clear has happened since `generation` was read.
+    func withClearGeneration(_ generation: Int, _ body: () -> Void) {
+        clearLock.lock()
+        defer { clearLock.unlock() }
+        if generation == clearGeneration {
+            body()
+        }
     }
 
     // MARK: - Events

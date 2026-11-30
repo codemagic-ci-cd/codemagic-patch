@@ -125,25 +125,42 @@ public class CodemagicPatchModule: NSObject {
   }
 
   @objc
-  func fetchManifest(_ resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
+  func fetchManifest(_ request: [String: Any], resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
+    let requestedKey = (request["deploymentKey"] as? String).flatMap {
+      $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0
+    }
     runOnNetwork(resolve: resolve, reject: reject, rejectCode: "NETWORK_ERROR") {
       // Capture boot/config context on the io queue so it cannot interleave with
       // lifecycle mutations (Spec §Thread Safety); only the network I/O below
       // runs on the network queue.
-      let (binaryVersion, runningHash, context): (String?, String?, [String: Any]) = codemagicPatchIoQueueSync {
-        let deploymentKey = self.config("CodemagicPatchDeploymentKey")
+      let snapshot: ManifestCheckSnapshot = codemagicPatchIoQueueSync {
+        let deploymentKey = requestedKey ?? self.config("CodemagicPatchDeploymentKey")
         let binaryVersion = self.binaryVersionOrNil()
         let runningHash = binaryVersion.flatMap { self.nativeBootPackageHash(binaryVersion: $0) }
         let context: [String: Any] = [
           "deploymentKey": deploymentKey,
           "binaryVersion": binaryVersion as Any? ?? NSNull(),
+          "buildTime": CodemagicPatchBuildRecord.buildTime.map { NSNumber(value: Double($0)) } as Any? ?? NSNull(),
           "runningPackageHash": runningHash as Any? ?? NSNull(),
+          "embeddedPackageHash": NSNull(),
           "deviceId": self.getOrCreateDeviceId(),
           "publicKeyConfigured": !self.config("CodemagicPatchPublicKey").isEmpty
         ]
-        return (binaryVersion, runningHash, context)
+        let memory = runningHash == nil
+          ? self.storage.readJson(CodemagicPatchEmbeddedManifestMemory.relativePath)
+            .flatMap(CodemagicPatchEmbeddedManifestMemory.init(json:))
+          : nil
+        return ManifestCheckSnapshot(
+          deploymentKey: deploymentKey,
+          binaryVersion: binaryVersion,
+          runningHash: runningHash,
+          context: context,
+          memory: memory,
+          clearGeneration: self.storage.clearGeneration
+        )
       }
-      guard let binaryVersion = binaryVersion else {
+      var context = snapshot.context
+      guard let binaryVersion = snapshot.binaryVersion else {
         return [
           "status": "not-found",
           "source": "binary-version",
@@ -152,48 +169,161 @@ public class CodemagicPatchModule: NSObject {
           "context": context
         ]
       }
-      let deploymentKey = self.config("CodemagicPatchDeploymentKey")
+      let deploymentKey = snapshot.deploymentKey
       let base = self.config("CodemagicPatchDownloadBaseUrl").trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+      let metaUrl = "\(base)/\(deploymentKey)/meta.json"
       let fallback = "\(base)/\(deploymentKey)/\(binaryVersion)/manifest.json"
-      let primary = runningHash.map { "\(base)/\(deploymentKey)/\(binaryVersion)/\($0)/manifest.json" }
+      let primaryUrl = { (hash: String) in "\(base)/\(deploymentKey)/\(binaryVersion)/\(hash)/manifest.json" }
 
-      // Candidate = primary when an OTA is running, else the binary-version fallback.
-      // Fetch meta + candidate concurrently: the dataTasks run on URLSession's own queue,
-      // not this serial network queue, so group.wait() is safe (no deadlock). URLSession.shared
-      // already pools connections and negotiates HTTP/2, so both can share one handshake.
-      let group = DispatchGroup()
-      var metaResult: Result<(status: Int, body: String?), Error>?
-      var candidateResult: Result<(status: Int, body: String?), Error>?
-      self.getAsync("\(base)/\(deploymentKey)/meta.json", into: group) { metaResult = $0 }
-      self.getAsync(primary ?? fallback, into: group) { candidateResult = $0 }
-      group.wait()
+      func result(_ response: ManifestResponse, source: String, meta: String?) -> [String: Any] {
+        [
+          "status": response.status == 404 ? "not-found" : "ok",
+          "source": source,
+          "manifestJson": response.status == 404 ? NSNull() : response.text as Any,
+          "metaJson": meta as Any? ?? NSNull(),
+          "context": context
+        ]
+      }
 
-      // meta is fire-and-forget: return a body only for successful metadata responses.
-      let meta: String? = {
-        if case let .success(value)? = metaResult, value.status == 200 {
-          return value.body
-        }
-        return nil
-      }()
-      let candidate = try candidateResult!.get()
-      let usedFallback = candidate.status == 404 && primary != nil
-      let selected = usedFallback ? try self.get(fallback) : candidate
+      if let runningHash = snapshot.runningHash {
+        let (meta, candidateResult) = self.getWithMeta(metaUrl, primaryUrl(runningHash))
+        let candidate = try candidateResult.get()
+        let usedFallback = candidate.status == 404
+        let selected = usedFallback ? try self.get(fallback) : candidate
+        try self.requireManifestStatus(selected)
+        return result(selected, source: usedFallback ? "binary-version" : "running-package", meta: meta)
+      }
 
-      guard selected.status == 404 || (200...299).contains(selected.status) else {
-        throw NSError(
-          domain: "CodemagicPatch",
-          code: selected.status,
-          userInfo: [NSLocalizedDescriptionKey: "HTTP \(selected.status)"]
+      guard let embeddedHash = CodemagicPatchBuildRecord.embeddedPair?.packageHash else {
+        let (meta, fallbackResult) = self.getWithMeta(metaUrl, fallback)
+        let selected = try fallbackResult.get()
+        try self.requireManifestStatus(selected)
+        return result(selected, source: "binary-version", meta: meta)
+      }
+      context["embeddedPackageHash"] = embeddedHash
+
+      // A `404` or `403` at the embedded hash means no manifest there. The memory
+      // holds the binary-version answer of that time: while it stays the same, the
+      // embedded hash is not asked again.
+      let rememberedAnswer = snapshot.memory.flatMap {
+        $0.deploymentKey == deploymentKey && $0.binaryVersion == binaryVersion && $0.embeddedPackageHash == embeddedHash ? $0 : nil
+      }
+      func answer(_ response: ManifestResponse) -> CodemagicPatchEmbeddedManifestMemory? {
+        CodemagicPatchEmbeddedManifestMemory(
+          deploymentKey: deploymentKey,
+          binaryVersion: binaryVersion,
+          embeddedPackageHash: embeddedHash,
+          status: response.status,
+          body: response.data
         )
       }
-      return [
-        "status": selected.status == 404 ? "not-found" : "ok",
-        "source": usedFallback || primary == nil ? "binary-version" : "running-package",
-        "manifestJson": selected.status == 404 ? NSNull() : selected.body as Any,
-        "metaJson": meta as Any? ?? NSNull(),
-        "context": context
-      ]
+      func isMissing(_ response: ManifestResponse) -> Bool {
+        response.status == 404 || response.status == 403
+      }
+
+      if let rememberedAnswer = rememberedAnswer {
+        let (meta, fallbackResult) = self.getWithMeta(metaUrl, fallback)
+        let fallbackResponse = try fallbackResult.get()
+        try self.requireManifestStatus(fallbackResponse)
+        let currentAnswer = answer(fallbackResponse)
+        if currentAnswer == rememberedAnswer {
+          return result(fallbackResponse, source: "binary-version", meta: meta)
+        }
+        // The binary-version answer is already in hand: a failed request at the hash must
+        // not lose it. The memory stays, so the next check asks at the hash again.
+        guard let primaryResponse = try? self.get(primaryUrl(embeddedHash)),
+              (200...299).contains(primaryResponse.status) || isMissing(primaryResponse) else {
+          return result(fallbackResponse, source: "binary-version", meta: meta)
+        }
+        if (200...299).contains(primaryResponse.status) {
+          self.storeEmbeddedManifestMemory(nil, ifClearGeneration: snapshot.clearGeneration)
+          return result(primaryResponse, source: "embedded-package", meta: meta)
+        }
+        self.storeEmbeddedManifestMemory(currentAnswer, ifClearGeneration: snapshot.clearGeneration)
+        return result(fallbackResponse, source: "binary-version", meta: meta)
+      }
+
+      let (meta, primaryResult) = self.getWithMeta(metaUrl, primaryUrl(embeddedHash))
+      let primaryResponse = try primaryResult.get()
+      if (200...299).contains(primaryResponse.status) {
+        return result(primaryResponse, source: "embedded-package", meta: meta)
+      }
+      guard isMissing(primaryResponse) else {
+        throw self.httpStatusError(primaryResponse.status)
+      }
+      let fallbackResponse = try self.get(fallback)
+      try self.requireManifestStatus(fallbackResponse)
+      self.storeEmbeddedManifestMemory(answer(fallbackResponse), ifClearGeneration: snapshot.clearGeneration)
+      return result(fallbackResponse, source: "binary-version", meta: meta)
     }
+  }
+
+  private struct ManifestCheckSnapshot {
+    let deploymentKey: String
+    let binaryVersion: String?
+    let runningHash: String?
+    let context: [String: Any]
+    let memory: CodemagicPatchEmbeddedManifestMemory?
+    let clearGeneration: Int
+  }
+
+  private struct ManifestResponse {
+    let status: Int
+    let data: Data?
+
+    /// Bytes that are not valid UTF-8 are replaced, so a 2xx always has a string.
+    var text: String { String(decoding: data ?? Data(), as: UTF8.self) }
+  }
+
+  /// Writes, or deletes for nil, the embedded manifest memory on the I/O queue,
+  /// unless `clearUpdatesForTests()` ran since the check began. A failed write is
+  /// left for the next check.
+  private func storeEmbeddedManifestMemory(
+    _ memory: CodemagicPatchEmbeddedManifestMemory?,
+    ifClearGeneration generation: Int
+  ) {
+    codemagicPatchIoQueueSync {
+      guard self.storage.clearGeneration == generation else { return }
+      if let memory = memory {
+        try? self.storage.writeJson(CodemagicPatchEmbeddedManifestMemory.relativePath, memory.json)
+      } else {
+        self.storage.removeRelative(CodemagicPatchEmbeddedManifestMemory.relativePath)
+      }
+    }
+  }
+
+  private func requireManifestStatus(_ response: ManifestResponse) throws {
+    guard response.status == 404 || (200...299).contains(response.status) else {
+      throw httpStatusError(response.status)
+    }
+  }
+
+  private func httpStatusError(_ status: Int) -> NSError {
+    NSError(
+      domain: "CodemagicPatch",
+      code: status,
+      userInfo: [NSLocalizedDescriptionKey: "HTTP \(status)"]
+    )
+  }
+
+  /// Fetches meta.json and one manifest concurrently. The data tasks run on
+  /// URLSession's own queue, not this serial network queue, so waiting here
+  /// cannot deadlock. Meta is fire-and-forget: a body only for a `200`.
+  private func getWithMeta(
+    _ metaUrl: String,
+    _ manifestUrl: String
+  ) -> (meta: String?, manifest: Result<ManifestResponse, Error>) {
+    let group = DispatchGroup()
+    var metaResult: Result<ManifestResponse, Error>?
+    var manifestResult: Result<ManifestResponse, Error>?
+    getAsync(metaUrl, into: group) { metaResult = $0 }
+    getAsync(manifestUrl, into: group) { manifestResult = $0 }
+    group.wait()
+    var meta: String?
+    if case let .success(value)? = metaResult, value.status == 200 {
+      meta = value.text
+    }
+    return (meta, manifestResult!)
   }
 
   @objc
@@ -235,20 +365,32 @@ public class CodemagicPatchModule: NSObject {
           throw NSError(domain: "CodemagicPatch", code: 1, userInfo: [NSLocalizedDescriptionKey: "invalid download request"])
         }
         requestedUrlString = urlString
+        guard let deploymentKey = request["deploymentKey"] as? String,
+              !deploymentKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+          throw NSError(domain: "CodemagicPatch", code: 1, userInfo: [NSLocalizedDescriptionKey: "deploymentKey is required"])
+        }
         guard CodemagicPatchStorage.isSafePackageHash(hash), artifactType == "patch" || artifactType == "full_bundle" else {
           throw NSError(domain: "CodemagicPatch", code: 1, userInfo: [NSLocalizedDescriptionKey: "invalid download request"])
         }
         guard let binaryVersion = self.binaryVersionOrNil() else {
           throw NSError(domain: "CodemagicPatch", code: 1, userInfo: [NSLocalizedDescriptionKey: "binary version unavailable"])
         }
-        let runningHash = self.nativeBootPackageHash(binaryVersion: binaryVersion)
+        let patchBase: CodemagicPatchDownloader.PatchBase?
+        if let runningHash = self.nativeBootPackageHash(binaryVersion: binaryVersion) {
+          patchBase = .package(runningHash)
+        } else if artifactType == "patch", let embeddedHash = CodemagicPatchBuildRecord.embeddedPair?.packageHash {
+          patchBase = .embedded(embeddedHash)
+        } else {
+          patchBase = nil
+        }
         let req = CodemagicPatchDownloader.Request(
           packageHash: hash,
           artifactType: artifactType,
           url: url,
+          deploymentKey: deploymentKey,
           expectedBytes: (request["expectedBytes"] as? NSNumber)?.int64Value,
           metadata: request["metadata"] as? [String: Any] ?? [:],
-          patchBaseHash: runningHash
+          patchBase: patchBase
         )
         let totalForProgress = req.expectedBytes.flatMap { $0 > 0 ? $0 : nil } ?? 0
         try self.downloader.download(request: req) { receivedBytes in
@@ -274,22 +416,33 @@ public class CodemagicPatchModule: NSObject {
 
   @objc
   func installUpdate(_ request: [String: Any], resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
-    runOnIo(resolve: resolve, reject: reject) {
-      guard let hash = request["packageHash"] as? String else {
-        throw NSError(domain: "CodemagicPatch", code: 2, userInfo: [NSLocalizedDescriptionKey: "download record missing"])
-      }
-      guard let binaryVersion = self.binaryVersionOrNil() else {
-        throw NSError(domain: "CodemagicPatch", code: 2, userInfo: [NSLocalizedDescriptionKey: "binary version unavailable"])
-      }
-      try self.installer.install(
-        CodemagicPatchPackageInstaller.InstallContext(
-          packageHash: hash,
-          binaryVersion: binaryVersion,
-          deploymentKey: self.config("CodemagicPatchDeploymentKey"),
-          runningPackageHash: self.nativeBootPackageHash(binaryVersion: binaryVersion)
+    codemagicPatchIoQueue.async {
+      do {
+        guard let hash = request["packageHash"] as? String else {
+          throw NSError(domain: "CodemagicPatch", code: 2, userInfo: [NSLocalizedDescriptionKey: "download record missing"])
+        }
+        guard let deploymentKey = request["deploymentKey"] as? String,
+              !deploymentKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+          throw NSError(domain: "CodemagicPatch", code: 2, userInfo: [NSLocalizedDescriptionKey: "deploymentKey is required"])
+        }
+        guard let binaryVersion = self.binaryVersionOrNil() else {
+          throw NSError(domain: "CodemagicPatch", code: 2, userInfo: [NSLocalizedDescriptionKey: "binary version unavailable"])
+        }
+        try self.installer.install(
+          CodemagicPatchPackageInstaller.InstallContext(
+            packageHash: hash,
+            binaryVersion: binaryVersion,
+            deploymentKey: deploymentKey,
+            runningPackageHash: self.nativeBootPackageHash(binaryVersion: binaryVersion),
+            embeddedFilesDirectory: Bundle.main.bundleURL
+          )
         )
-      )
-      return nil
+        resolve(NSNull())
+      } catch let error as CodemagicPatchDownloadSupersededError {
+        reject("NOT_DOWNLOADED", error.localizedDescription, error)
+      } catch {
+        reject("INTEGRITY_ERROR", error.localizedDescription, error)
+      }
     }
   }
 
@@ -297,6 +450,39 @@ public class CodemagicPatchModule: NSObject {
   func confirmPendingUpdate(_ resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
     runOnIo(resolve: resolve, reject: reject) {
       try self.installer.confirmPending()
+      return nil
+    }
+  }
+
+  @objc
+  func setPackageDeploymentKey(_ request: [String: Any], resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
+    runOnIo(resolve: resolve, reject: reject) {
+      guard let hash = request["packageHash"] as? String,
+            CodemagicPatchStorage.isSafePackageHash(hash),
+            let deploymentKey = request["deploymentKey"] as? String,
+            !deploymentKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        throw NSError(domain: "CodemagicPatch", code: 2, userInfo: [NSLocalizedDescriptionKey: "invalid deployment key request"])
+      }
+      guard var metadata = self.storage.packageMetadata(hash),
+            metadata["package_hash"] as? String == hash else {
+        throw NSError(domain: "CodemagicPatch", code: 2, userInfo: [NSLocalizedDescriptionKey: "package metadata missing"])
+      }
+      codemagicPatchRestampPackageMetadata(&metadata, deploymentKey: deploymentKey)
+      try self.storage.writeJson("packages/\(hash)/update.json", metadata)
+      return nil
+    }
+  }
+
+  @objc
+  func discardPendingUpdate(_ request: [String: Any], resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
+    runOnIo(resolve: resolve, reject: reject) {
+      guard let hash = request["packageHash"] as? String else {
+        throw NSError(domain: "CodemagicPatch", code: 2, userInfo: [NSLocalizedDescriptionKey: "packageHash is required"])
+      }
+      var state = self.storage.readState()
+      if state.discardPending(hash) {
+        try self.storage.writeState(state)
+      }
       return nil
     }
   }
@@ -378,12 +564,8 @@ public class CodemagicPatchModule: NSObject {
           var metadata = storage.readJson("packages/\(packageHash)/update.json") else {
       return
     }
-
-    let emittedAt = event["emitted_at"] as? String ?? CodemagicPatchUtil.currentIsoTimestamp()
-    if eventName == "Active" {
-      metadata["last_active_reported_at"] = emittedAt
-    } else {
-      metadata["success_reported_at"] = emittedAt
+    guard codemagicPatchStampMetricReport(event, on: &metadata, now: CodemagicPatchUtil.currentIsoTimestamp) else {
+      return
     }
     try storage.writeJson("packages/\(packageHash)/update.json", metadata)
   }
@@ -424,11 +606,11 @@ public class CodemagicPatchModule: NSObject {
     CodemagicPatch.prepareBootState(
       storage: storage,
       binaryVersion: binaryVersion
-    ) { packageHash, failedAt in
+    ) { packageHash, failedAt, packageDeploymentKey in
       CodemagicPatch.writeCrashRollbackEvent(
         storage: self.storage,
         binaryVersion: binaryVersion,
-        deploymentKey: self.config("CodemagicPatchDeploymentKey"),
+        deploymentKey: packageDeploymentKey ?? self.config("CodemagicPatchDeploymentKey"),
         deviceId: self.getOrCreateDeviceId(),
         packageHash: packageHash,
         emittedAt: failedAt
@@ -672,19 +854,24 @@ public class CodemagicPatchModule: NSObject {
   }
 
   // 10s manifest-fetch budget (Spec); applied uniformly to meta, primary, and fallback.
-  private func manifestRequest(_ urlString: String) -> URLRequest {
-    URLRequest(url: URL(string: urlString)!, timeoutInterval: 10)
+  // A URL that does not parse fails like a transport error.
+  private func manifestRequest(_ urlString: String) throws -> URLRequest {
+    guard let url = URL(string: urlString) else {
+      throw URLError(.badURL)
+    }
+    return URLRequest(url: url, timeoutInterval: 10)
   }
 
-  private func get(_ urlString: String) throws -> (status: Int, body: String?) {
+  private func get(_ urlString: String) throws -> ManifestResponse {
+    let request = try manifestRequest(urlString)
     let semaphore = DispatchSemaphore(value: 0)
-    var result: (Int, String?) = (500, nil)
+    var result = ManifestResponse(status: 500, data: nil)
     var thrown: Error?
-    
-    URLSession.shared.dataTask(with: manifestRequest(urlString)) { data, response, error in
+
+    URLSession.shared.dataTask(with: request) { data, response, error in
       if let error = error { thrown = error }
       let status = (response as? HTTPURLResponse)?.statusCode ?? 500
-      result = (status, data.flatMap { String(data: $0, encoding: .utf8) })
+      result = ManifestResponse(status: status, data: data)
       semaphore.signal()
     }.resume()
     semaphore.wait()
@@ -697,17 +884,24 @@ public class CodemagicPatchModule: NSObject {
   private func getAsync(
     _ urlString: String,
     into group: DispatchGroup,
-    store: @escaping (Result<(status: Int, body: String?), Error>) -> Void
+    store: @escaping (Result<ManifestResponse, Error>) -> Void
   ) {
+    let request: URLRequest
+    do {
+      request = try manifestRequest(urlString)
+    } catch {
+      store(.failure(error))
+      return
+    }
     group.enter()
-    URLSession.shared.dataTask(with: manifestRequest(urlString)) { data, response, error in
+    URLSession.shared.dataTask(with: request) { data, response, error in
       defer { group.leave() }
       if let error = error {
         store(.failure(error))
         return
       }
       let status = (response as? HTTPURLResponse)?.statusCode ?? 500
-      store(.success((status, data.flatMap { String(data: $0, encoding: .utf8) })))
+      store(.success(ManifestResponse(status: status, data: data)))
     }.resume()
   }
 }

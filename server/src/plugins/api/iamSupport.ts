@@ -775,6 +775,9 @@ export function prepareIamRoleBindingCreateResponse(
   if (result.outcome === "created" || result.outcome === "already_exists") {
     return {
       body: {
+        // Whether this call inserted the binding; false when the member
+        // already held this role.
+        created: result.outcome === "created",
         role_binding: toRoleBindingWire(result.roleBinding),
       },
       status: result.outcome === "created" ? 201 : 200,
@@ -985,6 +988,9 @@ export function prepareIamInvitationCreateResponse(
   if (result.outcome === "pending") {
     return {
       body: {
+        // `created` on an invitation response: this call created something,
+        // an invitation (pending) or a role binding (accepted_existing_user).
+        created: result.created,
         invitation: toInvitationWire(result.invitation),
         outcome: "pending",
       },
@@ -998,6 +1004,11 @@ export function prepareIamInvitationCreateResponse(
   ) {
     return {
       body: {
+        // A concurrent request can win the binding's insert, so an
+        // accepted_existing_user answer may have created nothing.
+        created:
+          result.outcome === "accepted_existing_user" &&
+          result.roleBindingCreated,
         invitation: result.invitation ? toInvitationWire(result.invitation) : null,
         outcome: result.outcome,
         role_binding: toRoleBindingWire(result.roleBinding),

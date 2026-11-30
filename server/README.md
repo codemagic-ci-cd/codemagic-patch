@@ -13,7 +13,7 @@ separate API and worker services are a work in progress.
 - Yarn `4.12.0` via Corepack
 - Docker Desktop or another local Docker runtime for Postgres-backed tests
 
-The minimum Node version is declared via the `engines` field in the root `package.json`; Yarn is pinned via Corepack (the `packageManager` field). The published Docker images build on a fixed `node:22.20.0-alpine` base for reproducibility.
+The minimum Node version is declared via the `engines` field in the root `package.json`; Yarn is pinned via Corepack (the `packageManager` field). The published Docker images build on a fixed `node:22.23.5-alpine` base for reproducibility.
 
 ## Deployment Guides
 
@@ -136,9 +136,12 @@ curl -H "Authorization: Bearer ${CODEMAGIC_PATCH_TOKEN}" \
   "http://127.0.0.1:3000/v1/deployments/dpl_123/releases?limit=50&offset=0"
 ```
 
-The release-history API currently supports `limit` and `offset` only. Metrics
-inline expansion is deferred until metrics ingest exists, so `include=metrics`
-returns a field-level `400 validation-error`.
+The release-history API supports `limit`, `offset`, `binary_version`, `binary_version_prefix`, and `include=metrics` (which attaches per-release counters read from the dedicated metric read pool).
+
+Useful optional environment variables beyond the defaults:
+
+- `PUBLIC_API_URL`: bare origin (`https://api.example.com`) returned as `api_url` by `GET /v1/sdk-config` when the CLI and SDKs reach the API at a different host than the dashboard.
+- `DATABASE_MAX_CONNECTIONS`: main Postgres pool size per process (default `10`; the server also opens a dedicated 2-connection pool for metric reads).
 
 Example team creation:
 

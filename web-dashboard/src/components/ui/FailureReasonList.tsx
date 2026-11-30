@@ -75,24 +75,43 @@ export function FailureReasonList({
           </>
         );
 
-        if (!clickable) {
-          return <div key={share.reason}>{summary}</div>;
-        }
+        const subtypeList =
+          share.subtypes.length > 0 ? (
+            <ul className="m-0 mt-1.5 flex list-none flex-col gap-1 pl-4">
+              {share.subtypes.map((sub) => (
+                <li
+                  key={sub.subtype === null ? "unspecified" : `subtype:${sub.subtype}`}
+                  className="flex items-center justify-between gap-3.5 text-[12px] text-fg-3"
+                >
+                  <span>{sub.label}</span>
+                  <span className="mono">
+                    {formatCount(sub.count)} · {(sub.share * 100).toFixed(1)}%
+                  </span>
+                </li>
+              ))}
+            </ul>
+          ) : null;
 
         return (
-          <button
-            key={share.reason}
-            type="button"
-            // The row must read as a row, not a control: base.css resets only
-            // font and cursor on <button>, so the UA background and padding
-            // have to go explicitly.
-            className="block w-full bg-transparent p-0 text-left"
-            onClick={() => {
-              onOpenReason?.(share.reason);
-            }}
-          >
-            {summary}
-          </button>
+          <div key={share.reason}>
+            {clickable ? (
+              <button
+                type="button"
+                // The row must read as a row, not a control: base.css resets only
+                // font and cursor on <button>, so the UA background and padding
+                // have to go explicitly.
+                className="block w-full bg-transparent p-0 text-left"
+                onClick={() => {
+                  onOpenReason?.(share.reason);
+                }}
+              >
+                {summary}
+              </button>
+            ) : (
+              summary
+            )}
+            {subtypeList}
+          </div>
         );
       })}
     </div>

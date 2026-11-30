@@ -4,14 +4,13 @@
 // `useDeploymentMetrics(dep.id, { limit: 1 })` query so name/key render fast
 // and a metrics failure degrades to "—" + a small retry without failing the
 // table (per-region skeletons / cell-level failure). Actions follow the
-// RBAC matrix: create `app.create`, rename/delete `app.manage`, clear history
+// permissions the server grants (useTeamRole): create `app.create`, rename/delete `app.manage`, clear history
 // `release.deploy` (developers CAN clear); denied controls render
 // disabled with a "Requires {role}" tooltip (`.tip[data-tip]`).
 // Lifecycle errors: `409 deployment-conflict` inline on the name field,
 // `409 active-release-job` as the ConfirmDialog blocking error slot with a
 // Retry confirm (no auto-retry — each press is a new mutate() = new
-// Idempotency-Key per the shared hooks convention). A `403 forbidden` on clear from
-// an inferred-developer downgrades the team to viewer (useTeamRole contract).
+// Idempotency-Key per the shared hooks convention).
 
 import { Fragment, useEffect, useId, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
@@ -29,6 +28,7 @@ import {
   useDeployments,
   useRenameDeployment,
 } from "../../api/hooks/deployments";
+import { binaryVersionKeys } from "../../api/hooks/binaryVersions";
 import { metricsKeys, useDeploymentMetrics } from "../../api/hooks/metrics";
 import { classifyProblem, HttpProblemError } from "../../api/problem";
 import { SDK_DISPLAY_NAME } from "../../branding";
@@ -109,8 +109,7 @@ export interface DeploymentTableProps {
 
 export function DeploymentTable({ teamId, appId }: DeploymentTableProps) {
   const deploymentsQuery = useDeployments(appId);
-  const { can, isLoading: roleLoading, confidence, downgradeToViewer } =
-    useTeamRole(teamId);
+  const { can, resolved: roleResolved } = useTeamRole(teamId);
   const toast = useToast();
   const queryClient = useQueryClient();
 
@@ -125,11 +124,12 @@ export function DeploymentTable({ teamId, appId }: DeploymentTableProps) {
   const canCreate = can("app.create");
   const canManage = can("app.manage");
   const canClear = can("release.deploy");
-  // Tooltip text only once the role is resolved (no misleading hint while
-  // gating is still pending). app.create/app.manage need admin; clear needs
-  // developer (RBAC matrix).
-  const adminTip = !roleLoading ? "Requires admin" : undefined;
-  const developerTip = !roleLoading ? "Requires developer" : undefined;
+  // Tooltip text only once the server answered (no misleading hint while
+  // gating is pending or after a failed access read; AppDetailPage shows the
+  // notice). app.create/app.manage need admin; clear needs developer (the
+  // system roles' grants).
+  const adminTip = roleResolved ? "Requires admin" : undefined;
+  const developerTip = roleResolved ? "Requires developer" : undefined;
 
   const openClear = (deployment: Deployment) => {
     clearMutation.reset();
@@ -153,6 +153,9 @@ export function DeploymentTable({ teamId, appId }: DeploymentTableProps) {
           void queryClient.invalidateQueries({
             queryKey: [...metricsKeys.all, "deployment", deployment.id],
           });
+          void queryClient.invalidateQueries({
+            queryKey: binaryVersionKeys.list(deployment.id),
+          });
           toast.success(
             `Cleared ${deletedReleaseCount} release${deletedReleaseCount === 1 ? "" : "s"} from ${deployment.name}`,
             {
@@ -161,16 +164,6 @@ export function DeploymentTable({ teamId, appId }: DeploymentTableProps) {
             },
           );
           setClearTarget(null);
-        },
-        onError: (error) => {
-          // RBAC inference: first denied mutation downgrades an
-          // inferred developer to viewer for this team.
-          if (
-            confidence === "inferred" &&
-            problemBehavior(error) === "forbidden"
-          ) {
-            downgradeToViewer();
-          }
         },
       },
     );
@@ -306,7 +299,6 @@ export function DeploymentTable({ teamId, appId }: DeploymentTableProps) {
         onCancel={() => setClearTarget(null)}
         onConfirm={confirmClear}
         title="Clear deployment history"
-        description="Deletes all releases in this deployment."
         confirmLabel={clearBehavior === "blocking-job" ? "Retry" : "Clear history"}
         busy={clearMutation.isPending}
         error={
@@ -322,7 +314,8 @@ export function DeploymentTable({ teamId, appId }: DeploymentTableProps) {
         <div className={`${CALLOUT} ${CALLOUT_TONE.danger} mb-[18px]`}>
           <AlertIcon />
           <div>
-            Clients with no matching release will{" "}
+            Deletes all releases and removes every registered binary version in
+            this deployment. Clients with no matching release will{" "}
             <b>fall back to the embedded app-store bundle</b>. This cannot be
             undone.
           </div>

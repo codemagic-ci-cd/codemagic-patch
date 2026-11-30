@@ -22,11 +22,11 @@ For planned work, see the [Roadmap](/docs/roadmap).
 
 | Surface | Notes | Latest | Upgrade |
 | --- | --- | --- | --- |
-| React Native SDK | [React Native](/docs/releases/react-native) | 0.8.0 | `npm install @codemagic/react-native-patch@latest` |
-| CLI (`cmpatch`) | [CLI](/docs/releases/cli) | 0.11.0 | `npm install -g @codemagic/patch-cli@latest` |
-| Server and dashboard | [Server](/docs/releases/server) | 0.11.0 | [`cmpatch selfhost upgrade`](/docs/reference/cli-reference#self-hosting) |
-| Capacitor SDK | [Capacitor SDK](/docs/releases/capacitor-sdk) | 0.1.2 | `npm install @codemagic/capacitor-patch@latest` |
-| CLI for Capacitor (`cmpatch-capacitor`) | [CLI for Capacitor](/docs/releases/capacitor-cli) | 0.4.0 | `npm install -g @codemagic/capacitor-patch-cli@latest` |
+| React Native SDK | [React Native](/docs/releases/react-native) | 0.9.0 | `npm install @codemagic/react-native-patch@latest` |
+| CLI (`cmpatch`) | [CLI](/docs/releases/cli) | 0.12.0 | `npm install -g @codemagic/patch-cli@latest` |
+| Server and dashboard | [Server](/docs/releases/server) | 0.12.0 | [`cmpatch selfhost upgrade`](/docs/reference/cli-reference#self-hosting) |
+| Capacitor SDK | [Capacitor SDK](/docs/releases/capacitor-sdk) | 0.2.0 | `npm install @codemagic/capacitor-patch@latest` |
+| CLI for Capacitor (`cmpatch-capacitor`) | [CLI for Capacitor](/docs/releases/capacitor-cli) | 0.5.0 | `npm install -g @codemagic/capacitor-patch-cli@latest` |
 
 ## Compatibility {#upgrade-order-and-compatibility}
 
@@ -34,6 +34,61 @@ A newer server works with older SDKs and CLIs, so apps on an older SDK keep
 working after you upgrade the server. The reverse is not guaranteed.
 
 ## What shipped
+
+### 30th November 2026
+
+- **Server [0.12.0](/docs/releases/server#v0-12-0)**
+  - Adds opt-in deployment auto-disable: configure warning and disable
+    crash-rollback thresholds per deployment on the dashboard or with
+    `cmpatch deployment setting`, with `release.health_alert` webhook alerts
+  - Adds binary version registration and embedded bundle diffs: register a
+    store build's fingerprint and embedded bundle with `cmpatch binary register`
+    or `cmpatch-capacitor binary register` so the first OTA update is a patch
+    instead of a full bundle, and view embedded-patch metrics per release
+  - Adds per-team Slack `/patch` release digests, set up with
+    `cmpatch slack connect`
+  - Records an optional platform (`ios` or `android`) per app and refuses
+    uploads, promotions, or binary registrations for the other platform
+  - Precomputes recent daily metrics in the background, batches concurrent
+    metric writes, and isolates metric reads on a dedicated connection pool so
+    high-volume deployments stay responsive
+  - Adds failure subtypes (`failure_subtypes`) to release and deployment
+    metrics, server health verdicts on the status endpoint, and
+    `GET /v1/teams/:teamId/access`
+  - Runs migrations `0024` through `0033` and updates the base image to
+    Node.js 22.23.5 with patched Fastify, `fflate`, and `react-router`
+- **CLI [0.12.0](/docs/releases/cli#v0-12-0)**
+  - Builds Hermes releases with the store build's flags so first-OTA patches
+    from a registered embedded bundle stay small
+  - Adds `cmpatch team access`, `cmpatch role list`, `cmpatch server auth`,
+    `cmpatch logout --all`, `cmpatch app list --all-frameworks`, and
+    `release rollback --dry-run` (most require server 0.12.0)
+  - Reports server and stored-credential errors as `{ "error": ... }` JSON
+    whenever output is JSON, including piped stdout
+- **React Native SDK [0.9.0](/docs/releases/react-native#v0-9-0)**
+  - Breaking: `sync()` now resolves to `{ status, failure }` instead of a
+    status string, so release builds can inspect why a sync failed.
+    `Patch.wrap()` adds `onSyncComplete`
+  - Adds a per-call `deploymentKey` option to `sync()`, `wrap()`, and
+    `checkForUpdate()` to switch deployments at runtime
+  - Requests the first OTA update as a diff from the store build's embedded
+    bundle when registered on server 0.12.0 or later
+  - Records build time at build and skips releases published before the
+    installed binary was built. Requires server 0.12.0
+- **Capacitor SDK [0.2.0](/docs/releases/capacitor-sdk#v0-2-0)**
+  - Writes a build record with the embedded web bundle hash and build time
+    during `npx cap sync`
+  - Requests the first OTA update as a diff from the embedded web bundle when
+    registered on server 0.12.0 or later
+  - Adds a per-call `deploymentKey` option to `start()`, `sync()`, and
+    `checkForUpdate()` to switch deployments at runtime
+- **CLI for Capacitor [0.5.0](/docs/releases/capacitor-cli#v0-5-0)**
+  - Adds `cmpatch-capacitor binary register`, `list`, and `remove`, plus
+    build-record checks in `doctor`. Requires server 0.12.0 and Capacitor SDK
+    0.2.0
+  - Adds `release rollback --dry-run` to preview rollback targets and reports
+    server and stored-credential errors as `{ "error": ... }` JSON whenever
+    output is JSON
 
 ### 19th November 2026
 

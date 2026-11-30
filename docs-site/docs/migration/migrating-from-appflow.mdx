@@ -35,7 +35,7 @@ Most Appflow concepts have a direct equivalent: apps, release channels, signing 
 | --- | --- |
 | A channel (`Production`, `Staging`) is shared by both platforms | A deployment is per app, and each platform is a separate app with its own deployment key. Sharing a key across platforms causes releases to overwrite each other |
 | A single `appId` resolves everything against Ionic's cloud | You configure two URLs: `apiUrl` for the API server and `downloadBaseUrl` for artifact storage or a CDN |
-| `getConfig()` / `setConfig()` read and change config at runtime | Config is read once at plugin `load()`, from `capacitor.config.ts` or native resource overrides. There is no runtime config API |
+| `getConfig()` / `setConfig()` read and change config at runtime | Config is read once at plugin `load()` from `capacitor.config.ts` or native resource overrides. There is no `getConfig()` or `setConfig()`. To check another deployment at runtime, pass `deploymentKey` per call to `start()`, `sync()`, or `checkForUpdate()` |
 | Web builds can be restricted with [minimum, maximum, and equivalent native versions](https://ionic.io/docs/appflow/deploy/deploy-live-update#web-build-versioning) | Each release targets an exact native app version. Bump that version whenever the native side changes; see [Binary version compatibility](/docs/using-patch/binary-version-capacitor) |
 | Apps, channels, and release history live in Appflow | Nothing is imported. Create new apps and deployments and start a new release history |
 
@@ -46,13 +46,13 @@ Devices running the old plugin cannot receive Patch releases, so the switch ship
 - A Patch server you can reach ([Local quickstart](/docs/local-quickstart), [Install](/docs/install), or a [Codemagic-hosted](/docs/introduction/pricing#hosted-by-codemagic) instance)
 - `cmpatch-capacitor`, installed and signed in ([Native setup](/docs/setup/native-setup-capacitor#install-the-cli-and-the-sdk))
 
-Create one app per platform and list the deployment keys:
+Create one app per platform and list the deployment keys. Recording the platform lets the server refuse binary registrations or promotions meant for the other platform:
 
 ```bash
 export CODEMAGIC_PATCH_SERVER_URL=https://updates.example.com
 cmpatch-capacitor login
-cmpatch-capacitor app create --name my-app-ios
-cmpatch-capacitor app create --name my-app-android
+cmpatch-capacitor app create --name my-app-ios --platform ios
+cmpatch-capacitor app create --name my-app-android --platform android
 cmpatch-capacitor deployment list --app my-app-ios
 cmpatch-capacitor deployment list --app my-app-android
 ```
@@ -68,7 +68,6 @@ Remove the Live Updates plugin and install `@codemagic/capacitor-patch`:
 ```bash
 npm uninstall @capacitor/live-updates
 npm install @codemagic/capacitor-patch
-npx cap sync
 ```
 
 ### Replace the config block
@@ -76,7 +75,7 @@ npx cap sync
 | Appflow (`plugins.LiveUpdates`) | Patch (`plugins.CodemagicPatch.<platform>`) | Notes |
 | --- | --- | --- |
 | `appId` | — | The deployment key identifies the app, platform, and deployment |
-| `channel` | `deploymentKey` | One key per platform, from `cmpatch-capacitor deployment list` |
+| `channel` | `deploymentKey` | One default key per platform from `cmpatch-capacitor deployment list`. Can also be passed per call |
 | — | `apiUrl` | Patch API server origin |
 | — | `downloadBaseUrl` | Artifact storage or CDN origin |
 | `autoUpdateMethod` | — | Call `start()` for automatic updates, or omit it for none. See [Migrate the JS integration](#migrate-the-js-integration) |
@@ -98,12 +97,12 @@ start({ checkFrequency: CheckFrequency.ON_APP_RESUME });
 
 | `@capacitor/live-updates` | `@codemagic/capacitor-patch` | Notes |
 | --- | --- | --- |
-| `autoUpdateMethod: 'background'` | `start({ checkFrequency })` | Checks on start, and on foreground return with `ON_APP_RESUME` |
-| `LiveUpdates.sync()` | `sync(options?, onProgress?)` | Patch checks, downloads, and installs in one call. No per-call channel override |
-| `LiveUpdates.getConfig()` / `setConfig()` | — | Not supported. In Appflow, call `setConfig({ channel })` to change the channel before `sync()` |
+| `autoUpdateMethod: 'background'` | `start({ checkFrequency })` | Checks on start, and on foreground return with `ON_APP_RESUME`. Also accepts `deploymentKey` |
+| `LiveUpdates.sync()` | `sync(options?, onProgress?)` | Patch checks, downloads, and installs in one call. Pass `deploymentKey` in `options` to check another deployment. Not stored between calls. See [Test a release in production with selected users](/docs/using-patch/preparing-for-production#test-with-selected-users) |
+| `LiveUpdates.getConfig()` / `setConfig()` | — | Not supported. Config is read once at plugin `load()`. To check another deployment without `setConfig()`, pass `deploymentKey` to `start()`, `sync()`, or `checkForUpdate()` |
 | `LiveUpdates.reload()` | `restartApp()` | Applies a downloaded update immediately |
 | — | `notifyAppReady()` | Marks a new update as working. If it is not called within `maxLaunchAttempts` launches, the update is rolled back. `start()` and `sync()` call it for you |
-| — | `checkForUpdate()`, `downloadUpdate()`, `installUpdate()` | Individual steps of `sync()`, for custom progress or prompt UI |
+| — | `checkForUpdate(deploymentKey?)`, `downloadUpdate()`, `installUpdate()` | Individual steps of `sync()`, for custom progress or prompt UI |
 | — | `getRunningBundleUpdateMetadata()` | Returns `{ label, packageHash, releaseNotes }` for the running update, or `null` for the embedded bundle |
 | — | `isNextVersionReady()` | Returns whether an installed update is waiting for the next reload |
 | — | `allowRestart()` / `disallowRestart()` | Prevents automatic restarts during critical flows |
@@ -112,7 +111,7 @@ For install timing (`ON_NEXT_RESTART`, `IMMEDIATE`, `ON_NEXT_RESUME`, `ON_NEXT_S
 
 ### Ship the new binary
 
-1. Release a store or binary build that includes `@codemagic/capacitor-patch`, configured for your Patch server.
+1. Build the web app, run `npx cap sync`, and build the native app, in that order. Release that store or binary build, which includes `@codemagic/capacitor-patch` configured for your Patch server.
 2. Keep the Appflow-based build (or Appflow) running until most users have updated to the new binary.
 3. Publish OTA updates with `cmpatch-capacitor release create`, targeting the new binary versions only.
 
@@ -122,7 +121,7 @@ Before shipping, test the integration with [Verify a test release](/docs/using-p
 
 | Appflow | `cmpatch-capacitor` | Notes |
 | --- | --- | --- |
-| Create an app | `app create --name <name>` | Creates `Staging` and `Production` deployments. Create one app per platform |
+| Create an app | `app create --name <name> [--platform ios\|android]` | Creates `Staging` and `Production` deployments. Create one app per platform |
 | Create or manage a channel | `deployment create`, `list`, `rename`, `remove` | `deployment list` shows deployment keys |
 | Deploy a build to a channel | `release create --bundle-path <dir>` | Uploads a web build directory or a ZIP of its contents |
 | Move a build between channels | `release promote` | Reuses the same bundle, for example from Staging to Production |

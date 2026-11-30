@@ -9,9 +9,11 @@ import path from "node:path";
 import { performance } from "node:perf_hooks";
 
 import {
+  BUILD_METADATA_MAX_BUILD_TIME,
   buildReactNativeRecord,
   REACT_NATIVE_LAYOUTS,
   serializeBuildMetadata,
+  type BuildMetadataV1,
   type EmbeddedPair,
   type ReactNativePlatform,
 } from "./buildMetadata";
@@ -30,13 +32,15 @@ export type WriteInput = {
   bundleName?: string;
   /** Absolute path of the metadata file. */
   output: string;
+  /** Clock for `buildTime`, in Unix milliseconds; defaults to `Date.now`. */
+  now?: () => number;
 } & (
   | { bundleMode: "embedded"; bundleInputDir: string }
   | { bundleMode: "metro"; bundleInputDir?: string }
 );
 
 export type WriteResult = {
-  /** False when the file already held the same bytes and was left alone. */
+  /** False when the file already held this build's record and was left alone. */
   written: boolean;
   fingerprintMs: number;
   /** Null in metro mode, where nothing is hashed. */
@@ -113,15 +117,46 @@ function readExisting(file: string): Buffer | null {
 }
 
 /**
- * Replaces `file` atomically (temporary file in the same directory, then
- * rename) unless it already holds exactly `content`, so a build system sees no
- * modification when nothing changed (§5.1 rule 2).
+ * The `buildTime` of a record this writer wrote, read without the shared
+ * parser. Null when the file has no valid one or cannot be read as JSON; the
+ * caller's byte comparison decides whether the rest matches.
  */
-function replaceFileIfChanged(file: string, content: string): boolean {
-  const bytes = Buffer.from(content, "utf8");
-  if (readExisting(file)?.equals(bytes)) {
+function existingBuildTime(bytes: Buffer): number | null {
+  try {
+    const value: unknown = JSON.parse(bytes.toString("utf8"));
+    const buildTime = (value as { buildTime?: unknown } | null)?.buildTime;
+    if (!Number.isSafeInteger(buildTime)) return null;
+    const time = buildTime as number;
+    return time > 0 && time <= BUILD_METADATA_MAX_BUILD_TIME ? time : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Writes the record unless the file already holds it with a valid `buildTime`,
+ * which is then kept (§5.1 rules 2 and 3). Returns whether it wrote.
+ */
+function writeRecordIfChanged(
+  file: string,
+  recordAt: (buildTime: number) => BuildMetadataV1,
+  now: () => number,
+): boolean {
+  const existing = readExisting(file);
+  const keptTime = existing === null ? null : existingBuildTime(existing);
+  if (keptTime !== null && existing!.equals(serializedBytes(recordAt(keptTime)))) {
     return false;
   }
+  replaceFile(file, serializedBytes(recordAt(now())));
+  return true;
+}
+
+function serializedBytes(record: BuildMetadataV1): Buffer {
+  return Buffer.from(serializeBuildMetadata(record), "utf8");
+}
+
+/** Replaces `file` atomically: a temporary file in the same directory, then rename. */
+function replaceFile(file: string, bytes: Buffer): void {
   const directory = path.dirname(file);
   const temporary = path.join(directory, `.${path.basename(file)}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`);
   try {
@@ -132,7 +167,6 @@ function replaceFileIfChanged(file: string, content: string): boolean {
     rmSync(temporary, { force: true });
     throw new BuildToolsError("WRITE_FAILED", `cannot write ${file}: ${causeMessage(error)}`, { cause: error });
   }
-  return true;
 }
 
 /**
@@ -175,8 +209,8 @@ export async function writeBuildMetadata(input: WriteInput): Promise<WriteResult
   const { fingerprint, engine } = await computeNativeFingerprint({ appRoot: input.appRoot, platform });
   const fingerprintMs = elapsedMs(started);
 
-  const record = buildReactNativeRecord({ fingerprint, engine, embedded });
-  const written = replaceFileIfChanged(input.output, serializeBuildMetadata(record));
+  const recordAt = (buildTime: number) => buildReactNativeRecord({ buildTime, fingerprint, engine, embedded });
+  const written = writeRecordIfChanged(input.output, recordAt, input.now ?? Date.now);
   return {
     written,
     fingerprintMs,

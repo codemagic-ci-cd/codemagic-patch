@@ -51,6 +51,7 @@ The app on device must already satisfy:
 | `CodemagicPatchDeploymentKey` matches the deployment you publish to | Wrong key → manifest 404 or wrong channel |
 | `CodemagicPatchApiUrl` and `CodemagicPatchDownloadBaseUrl` reachable from the device | Simulator can use `localhost`; phone and test-track builds need your [Install](/docs/install) HTTPS domains |
 | Running **binary version** matches the release's `targetBinaryVersion` | Mismatch → server offers no update |
+| The build is made **before** the release you test | A release made before the build is older than the JavaScript inside it, so the device skips it, [A new build of the same version](/docs/using-patch/releasing-updates#a-new-build-of-the-same-version) |
 | `sync()` (or manual check/download/install) runs on launch or resume | No check → no download, [Checking for updates](/docs/setup/checking-for-updates) |
 
 If you have not published yet, start with [First release](/docs/setup/first-release).
@@ -67,7 +68,7 @@ Where the app runs determines which server URLs work. Two common setups:
 You do not need separate guides for each path; the test loop is the same. Only the URLs and how you install the binary differ.
 
 :::tip
-For Staging on a public install, most teams ship an internal or TestFlight build with the **Staging** deployment key embedded, then OTA against `https://updates.example.com`. Production users stay on the **Production** key until you promote.
+For Staging on a public install, most teams ship an internal or TestFlight build with the **Staging** deployment key embedded, then OTA against `https://updates.example.com`. To test a release with selected users on the Production binary instead, see [Test a release in production with selected users](/docs/using-patch/preparing-for-production#test-with-selected-users).
 :::
 
 ## The test loop
@@ -176,7 +177,7 @@ start({ installMode: InstallMode.IMMEDIATE });
 | Signal | What to look for |
 | --- | --- |
 | **UI** | Your change is visible after reload |
-| **SDK** | `sync()` resolves to `"update-installed"` (or `"up-to-date"` if already on latest) |
+| **SDK** | `sync()` resolves with status `"update-installed"` (or `"up-to-date"` if already on latest) |
 | **Dashboard** | Download / applied metrics tick up on the release, [Analytics](/docs/using-patch/analytics) |
 | **CLI** | `release inspect …` shows client activity for the label, and `release metrics …` shows adoption counts |
 
@@ -188,6 +189,7 @@ Repeat on Android if you ship both platforms, separate apps and deployment keys 
 | --- | --- |
 | Release **Published** but device unchanged | Install mode needs a second launch; or `sync()` not called |
 | No update offered | Binary version mismatch, compare app version to `--target-binary-version` on the release |
+| No update offered after installing a new build | The release was made before that build; publish the change again |
 | Network errors in logs | Device cannot reach API or storage URL (common when a phone still points at `localhost`) |
 | Wrong bundle | Deployment key in the binary does not match the deployment you published to |
 
@@ -203,7 +205,11 @@ cmpatch doctor --platform ios --app MyApp-iOS --deployment Staging --verbose
   </TabItem>
   <TabItem value="capacitor" label="Capacitor">
 
-`cmpatch doctor` does not support Capacitor projects. Check manually that the deployment key in the packaged `capacitor.config.json` (or the `Info.plist` / `strings.xml` override) matches `cmpatch-capacitor deployment list`, and that the release's target binary version matches the installed app version.
+```bash
+cmpatch-capacitor doctor --platform ios --app MyApp-iOS --deployment Staging --verbose
+```
+
+Doctor cannot see the installed build, so also check that the release's target binary version matches the installed app version.
 
   </TabItem>
 </SdkTabs>
@@ -215,7 +221,7 @@ When QA is satisfied on Staging, follow [Preparing for production](/docs/using-p
 1. [Promote](/docs/using-patch/releasing-updates#step-3-promote-to-production) the release to Production with no rebuild required, or publish a new release directly to Production when ready
 2. Use [Production control](/docs/using-patch/production-control) for rollouts and rollbacks on live users
 
-Production devices must use a native binary built with the **Production** deployment key. Staging OTAs never reach them.
+Production devices must use a native binary built with the **Production** deployment key. By default, Staging updates do not reach them. To test a release with selected users on the store binary at runtime, see [Test a release in production with selected users](/docs/using-patch/preparing-for-production#test-with-selected-users).
 
 ## Related
 

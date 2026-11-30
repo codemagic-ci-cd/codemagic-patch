@@ -1,6 +1,7 @@
 import type { StorageAdapter } from "../../adapters";
 import type { AuthorizationService } from "../../app/authorizationService";
 import type { ControlPlaneAuthHandler } from "../../app/controlPlaneAuth";
+import type { SlackConnectionHandlers } from "../../slack/handlers";
 import type { WebhookRouteHandlers } from "../../webhooks/handlers";
 import type {
   ApiTokenCreateRouteHandler,
@@ -14,6 +15,7 @@ import type {
   AppTransferRouteHandler,
   AppUpdateRouteHandler,
   AuditEventWriteRouteHandler,
+  BinaryVersionRouteHandlers,
   DeploymentClearRouteHandler,
   DeploymentCreateRouteHandler,
   DeploymentDeleteRouteHandler,
@@ -23,6 +25,7 @@ import type {
   DeploymentMetricsRouteHandler,
   DeploymentMonthlyActiveDevicesRouteHandler,
   DeploymentRollbackRouteHandler,
+  RollbackPreviewRouteHandler,
   DeploymentTimeseriesRouteHandler,
   DeploymentUpdateRouteHandler,
   IamInvitationCreateRouteHandler,
@@ -123,6 +126,7 @@ export interface TeamCreateBody {
 export interface AppCreateBody {
   framework?: unknown;
   name?: unknown;
+  platform?: unknown;
   require_code_signing?: unknown;
   team_id?: unknown;
 }
@@ -130,6 +134,7 @@ export interface AppCreateBody {
 export interface AppUpdateBody {
   framework?: unknown;
   name?: unknown;
+  platform?: unknown;
   require_code_signing?: unknown;
 }
 
@@ -142,6 +147,7 @@ export interface DeploymentCreateBody {
 }
 
 export interface DeploymentUpdateBody {
+  auto_disable?: unknown;
   name?: unknown;
 }
 
@@ -164,6 +170,7 @@ export interface ReleasePromoteBody {
 }
 
 export interface DeploymentRollbackBody {
+  expected_target_release_id?: unknown;
   target_release_label?: unknown;
 }
 
@@ -278,6 +285,7 @@ export interface ApiRoutesOptions {
   deploymentFailureEventsHandler?: FailureEventsRouteHandler;
   deploymentMetricsHandler?: DeploymentMetricsRouteHandler;
   deploymentMonthlyActiveDevicesHandler?: DeploymentMonthlyActiveDevicesRouteHandler;
+  rollbackPreviewHandler?: RollbackPreviewRouteHandler;
   deploymentRollbackHandler?: DeploymentRollbackRouteHandler;
   deploymentTimeseriesHandler?: DeploymentTimeseriesRouteHandler;
   deploymentUpdateHandler?: DeploymentUpdateRouteHandler;
@@ -316,17 +324,21 @@ export interface ApiRoutesOptions {
   releaseReadHandler?: ReleaseReadRouteHandler;
   releaseUploadStorage?: StorageAdapter;
   /**
-   * Client download origin (`CodemagicPatchDownloadBaseUrl`). Served by
+   * Client download origin (`CodemagicPatchDownloadBaseUrl`) and, when the
+   * operator set one, the URL a CLI passes as `--server-url`. Served by
    * `GET /v1/sdk-config`.
    */
   sdkConfig?: {
+    apiUrl?: string | null;
     downloadBaseUrl: string;
   };
   serverStatusHandler?: ServerStatusRouteHandler;
+  slackConnectionHandlers?: SlackConnectionHandlers;
   teamAppsListHandler?: TeamAppsListRouteHandler;
   teamCreateHandler?: TeamCreateRouteHandler;
   teamListHandler?: TeamListRouteHandler;
   teamReadHandler?: TeamReadRouteHandler;
   userProfileHandler?: UserProfileRouteHandler;
+  binaryVersionHandlers?: BinaryVersionRouteHandlers;
   webhookHandlers?: WebhookRouteHandlers;
 }

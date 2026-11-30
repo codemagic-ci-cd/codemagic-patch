@@ -12,6 +12,8 @@
 // See cli-capacitor-tech-spec §4 and › Provenance.
 
 import { authenticatedRequest, type ApiTarget } from "../authenticatedRequest";
+import { withRequiredServerRoute } from "../api";
+import { exitCodeForProblemDetails } from "../problem-details";
 import { assertExplicitBinaryVersion } from "../binaryVersion";
 import { CLI_NAME } from "../branding";
 import {
@@ -31,6 +33,7 @@ import {
   readInteger,
   readMandatory,
   readPagination,
+  readReleaseNotes,
   readReleaseSelector,
   readString,
   RELEASE_SELECTOR_FLAGS,
@@ -409,7 +412,12 @@ const releasePatch: CommandDefinition = {
       value: "1-100",
     },
     ...MANDATORY_FLAGS,
-    { help: "Replace the release notes", name: "release-notes", type: "string", value: "text" },
+    {
+      help: 'Replace the release notes; "" clears them',
+      name: "release-notes",
+      type: "string",
+      value: "text",
+    },
     {
       help: "Move the release to another binary version (refused for releases this CLI uploaded)",
       name: "target-binary-version",
@@ -425,6 +433,7 @@ const releasePatch: CommandDefinition = {
   run: async (values, deps) => {
     const rollout = readInteger(values, "rollout-percentage", { max: 100, min: 1 });
     const mandatory = readMandatory(values);
+    const releaseNotes = readReleaseNotes(values);
     const targetBinaryVersion = readString(values, "target-binary-version");
     if (targetBinaryVersion !== undefined) {
       assertExplicitBinaryVersion(targetBinaryVersion);
@@ -433,7 +442,7 @@ const releasePatch: CommandDefinition = {
     // Only what was asked for: the server treats an absent field as "leave it".
     const patch: Record<string, unknown> = {
       ...(mandatory !== undefined ? { is_mandatory: mandatory } : {}),
-      ...(values["release-notes"] !== undefined ? { release_notes: values["release-notes"] } : {}),
+      ...(releaseNotes !== undefined ? { release_notes: releaseNotes } : {}),
       ...(rollout !== undefined ? { rollout_percentage: rollout } : {}),
       ...(targetBinaryVersion !== undefined ? { target_binary_version: targetBinaryVersion } : {}),
     };
@@ -495,7 +504,12 @@ const releasePromote: CommandDefinition = {
     { help: "Share of devices offered the new release (default: 100)", name: "rollout-percentage", type: "string", value: "1-100" },
     ...MANDATORY_FLAGS,
     { help: "Promote without making the new release available", name: "disabled", type: "boolean" },
-    { help: "Notes for the new release (default: the source's)", name: "release-notes", type: "string", value: "text" },
+    {
+      help: 'Notes for the new release (default: the source\'s); "" clears them',
+      name: "release-notes",
+      type: "string",
+      value: "text",
+    },
     { help: "Accept a bundle identical to the destination's latest release", name: "no-duplicate-release-error", type: "boolean" },
     {
       help: "Target another binary version (refused for releases this CLI uploaded)",
@@ -520,6 +534,7 @@ const releasePromote: CommandDefinition = {
     const destination = readDeploymentSelector(values, DEST_FLAGS);
     const rollout = readInteger(values, "rollout-percentage", { max: 100, min: 1 }) ?? 100;
     const mandatory = readMandatory(values);
+    const releaseNotes = readReleaseNotes(values);
     const targetBinaryVersion = readString(values, "target-binary-version");
     if (targetBinaryVersion !== undefined) {
       assertExplicitBinaryVersion(targetBinaryVersion);
@@ -537,7 +552,7 @@ const releasePromote: CommandDefinition = {
       disabled: readBoolean(values, "disabled"),
       ...(mandatory !== undefined ? { is_mandatory: mandatory } : {}),
       no_duplicate_release_error: readBoolean(values, "no-duplicate-release-error"),
-      ...(values["release-notes"] !== undefined ? { release_notes: values["release-notes"] } : {}),
+      ...(releaseNotes !== undefined ? { release_notes: releaseNotes } : {}),
       rollout_percentage: rollout,
       ...(targetBinaryVersion !== undefined ? { target_binary_version: targetBinaryVersion } : {}),
     };
@@ -583,11 +598,19 @@ const releaseRollback: CommandDefinition = {
   flags: [
     ...DEPLOYMENT_SELECTOR_FLAGS,
     {
-      help: "Release to go back to (default: the one before the latest)",
+      help: "Release to go back to (default: the previous release for the same explicit binary version)",
       name: "label",
       type: "string",
       value: "label",
     },
+    { name: "dry-run", type: "boolean", help: "Preview the rollback without creating a release" },
+    {
+      name: "expected-target-release-id",
+      type: "string",
+      value: "id",
+      help: "Execute only if the server still selects this target",
+    },
+    ...PAGINATION_FLAGS,
     YES_FLAG,
     ...CONNECTION_FLAGS,
     FORMAT_FLAG,
@@ -601,18 +624,54 @@ const releaseRollback: CommandDefinition = {
     const selector = readDeploymentSelector(values);
     const label = readString(values, "label");
     const target = readApiTarget(values, deps);
+    const page = readPagination(values);
+    const dryRun = readBoolean(values, "dry-run");
+    const expected = readString(values, "expected-target-release-id");
+    if (expected && dryRun) throw new UsageError("--expected-target-release-id requires execution");
+    if (!dryRun && (page.limit !== undefined || page.offset !== undefined)) {
+      throw new UsageError("--limit and --offset require --dry-run");
+    }
     const deploymentId = await resolveDeploymentId(deps, target, selector);
 
     await enforceMutationSafety(deps, {
       commandName: "release rollback",
+      dryRun,
       fields: [
         ["serverUrl", target.serverUrl],
         ["deploymentId", deploymentId],
         ["targetReleaseLabel", label],
+        ...(expected ? [["expectedTargetReleaseId", expected] as [string, string]] : []),
       ],
       format: readFormat(values),
       yes: readBoolean(values, "yes"),
     });
+    if (dryRun || expected) {
+      const path = pathWithQuery(
+        `/v1/deployments/${encodeURIComponent(deploymentId)}/rollback-preview`,
+        { target_release_label: label, ...page },
+      );
+      const preview = await withRequiredServerRoute(
+        authenticatedRequest(deps, target, path, { method: "GET" }),
+        target.serverUrl,
+        "This server does not support rollback preview (server too old). Upgrade the server to use rollback preview or guarded execution.",
+        true,
+      );
+      const problem =
+        isRecord(preview) && preview.eligible === false && isRecord(preview.problem)
+          ? preview.problem
+          : undefined;
+      if (dryRun)
+        return {
+          kind: "record",
+          json: preview,
+          record: preview,
+          fields: [
+            ["Eligible", "eligible"],
+            ["Target", "target.release_label"],
+          ],
+          exitCode: problem ? exitCodeForProblemDetails(problem, Number(problem.status)) : 0,
+        };
+    }
 
     return releaseActionOutput(
       await authenticatedRequest(
@@ -620,7 +679,10 @@ const releaseRollback: CommandDefinition = {
         target,
         `/v1/deployments/${encodeURIComponent(deploymentId)}/rollback`,
         {
-          body: JSON.stringify(label === undefined ? {} : { target_release_label: label }),
+          body: JSON.stringify({
+            target_release_label: label,
+            expected_target_release_id: expected,
+          }),
           headers: {
             "content-type": "application/json",
             "idempotency-key": deps.randomUUID(),
@@ -632,7 +694,7 @@ const releaseRollback: CommandDefinition = {
     );
   },
   summary: "Move a deployment back to an earlier release",
-  usage: `${DEPLOYMENT_USAGE} [--label <label>] [--yes] [flags]`,
+  usage: `${DEPLOYMENT_USAGE} [--label <label>] [--dry-run] [--yes] [flags]`,
 };
 
 export const releaseManageCommands: readonly CommandDefinition[] = [

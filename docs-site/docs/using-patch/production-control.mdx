@@ -32,7 +32,7 @@ For the Staging → Production workflow, see [Releasing updates](/docs/using-pat
 
 ## Gradual rollout
 
-Rollouts deliver an update to only a percentage of eligible users first.
+Rollouts deliver an update to only a percentage of eligible users first. To test a release with selected users before starting a Production rollout, see [Test a release in production with selected users](/docs/using-patch/preparing-for-production#test-with-selected-users).
 
 <SdkTabs>
   <TabItem value="react-native" label="React Native">
@@ -145,14 +145,14 @@ cmpatch-capacitor release disable --app MyApp-iOS --deployment Production --labe
 cmpatch-capacitor release enable  --app MyApp-iOS --deployment Production --label v3
 ```
 
-When a release is disabled, the deployment serves the previous release instead, including to devices that already installed the disabled one. Devices switch on their next update check: the next launch, or the next foreground return with `CheckFrequency.ON_APP_RESUME`.
-
   </TabItem>
 </SdkTabs>
 
+When a release is disabled, the deployment serves the previous enabled release for that binary version, including to devices that already installed the disabled release. When every release for that binary version in that deployment is disabled, devices revert to the embedded bundle. Devices switch on their next update check, either on the next launch or on foreground return with `CheckFrequency.ON_APP_RESUME`.
+
 ## Roll back to the previous release
 
-Manual rollback for production incidents:
+Preview the target with `release rollback --dry-run` before confirming. By default, Patch selects the previous published release with the same explicit target binary version. If you need a specific release, pass its `--label`. A release delivered through fingerprint expansion may have a different explicit version.
 
 <SdkTabs>
   <TabItem value="react-native" label="React Native">
@@ -168,7 +168,7 @@ cmpatch release rollback --app MyApp-iOS --deployment Production --yes
 cmpatch-capacitor release rollback --app MyApp-iOS --deployment Production
 ```
 
-Rollback creates a new release with its own label, using the bundle of the previous release (or of the release given with `--label`).
+Rollback creates a new release at 100% rollout using the selected bundle.
 
   </TabItem>
 </SdkTabs>
@@ -189,6 +189,31 @@ The SDK rolls back a new bundle that does not call `notifyAppReady()` within `ma
 </SdkTabs>
 
 If you use [manual control](/docs/setup/manual-control) instead of `sync()`, you must call `notifyAppReady()` after a successful boot, otherwise healthy updates can be reverted.
+
+## Auto-disable a bad release
+
+Auto-disable is off by default and set per deployment (admin role). The server checks the newest published release about every five minutes against recent precomputed daily aggregates (so detection typically trails incoming reports by up to ~10 minutes). Only about the last eight days of reports count.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| Warning threshold | Off (`none` in CLI) | Crash-rollback rate (`crash_rollbacks / (applied + crash_rollbacks)`) above which Patch sends one [`release.health_alert`](/docs/using-patch/webhooks) webhook for manual review. Requires an active webhook subscribed to `release.health_alert`. |
+| Disable threshold | 50% (`0.5` in CLI) | Crash-rollback rate above which Patch disables the release automatically; you can enable it again. Must be higher than the warning threshold when both are set. |
+| Minimum reports | 100 | Applied or crash-rollback reports before judging either threshold. A device that rolls back twice counts twice. |
+| Minimum age | 0 minutes | Time since publish or re-enable before judging either threshold. |
+
+```bash
+cmpatch deployment setting --app MyApp-iOS --deployment Production --auto-disable=true
+cmpatch deployment setting --app MyApp-iOS --deployment Production \
+  --auto-disable=true --auto-disable-warning-threshold=0.15 \
+  --auto-disable-disable-threshold=0.5 --auto-disable-min-reports=200 --auto-disable-min-age=30
+```
+
+Omit the flags to view current settings, pass `none` to clear a threshold (for example `--auto-disable-disable-threshold=none` for warning-only alerts), or change them on the deployment page. For Capacitor deployments (`cmpatch-capacitor` has no `deployment setting` command), configure auto-disable on the deployment page or pass `--deployment-id <id>` to `cmpatch deployment setting`.
+
+- Only crash rollbacks (`install_fail` with subtype `crash_rollback`) count; other failures such as network errors are excluded from both the rate and the report count. Set your thresholds above your usual crash-rollback rate. `cmpatch release metrics` and the release page show crash rollbacks per release.
+- When both thresholds are configured and a release jumps past both in one check, Patch sends `release.health_alert` and disables the release.
+- Re-enabling an auto-disabled release checks it from that day's reports, including earlier ones. If it is still over the disable threshold, the next check disables it again. To keep it, raise the disable threshold or turn auto-disable off.
+- Releases whose bundle was already live in the deployment, such as rollbacks, are not judged.
 
 ## Promote from Staging to Production
 
@@ -220,6 +245,8 @@ Promote reuses the bundle tested in Staging without re-uploading it. It accepts 
 
   </TabItem>
 </SdkTabs>
+
+A promote or a rollback counts as a new release made at that moment, so it reaches every build made before it, even when the bundle it reuses is older than the build ([A new build of the same version](/docs/using-patch/releasing-updates#a-new-build-of-the-same-version)).
 
 ## Example production workflow
 

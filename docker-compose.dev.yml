@@ -167,6 +167,10 @@ services:
       # bucket/delivery policy that keeps `_internal/*` private while exposing
       # public OTA keys.
       PUBLIC_BASE_URL: http://localhost:9100/codemagic-patch
+      # The dashboard (:8080) prints CLI commands with this URL, the one
+      # `cmpatch login --server-url` is documented with, so a copied command
+      # finds the stored sign-in.
+      PUBLIC_API_URL: http://localhost:3000
     ports:
       - "127.0.0.1:3000:3000"
     healthcheck:

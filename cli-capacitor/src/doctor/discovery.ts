@@ -19,6 +19,7 @@ import { isRecord } from "../output";
 import { CLI_NAME } from "../branding";
 import type { NativePlatform } from "../commands/doctor";
 import { androidOverrides, detectAndroidVersionName } from "./androidProject";
+import { buildRecordFinding } from "./buildRecord";
 import { isComputed, lookupJson, readCapacitorConfig, type CapacitorConfigSource, type ConfigLookup } from "./capacitorConfig";
 import { detectIosMarketingVersion, iosOverrides, selectIosAppTarget } from "./iosProject";
 import {
@@ -454,6 +455,13 @@ async function discoverPlatform(
       ...(overrides.buildInfo ? { severity: "info" as const } : {}),
     });
   item.findings.push(await pluginRegistrationFinding(platform, nativeRoot, synced));
+  const buildRecord = await buildRecordFinding(
+    root,
+    platform,
+    configuredPath.state === "unresolved" ? undefined : nativeRoot,
+    config.source,
+  );
+  if (buildRecord) item.findings.push(buildRecord);
   return item;
 }
 

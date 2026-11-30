@@ -55,6 +55,7 @@ import {
   toAppWire,
   toDeploymentWire,
   toSdkConfigWire,
+  toTeamAccessWire,
   toTeamWire,
 } from "./wireSerializers";
 
@@ -259,6 +260,45 @@ export function registerManagementRoutes(
     },
   );
 
+  // The caller's own roles and effective permissions. No handler of its own:
+  // the authorization service is the answer, so an embedder that passes its
+  // own service gets the route without further wiring.
+  controlPlane.get<{ Params: TeamParams }>(
+    "/teams/:teamId/access",
+    async (request, reply) => {
+      const authorizationService = options.authorizationService;
+      if (!authorizationService) {
+        return sendProblem(reply, createManagementNotEnabledProblem());
+      }
+
+      const teamNotFound = createTeamNotFoundProblem({
+        outcome: "not_found",
+        reason: "team_not_found",
+      });
+      const result = await authorizationService.resolveTeamAccess(
+        requireControlPlanePrincipal(request),
+        request.params.teamId,
+      );
+      if (result.outcome === "account_disabled") {
+        return sendProblem(reply, createAccountDisabledProblem(result.reason));
+      }
+
+      // A team the caller cannot read is hidden as missing, so this route
+      // does not confirm that the team exists (as the IAM and webhook routes
+      // do through authorizeVisibleResourceAccess).
+      if (
+        result.outcome === "not_found" ||
+        !result.permissions.includes("team.read")
+      ) {
+        return sendProblem(reply, teamNotFound);
+      }
+
+      return {
+        access: toTeamAccessWire(result),
+      };
+    },
+  );
+
   controlPlane.post<{ Body: AppCreateBody }>(
     "/apps",
     { config: { allowApiToken: true } },
@@ -289,10 +329,12 @@ export function registerManagementRoutes(
         return sendProblem(reply, authorization.problem);
       }
 
+      // No platform hashes as it did before the field existed.
+      const { platform, ...withoutPlatform } = input.value;
       const idempotency = await startIdempotentRequestIfPresent(
         request,
         options.idempotencyHandler,
-        createRequestBodyHash(input.value),
+        createRequestBodyHash(platform === null ? withoutPlatform : input.value),
       );
       if (idempotency.kind === "terminal") {
         return sendPreparedJsonResponse(reply, idempotency.response);

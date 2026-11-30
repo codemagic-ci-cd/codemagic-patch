@@ -27,12 +27,12 @@ After sign-in you land in your team's workspace:
 
 | Area | What you do there |
 | --- | --- |
-| Apps | Create and rename apps, set each app's framework (React Native or Capacitor), and toggle code-signing requirements |
+| Apps | Create and rename apps, set each app's framework (React Native or Capacitor) and optional platform, filter by platform, and toggle code-signing requirements |
 | Deployments | Staging and Production channels per app; copy deployment keys and SDK URLs |
-| Deployment detail | Adoption over time, release history (including release notes), New release, deployment-level rollback |
-| Release detail | Per-release counters, failure drill-down, status, and lifecycle actions |
-| Members | Invite teammates and manage roles |
-| Webhooks | Send release events to your own systems; admins and owners only. See [Webhooks](/docs/using-patch/webhooks) |
+| Deployment detail | Adoption over time, release history (including release notes), New release, deployment-level rollback, auto-disable settings, binary versions |
+| Release detail | Per-release counters, failure reason and subtype drill-down, downloads (including embedded-bundle patches), auto-disable status, and lifecycle actions |
+| Members | Invite teammates and manage roles (the team's sole owner is marked `last_owner` and cannot be removed or demoted) |
+| Connectors | Webhooks for your own systems (admins and owners) and Slack `/patch` setup (`cmpatch slack connect`, status visible to admins and owners). See [Webhooks](/docs/using-patch/webhooks) and [Slack](/docs/reference/cli-reference#slack) |
 | API tokens | Create and revoke `cm_pat_…` tokens for CI |
 | Status | Confirm this install is running and up to date |
 
@@ -62,7 +62,7 @@ On a deployment detail page, click New release. You can choose how to publish:
 
 Builds a ready-to-run `cmpatch release-react` command from form fields:
 
-- Platform (iOS / Android)
+- Platform (iOS / Android; fixed to the app's platform when recorded)
 - Rollout percentage
 - Target binary version
 - Release notes
@@ -79,7 +79,7 @@ Upload a pre-built `.cmpatch` artifact (from `cmpatch bundle`) directly in the b
 2. Set rollout, target binary version, release notes, and mandatory if needed
 3. Submit; the server queues the release worker job
 
-Use this when CI already produced the bundle, or you built offline and only need to publish.
+Use this when CI already produced the bundle, or you built offline and only need to publish. Uploading a `.cmpatch` built for the other platform is blocked when the app records a platform.
 
   </TabItem>
   <TabItem value="capacitor" label="Capacitor">
@@ -112,7 +112,7 @@ From release detail or the deployment release table, open actions on a release:
 | --- | --- |
 | Edit metadata | Change release notes, target binary version, mandatory flag |
 | Rollout | Adjust rollout percentage on an active release |
-| Promote | Copy a release to another deployment (e.g. Staging → Production) |
+| Promote | Copy a release to another deployment (e.g. Staging → Production); refused with `409 platform-mismatch` if the destination app records the other platform |
 | Disable / Enable | Stop or resume serving a release |
 | Rollback | Revert the deployment to the previous release |
 
@@ -135,9 +135,26 @@ Do not change the target binary version of a release published with `cmpatch-cap
   </TabItem>
 </SdkTabs>
 
+## Binary versions
+
+The **Binary versions** card on a deployment detail page lists each binary version the deployment knows, with its platform, build number, build time, who registered it and when, and the release devices on it currently get. To register a store build, enter the path of the built `.ipa`, `.aab`, `.apk` or `.xcarchive` in the card's command builder, copy the command, and run it where the file is. The card refreshes when you come back to the browser tab. **Remove** shows what changes for devices before you confirm.
+
+<SdkTabs>
+  <TabItem value="react-native" label="React Native">
+
+Each row shows the version's fingerprint, its embedded bundle and the fingerprint engine. A version marked `inferred` took its fingerprint from the first release that targeted it; registering its store build replaces it. The command builder writes `cmpatch binary register`; see [Register each store build](/docs/using-patch/fingerprinting#register-each-store-build).
+
+  </TabItem>
+  <TabItem value="capacitor" label="Capacitor">
+
+Each row shows the version's embedded bundle. A version shown as not registered was only named by releases. The command builder writes `cmpatch-capacitor binary register`; see [Register the store build](/docs/using-patch/binary-version-capacitor#register-the-store-build).
+
+  </TabItem>
+</SdkTabs>
+
 ## Metrics
 
-Each deployment page opens with adoption over time and in-range totals for the selected range. Open a release for its lifetime counters, failure-reason breakdown, and downloads. Both pages also show status (`uploaded`, `processing`, `published`, `failed`, `disabled`). For CLI equivalents, see [Analytics and metrics](/docs/using-patch/analytics).
+Each deployment page opens with adoption over time and in-range totals for the selected range. Open a release for its lifetime counters, failure-reason and indented subtype breakdown (for example `crash_rollback` under `install_fail`), auto-disable details when triggered, and downloads (separating patches from previous releases, patches from the registered embedded bundle, and full bundles). Both pages also show status (`uploaded`, `processing`, `published`, `failed`, `disabled`). For CLI equivalents, see [Analytics and metrics](/docs/using-patch/analytics).
 
 ## API tokens
 

@@ -15,9 +15,13 @@ The SDK reads these objects under your download base URL:
 ```text
 <downloadBaseUrl>/<deploymentKey>/meta.json
 <downloadBaseUrl>/<deploymentKey>/<binaryVersion>/manifest.json
-<downloadBaseUrl>/<deploymentKey>/<binaryVersion>/<runningPackageHash>/manifest.json
+<downloadBaseUrl>/<deploymentKey>/<binaryVersion>/<packageHash>/manifest.json
 ```
 
-- The manifest carries the full bundle URL and, when available, a binary patch URL. The SDK prefers the smaller patch and automatically falls back to the full bundle if the patch download or apply fails.
-- Bundle file names: iOS `main.jsbundle`, Android `index.android.bundle`.
+- `<packageHash>` is the hash of the bundle the app runs: the installed update, or, while no update is installed, the bundle the store build shipped with, as named in the app's build record. The server has a manifest at that path when the hash is a release it published, or a store build registered with `binary register`. Otherwise the SDK reads the manifest by binary version alone.
+- A manifest read by package hash can carry a patch. A manifest read by binary version always gives the full bundle.
+- A device on the store build remembers that its hash had no manifest, and asks the binary-version manifest alone until that manifest changes. On S3 without `s3:ListBucket` a missing manifest is a `403` and not a `404`; the SDK reads a `403` at that path the same way.
+
+- The manifest carries `released_at` (so newer SDKs skip releases published before the installed binary was built), the full bundle URL, and, when available, a binary patch URL. The SDK prefers the smaller patch and automatically falls back to the full bundle if the patch download or apply fails.
+- Bundle contents: React Native iOS `main.jsbundle` / Android `index.android.bundle`; Capacitor `webDir` with top-level `index.html`.
 - The Silo bucket (`codemagic-patch`) allows public reads of published artifacts but denies public reads under the `_internal/*` prefix (staged uploads).

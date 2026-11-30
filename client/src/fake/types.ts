@@ -15,6 +15,8 @@ export interface PatchPackageSeed {
 export interface PatchFakeSeed {
   /** Default `"1.0.0"`. */
   binaryVersion?: string;
+  /** When the binary was built, Unix ms. Omitted: unknown. A release made before it is not offered. */
+  buildTime?: number;
   deploymentKey?: string;
   /** The package this process booted into. Omitted or null: the store binary (embedded bundle). */
   running?: PatchPackageSeed | null;
@@ -28,8 +30,14 @@ export interface PatchFakeSeed {
 }
 
 export interface PatchFakeServer {
-  /** What `checkForUpdate()` / `sync()` gets. Omitted or null: up to date. */
-  release?: PatchPackageSeed | null;
+  /**
+   * What `checkForUpdate()` / `sync()` gets, whatever `deploymentKey` the call
+   * passes. Omitted or null: up to date.
+   */
+  release?: (PatchPackageSeed & {
+    /** When the release was made, ISO 8601. Omitted: unknown, as from an older server. */
+    releasedAt?: string;
+  }) | null;
   /** The newest store binary version for this deployment. Higher than `binaryVersion` means a store update is available. */
   latestBinaryVersion?: string;
   /** The update check fails with this error. */
@@ -46,6 +54,8 @@ export type PatchFakeMethod =
   | "downloadUpdate"
   | "installUpdate"
   | "confirmPendingUpdate"
+  | "setPackageDeploymentKey"
+  | "discardPendingUpdate"
   | "stageEmbeddedRevert"
   | "clearUpdatesForTests"
   | "reloadBundle"

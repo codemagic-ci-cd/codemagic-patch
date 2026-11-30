@@ -15,6 +15,7 @@ import {
   type useTimeseriesRange,
 } from "../../components/ui/TimeseriesRangeSelector";
 import { formatCount, formatSuccessRate } from "../../model/format";
+import { timeseriesUpdatedLabel } from "../../model/timeseries";
 
 const METRIC_CELL =
   "tip flex h-full min-w-0 flex-col justify-center rounded-lg border border-border py-3 pl-[22px] pr-4";
@@ -36,12 +37,16 @@ export function OverviewCard({
   const rate = totals?.successRate ?? null;
   const loading = timeseriesQuery.isPending;
   const rangeStale = timeseriesQuery.isPlaceholderData;
+  const updated = timeseriesUpdatedLabel(timeseriesQuery.data?.refreshedAt ?? null);
 
   return (
     <div className={`${CARD} mb-[18px]`}>
       <div className={CARD_HEAD}>
         <h3>Adoption</h3>
         <div className={CARD_HEAD_RIGHT}>
+          {updated === null ? null : (
+            <span className="text-fg-3 text-[12.5px]">{updated}</span>
+          )}
           <TimeseriesRangeSelector
             onChange={setRangeDays}
             rangeDays={rangeDays}

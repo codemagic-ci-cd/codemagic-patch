@@ -1,17 +1,30 @@
 import { assertArtifactConsistency, type Artifact } from "./artifact";
-import { ArtifactError, CMPATCH_BUNDLE_FILE, type ReleasePolicyDefaults } from "./descriptor";
+import {
+  ArtifactError,
+  CMPATCH_BUNDLE_FILE,
+  type Platform,
+  type ReleasePolicyDefaults,
+} from "./descriptor";
+
+/**
+ * Release notes as a caller supplies them: a string sets them, `null` clears
+ * them, and `undefined` leaves them to whatever applies otherwise (an artifact's
+ * default on upload, the source release's on promote, the current value on
+ * patch). The clients map an empty or whitespace-only notes field to `null`.
+ */
+export type ReleaseNotesInput = string | null | undefined;
 
 /**
  * Upload-time policy. Seeded from `descriptor.defaults` but always supplied by the
- * caller (CLI flags / web form). `releaseNotes === undefined` ⇒ omitted from the
- * uploaded metadata (matching the CLI's behavior of only sending notes when given).
+ * caller (CLI flags / web form). Notes that are `undefined` or `null` are omitted
+ * from the uploaded metadata, which the server stores as no notes.
  */
 export interface UploadPolicy {
   rolloutPercentage: number;
   isMandatory: boolean;
   disabled: boolean;
   noDuplicateReleaseError: boolean;
-  releaseNotes?: string;
+  releaseNotes?: ReleaseNotesInput;
 }
 
 /** Release fields that affect the published release after it is accepted. */
@@ -19,7 +32,8 @@ export interface ReleaseUploadSettings {
   rolloutPercentage: number;
   isMandatory: boolean;
   disabled: boolean;
-  releaseNotes?: string;
+  /** `null`: cleared by the caller; sent as no notes. */
+  releaseNotes?: ReleaseNotesInput;
 }
 
 /**
@@ -61,13 +75,21 @@ export function releaseFormPoliciesFromUploadPolicy(
   };
 }
 
-/** Build an UploadPolicy from descriptor defaults plus optional caller overrides. */
+/**
+ * Build an UploadPolicy from descriptor defaults plus optional caller overrides.
+ * Notes overridden with `null` stay cleared: only `undefined` inherits the
+ * artifact's default.
+ */
 export function resolveUploadPolicy(
   defaults: ReleasePolicyDefaults,
   overrides: Partial<UploadPolicy> = {},
 ): UploadPolicy {
   const releaseNotes =
-    overrides.releaseNotes ?? (defaults.releaseNotes !== "" ? defaults.releaseNotes : undefined);
+    overrides.releaseNotes !== undefined
+      ? overrides.releaseNotes
+      : defaults.releaseNotes !== ""
+        ? defaults.releaseNotes
+        : undefined;
   const policy: UploadPolicy = {
     rolloutPercentage: overrides.rolloutPercentage ?? defaults.rolloutPercentage,
     isMandatory: overrides.isMandatory ?? defaults.isMandatory,
@@ -87,6 +109,9 @@ export function resolveUploadPolicy(
  */
 export interface ReleaseFormParts {
   fingerprint: string;
+  fingerprintEngine?: string;
+  /** Checked by the server against the app's platform, when the app has one. */
+  platform?: Platform;
   targetBinaryVersion: string;
   signature?: string;
   signatureHashAlgorithm?: string;
@@ -123,7 +148,15 @@ export function releaseFormFromParts(
   if (safetyPolicy.fingerprintMismatch === "block") {
     metadata.block_on_fingerprint_mismatch = true;
   }
-  if (uploadSettings.releaseNotes !== undefined) {
+  if (parts.fingerprintEngine !== undefined && parts.fingerprintEngine.length > 0) {
+    metadata.fingerprint_engine = parts.fingerprintEngine;
+  }
+  if (parts.platform !== undefined) {
+    metadata.platform = parts.platform;
+  }
+  // Cleared notes are omitted: the server stores an upload without notes as
+  // null, and the metadata JSON keeps the field set an older client sent.
+  if (typeof uploadSettings.releaseNotes === "string") {
     metadata.release_notes = uploadSettings.releaseNotes;
   }
   if (parts.signature !== undefined) {
@@ -165,6 +198,8 @@ export function artifactToReleaseForm(
   return releaseFormFromParts(
     {
       fingerprint: descriptor.fingerprint,
+      fingerprintEngine: descriptor.fingerprintEngine,
+      platform: descriptor.platform,
       targetBinaryVersion: descriptor.targetBinaryVersion,
       signature: descriptor.signature,
       signatureHashAlgorithm: descriptor.signatureHashAlgorithm,

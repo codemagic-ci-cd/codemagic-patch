@@ -6,9 +6,10 @@
 //
 // Every package in `dependencies` stays external (installed from the registry). The
 // parsers `doctor` reads projects with (@babel/parser, fast-xml-parser, plist, xcode)
-// are devDependencies, so they are bundled too and `fflate` stays the one install
-// (specs/doctor/Spec.md › Decisions, 2). The output lives at dist/cmpatch-capacitor.js
-// (one level under dist/) so version.ts's `join(__dirname, "..", "package.json")`
+// and the store-artifact reader's bplist-parser are devDependencies, so they are
+// bundled too, and `fflate` and `yauzl` (the zip reader of `binary register
+// --artifact`) are the installs (specs/doctor/Spec.md › Decisions, 2). The output
+// lives at dist/cmpatch-capacitor.js (one level under dist/) so version.ts's `join(__dirname, "..", "package.json")`
 // resolves to the package root from both src/ and dist/.
 
 import { readFile, rm } from "node:fs/promises";
@@ -42,6 +43,8 @@ await build({
   external: Object.keys(pkg.dependencies ?? {}),
   alias: {
     "@codemagic/patch-shared": resolve(cliRoot, "../shared/src/index.ts"),
+    "@codemagic/patch-shared/build-metadata": resolve(cliRoot, "../shared/src/buildMetadata.ts"),
+    "@codemagic/patch-shared/store-artifact": resolve(cliRoot, "../shared/src/storeArtifact/index.ts"),
   },
   logLevel: "info",
 });

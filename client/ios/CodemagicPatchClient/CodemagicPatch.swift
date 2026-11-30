@@ -44,11 +44,12 @@ public final class CodemagicPatch: NSObject {
     // The static path runs from the app delegate, before the module exists,
     // and resolves every envelope value from the bundle and storage alone.
     // CodemagicPatchModule supplies its own resolution for the same values.
-    prepareBootState(storage: storage, binaryVersion: binaryVersion) { packageHash, failedAt in
+    prepareBootState(storage: storage, binaryVersion: binaryVersion) { packageHash, failedAt, packageDeploymentKey in
       writeCrashRollbackEvent(
         storage: storage,
         binaryVersion: binaryVersion,
-        deploymentKey: Bundle.main.object(forInfoDictionaryKey: "CodemagicPatchDeploymentKey") as? String ?? "",
+        deploymentKey: packageDeploymentKey
+          ?? Bundle.main.object(forInfoDictionaryKey: "CodemagicPatchDeploymentKey") as? String ?? "",
         deviceId: storage.getOrCreateDeviceId(),
         packageHash: packageHash,
         emittedAt: failedAt
@@ -104,23 +105,26 @@ public final class CodemagicPatch: NSObject {
    device id, and the two callers resolve those differently: only the module
    consults E2E launch arguments. Handing the write back through
    `onCrashRollback` keeps that difference visible at the call site instead of
-   forking this function.
+   forking this function. The key of the failed package's `update.json` is read
+   here, so both callers report it and fall back to their native key only when
+   it names none.
    */
   internal static func prepareBootState(
     storage: CodemagicPatchStorage,
     binaryVersion: String,
-    onCrashRollback: (_ packageHash: String, _ failedAt: String) -> Void
+    onCrashRollback: (_ packageHash: String, _ failedAt: String, _ packageDeploymentKey: String?) -> Void
   ) {
     if hasCompletedLaunchSelection {
       return
     }
 
-    let state = storage.readState()
-    let hashes = state.packageHashes
-
-    if hashes.contains(where: { !storage.metadataMatchesBinary(packageHash: $0, binaryVersion: binaryVersion) }) {
-      try? storage.writeState(CodemagicPatchState())
-      return
+    let stored = storage.readState()
+    let state = codemagicPatchPruneBootState(stored) {
+      storage.bootEligibility(packageHash: $0, binaryVersion: binaryVersion)
+    }
+    if state != stored {
+      // The accounting below re-reads state.json, so it must not run on the stale copy.
+      guard (try? storage.writeState(state)) != nil else { return }
     }
 
     guard let started = state.pendingStarted else {
@@ -143,6 +147,7 @@ public final class CodemagicPatch: NSObject {
     }
 
     let failedAt = CodemagicPatchUtil.currentIsoTimestamp()
+    let packageDeploymentKey = codemagicPatchPackageDeploymentKey(storage.packageMetadata(pending))
     do {
       try storage.mutateState { state in
         state.failedInstall = CodemagicPatchFailedInstall(
@@ -156,7 +161,7 @@ public final class CodemagicPatch: NSObject {
     } catch {
       return
     }
-    onCrashRollback(pending, failedAt)
+    onCrashRollback(pending, failedAt, packageDeploymentKey)
   }
 
   private static func resolveBundle(hash: String, binaryVersion: String) -> URL? {

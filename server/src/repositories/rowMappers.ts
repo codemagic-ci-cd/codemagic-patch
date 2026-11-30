@@ -1,7 +1,11 @@
 import type {
   App,
+  AppPlatform,
   ApiTokenMetadata,
   AuditEvent,
+  BinaryVersionFingerprint,
+  BinaryVersionFingerprintSource,
+  BinaryVersionRegistrationValueSource,
   Deployment,
   MetricEvent,
   OAuthAccessTokenMetadata,
@@ -12,12 +16,17 @@ import type {
   ReleaseTarget,
   RoleBinding,
   RoleDefinition,
+  SlackConnection,
   Team,
   TeamInvitation,
   UserAccount,
   WebhookDelivery,
   WebhookEndpoint,
 } from "../domain";
+import {
+  parseStoredAutoDisablePolicy,
+  type StoredAutoDisablePolicy,
+} from "../app/autoDisablePolicy";
 
 export interface UserAccountRow {
   id: string;
@@ -80,6 +89,7 @@ export interface ReleaseRow {
   release_label: string;
   target_binary_version: string;
   fingerprint: string | null;
+  fingerprint_engine?: string | null;
   target_package_hash: string | null;
   rollout_percentage: number;
   is_mandatory: boolean;
@@ -95,6 +105,10 @@ export interface ReleaseRow {
   processing_attempt_count: number;
   failure_stage: string | null;
   failure_reason: string | null;
+  auto_disabled_at?: Date | null;
+  auto_disabled_rate?: number | null;
+  auto_disabled_reports?: number | null;
+  auto_disable_alerted_at?: Date | null;
   created_by: string | null;
   created_at: Date;
   updated_at: Date;
@@ -160,7 +174,7 @@ export interface TeamInvitationRow {
   oauth_subject: string | null;
   role_definition_id: string;
   status: TeamInvitation["status"];
-  created_by: string;
+  created_by: string | null;
   created_at: Date;
   expires_at: Date;
   accepted_by: string | null;
@@ -186,6 +200,7 @@ export interface AppRow {
   name: string;
   require_code_signing: boolean;
   framework: string;
+  platform: AppPlatform | null;
   created_at: Date;
   updated_at: Date;
 }
@@ -196,6 +211,7 @@ export interface DeploymentRow {
   team_id: string;
   name: string;
   deployment_key: string;
+  auto_disable?: StoredAutoDisablePolicy;
   created_at: Date;
   updated_at: Date;
 }
@@ -246,6 +262,32 @@ export interface ReleaseTargetRow {
   status: ReleaseTarget["status"];
   job_id: string;
   created_at: Date;
+}
+
+export interface BinaryVersionFingerprintRow {
+  id: string;
+  deployment_id: string;
+  binary_version: string;
+  fingerprint: string | null;
+  source: BinaryVersionFingerprintSource;
+  engine: string | null;
+  expansion_floor: Date | null;
+  inferred_from_release_id: string | null;
+  registered_by: string | null;
+  fingerprint_source: BinaryVersionRegistrationValueSource | null;
+  version_source: BinaryVersionRegistrationValueSource | null;
+  artifact_sha256: string | null;
+  platform: "android" | "ios" | null;
+  build_number: string | null;
+  build_time: Date | null;
+  checkout_commit: string | null;
+  checkout_dirty: boolean | null;
+  embedded_package_hash: string | null;
+  embedded_bundle_size: string | null;
+  embedded_file_count: number | null;
+  embedded_bundle_id: string | null;
+  created_at: Date;
+  updated_at: Date;
 }
 
 export function mapUserAccountRow(row: UserAccountRow): UserAccount {
@@ -349,7 +391,7 @@ export function mapTeamInvitationRow(row: TeamInvitationRow): TeamInvitation {
     acceptedAt: row.accepted_at,
     acceptedBy: nullableBrand(row.accepted_by),
     createdAt: row.created_at,
-    createdBy: asBrand(row.created_by),
+    createdBy: nullableBrand(row.created_by),
     email: row.email,
     expiresAt: row.expires_at,
     githubHandle: row.github_handle,
@@ -386,6 +428,7 @@ export function mapAppRow(row: AppRow): App {
     framework: row.framework,
     id: asBrand(row.id),
     name: row.name,
+    platform: row.platform,
     requireCodeSigning: row.require_code_signing,
     teamId: asBrand(row.team_id),
     updatedAt: row.updated_at,
@@ -395,12 +438,17 @@ export function mapAppRow(row: AppRow): App {
 export function mapReleaseRow(row: ReleaseRow): Release {
   return {
     appId: asBrand(row.app_id),
+    autoDisableAlertedAt: row.auto_disable_alerted_at ?? null,
+    autoDisabledAt: row.auto_disabled_at ?? null,
+    autoDisabledReports: row.auto_disabled_reports ?? null,
+    autoDisabledRate: row.auto_disabled_rate ?? null,
     createdAt: row.created_at,
     createdBy: nullableBrand(row.created_by),
     deploymentId: asBrand(row.deployment_id),
     failureReason: row.failure_reason,
     failureStage: row.failure_stage,
     fingerprint: row.fingerprint,
+    fingerprintEngine: row.fingerprint_engine ?? null,
     id: asBrand(row.id),
     isMandatory: row.is_mandatory,
     processingAttemptCount: row.processing_attempt_count,
@@ -443,33 +491,13 @@ export function mapReleaseJobRow(row: ReleaseJobRow): ReleaseJob {
 export function mapDeploymentRow(row: DeploymentRow): Deployment {
   return {
     appId: asBrand(row.app_id),
+    autoDisable: parseStoredAutoDisablePolicy(row.auto_disable),
     createdAt: row.created_at,
     deploymentKey: row.deployment_key,
     id: asBrand(row.id),
     name: row.name,
     teamId: asBrand(row.team_id),
     updatedAt: row.updated_at,
-  };
-}
-
-export function mapMetricEventRow(row: MetricEventRow): MetricEvent {
-  return {
-    appId: asBrand(row.app_id),
-    attributes: row.attributes,
-    binaryVersion: row.binary_version,
-    createdAt: row.created_at,
-    deploymentId: asBrand(row.deployment_id),
-    deploymentKey: row.deployment_key,
-    deviceId: row.device_id,
-    emittedAt: row.emitted_at,
-    eventId: row.event_id,
-    eventName: row.event_name,
-    failurePayload: row.failure_payload,
-    id: row.id,
-    platform: row.platform,
-    runningPackageHash: row.running_package_hash,
-    targetPackageHash: row.target_package_hash,
-    teamId: asBrand(row.team_id),
   };
 }
 
@@ -503,6 +531,37 @@ export function mapReleaseTargetRow(row: ReleaseTargetRow): ReleaseTarget {
     releaseId: asBrand(row.release_id),
     resolutionSource: row.resolution_source,
     status: row.status,
+  };
+}
+
+export function mapBinaryVersionFingerprintRow(
+  row: BinaryVersionFingerprintRow,
+): BinaryVersionFingerprint {
+  return {
+    artifactSha256: row.artifact_sha256,
+    platform: row.platform,
+    binaryVersion: row.binary_version,
+    buildNumber: row.build_number,
+    buildTime: row.build_time,
+    checkoutCommit: row.checkout_commit,
+    checkoutDirty: row.checkout_dirty,
+    createdAt: row.created_at,
+    deploymentId: asBrand(row.deployment_id),
+    embeddedBundleId: row.embedded_bundle_id,
+    embeddedBundleSize:
+      row.embedded_bundle_size === null ? null : Number(row.embedded_bundle_size),
+    embeddedFileCount: row.embedded_file_count,
+    embeddedPackageHash: row.embedded_package_hash,
+    engine: row.engine,
+    expansionFloor: row.expansion_floor,
+    fingerprint: row.fingerprint,
+    fingerprintSource: row.fingerprint_source,
+    id: row.id,
+    inferredFromReleaseId: nullableBrand(row.inferred_from_release_id),
+    registeredBy: nullableBrand(row.registered_by),
+    source: row.source,
+    updatedAt: row.updated_at,
+    versionSource: row.version_source,
   };
 }
 
@@ -562,6 +621,28 @@ export function mapWebhookDeliveryRow(row: WebhookDeliveryRow): WebhookDelivery 
     lastResponseStatus: row.last_response_status,
     nextAttemptAt: row.next_attempt_at,
     status: row.status,
+  };
+}
+
+export interface SlackConnectionRow {
+  id: string;
+  team_id: string;
+  slack_app_id: string;
+  slack_team_id: string | null;
+  created_by: string | null;
+  created_at: Date;
+  updated_at: Date;
+}
+
+export function mapSlackConnectionRow(row: SlackConnectionRow): SlackConnection {
+  return {
+    createdAt: row.created_at,
+    createdBy: nullableBrand(row.created_by),
+    id: asBrand(row.id),
+    slackAppId: row.slack_app_id,
+    slackTeamId: row.slack_team_id,
+    teamId: asBrand(row.team_id),
+    updatedAt: row.updated_at,
   };
 }
 

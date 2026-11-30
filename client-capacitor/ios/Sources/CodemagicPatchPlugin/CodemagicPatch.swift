@@ -37,6 +37,7 @@ enum CodemagicPatchBootSelection: Equatable {
 /// ADR's "Spike resolution".
 @objc public class CodemagicPatch: NSObject {
     private let storage: CodemagicPatchStorage
+    private let embeddedBundle: CodemagicPatchEmbeddedBundle
     private let installer: CodemagicPatchPackageInstaller
     private let maxLaunchAttempts: Int
 
@@ -44,10 +45,12 @@ enum CodemagicPatchBootSelection: Equatable {
 
     init(
         storage: CodemagicPatchStorage,
+        embeddedBundle: CodemagicPatchEmbeddedBundle = .app(),
         maxLaunchAttempts: Int = CodemagicPatchFailure.defaultMaxLaunchAttempts
     ) {
         self.storage = storage
-        self.installer = CodemagicPatchPackageInstaller(storage: storage)
+        self.embeddedBundle = embeddedBundle
+        self.installer = CodemagicPatchPackageInstaller(storage: storage, embeddedBundle: embeddedBundle)
         self.maxLaunchAttempts = maxLaunchAttempts
         super.init()
     }
@@ -224,6 +227,12 @@ enum CodemagicPatchBootSelection: Equatable {
         }
     }
 
+    /// The embedded hash a check or a patch download uses: nil while an OTA package runs,
+    /// so a cold start on a package never reads the file list.
+    func usableEmbeddedPackageHash() -> String? {
+        currentRunningPackageHash() == nil ? embeddedBundle.pair()?.packageHash : nil
+    }
+
     func getDeviceId() -> String {
         storage.getOrCreateDeviceId()
     }
@@ -319,19 +328,33 @@ enum CodemagicPatchBootSelection: Equatable {
     /// a plugin-layer bug can never again apply the switch before the JS activation
     /// state machine (restart suppression, install-mode gating) has had a say. See
     /// specs/adr/0004-update-application-and-boot-selection.md.
-    func installUpdate(packageHash: String) throws {
+    func installUpdate(packageHash: String, deploymentKey: String) throws {
         guard let binaryVersion = binaryVersion() else {
-            throw NSError(
-                domain: "CodemagicPatch",
-                code: 1,
-                userInfo: [NSLocalizedDescriptionKey: "binary version unavailable"]
-            )
+            throw NSError(domain: "CodemagicPatch", code: 1, userInfo: [NSLocalizedDescriptionKey: "binary version unavailable"])
         }
         try installer.install(CodemagicPatchPackageInstaller.InstallContext(
             packageHash: packageHash,
             binaryVersion: binaryVersion,
+            deploymentKey: deploymentKey,
             runningPackageHash: currentRunningPackageHash()
         ))
+    }
+
+    /// The deployment key in the package's `update.json`, or nil when it is missing or blank.
+    func packageDeploymentKey(_ packageHash: String) -> String? {
+        guard let key = storage.packageMetadata(packageHash)?["deployment_key"] as? String,
+              !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return nil
+        }
+        return key
+    }
+
+    func setPackageDeploymentKey(packageHash: String, deploymentKey: String) throws {
+        try installer.setPackageDeploymentKey(packageHash: packageHash, deploymentKey: deploymentKey)
+    }
+
+    func discardPendingUpdate(packageHash: String) throws {
+        try installer.discardPending(packageHash: packageHash, runningPackageHash: currentRunningPackageHash())
     }
 
     func confirmPendingUpdate() throws {
@@ -367,6 +390,7 @@ enum CodemagicPatchBootSelection: Equatable {
     }
 
     func clearUpdatesForTests() {
+        storage.advanceClearGeneration()
         installer.clearForTests()
         bootSelection = nil
     }

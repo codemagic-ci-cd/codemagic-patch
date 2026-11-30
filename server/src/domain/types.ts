@@ -35,6 +35,7 @@ export type ReleaseArtifactId = PrefixedId<"ra">;
 export type WebhookEndpointId = PrefixedId<"wh">;
 export type WebhookEventId = PrefixedId<"whe">;
 export type WebhookDeliveryId = PrefixedId<"whd">;
+export type SlackConnectionId = PrefixedId<"slk">;
 
 // ---------------------------------------------------------------------------
 // Enums (matching CHECK constraints in DDL)
@@ -60,7 +61,12 @@ export type ReleaseJobTriggerType =
   | "release_rolled_back"
   | "release_patched"
   | "release_disabled"
-  | "release_enabled";
+  | "release_enabled"
+  | "binary_version_registered";
+
+export type BinaryVersionFingerprintSource = "registered" | "inferred";
+
+export type BinaryVersionRegistrationValueSource = "artifact" | "project" | "flag";
 
 export type ReleaseTargetStatus = "pending" | "active";
 
@@ -92,6 +98,7 @@ export type ControlPlaneAction =
   | "release.deploy"
   | "iam.manage"
   | "webhook.manage"
+  | "slack.manage"
   | "instance.read";
 
 export type AuthorizationResourceScope =
@@ -182,6 +189,18 @@ export interface RoleBinding {
   createdBy: UserId | null;
 }
 
+/**
+ * Why a listed role binding cannot be removed or changed right now, judged by
+ * the server when it listed the binding. `last_owner`: the binding is the
+ * team's only owner the last-owner guard counts, so removing it or changing
+ * its role answers 409 `last-owner`.
+ */
+export interface RoleBindingRestriction {
+  blocked: Array<"change_role" | "remove">;
+  code: "last_owner";
+  detail: string;
+}
+
 export interface TeamInvitation {
   id: TeamInvitationId;
   teamId: TeamId;
@@ -194,7 +213,8 @@ export interface TeamInvitation {
   oauthSubject: string | null;
   roleDefinitionId: RoleDefinitionId;
   status: TeamInvitationStatus;
-  createdBy: UserId;
+  /** Null for a system-created invitation; user creators remain FK-protected. */
+  createdBy: UserId | null;
   createdAt: Date;
   expiresAt: Date;
   acceptedBy: UserId | null;
@@ -215,8 +235,25 @@ export interface App {
    * server behaviour depends on it, so the set of values is open.
    */
   framework: string;
+  /**
+   * The store platform the app ships to; null when not recorded. Release
+   * creation, binary registration and promote refuse a request for the other one.
+   */
+  platform: AppPlatform | null;
   createdAt: Date;
   updatedAt: Date;
+}
+
+export type AppPlatform = "ios" | "android";
+
+export interface AutoDisablePolicy {
+  /** Crash-rollback rate in (0, 1] above which the release is disabled; null turns auto-disable off. */
+  disableThreshold: number | null;
+  enabled: boolean;
+  minAgeMinutes: number;
+  minReports: number;
+  /** Crash-rollback rate in (0, 1] above which `release.health_alert` is sent once; null turns warnings off. */
+  warningThreshold: number | null;
 }
 
 export interface Deployment {
@@ -226,6 +263,8 @@ export interface Deployment {
   name: string;
   /** Immutable key used in download paths and client SDK. */
   deploymentKey: string;
+  /** Opt-in crash-rollback-rate policy; defaults fill omitted fields. */
+  autoDisable: AutoDisablePolicy;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -241,6 +280,8 @@ export interface Release {
   targetBinaryVersion: string;
   /** Native project fingerprint at release time; null while fingerprint support is deferred. */
   fingerprint: string | null;
+  /** Calculator/engine that produced `fingerprint`; null when not supplied. */
+  fingerprintEngine: string | null;
   /** Computed by worker; null until computed. */
   targetPackageHash: string | null;
   rolloutPercentage: number;
@@ -258,6 +299,12 @@ export interface Release {
   processingAttemptCount: number;
   failureStage: string | null;
   failureReason: string | null;
+  /** When the server disabled this release automatically; null otherwise. */
+  autoDisabledAt: Date | null;
+  autoDisabledReports: number | null;
+  autoDisabledRate: number | null;
+  /** When `release.health_alert` was recorded. Cleared on enable. */
+  autoDisableAlertedAt: Date | null;
   createdBy: UserId | null;
   createdAt: Date;
   updatedAt: Date;
@@ -309,13 +356,35 @@ export interface ReleaseArtifact {
   createdAt: Date;
 }
 
+export type BinaryVersionPlatform = "android" | "ios";
+
 export interface BinaryVersionFingerprint {
   id: string;
   deploymentId: DeploymentId;
   binaryVersion: string;
-  fingerprint: string;
+  fingerprint: string | null;
+  source: BinaryVersionFingerprintSource;
+  engine: string | null;
+  expansionFloor: Date | null;
   inferredFromReleaseId: ReleaseId | null;
+  registeredBy: UserId | null;
+  fingerprintSource: BinaryVersionRegistrationValueSource | null;
+  versionSource: BinaryVersionRegistrationValueSource | null;
+  artifactSha256: string | null;
+  /** The platform of the artifact the registration was read from; null when there was none. */
+  platform: BinaryVersionPlatform | null;
+  buildNumber: string | null;
+  buildTime: Date | null;
+  checkoutCommit: string | null;
+  checkoutDirty: boolean | null;
+  /** All four embedded fields are null, or all set: the bundle the binary was built with. */
+  embeddedPackageHash: string | null;
+  embeddedBundleSize: number | null;
+  embeddedFileCount: number | null;
+  /** Names the stored zip's key; a new id per upload. */
+  embeddedBundleId: string | null;
   createdAt: Date;
+  updatedAt: Date;
 }
 
 /**
@@ -350,6 +419,16 @@ export interface MetricEvent {
   createdAt: Date;
 }
 
+export type MetricIngestResult =
+  | { outcome: "created" | "duplicate" }
+  | { outcome: "not_found"; reason: "deployment_not_found" }
+  /** The device has already reported Applied for the same package. */
+  | { outcome: "superseded" }
+  /** The event falls on or before the raw retention cutoff. */
+  | { outcome: "expired" }
+  /** The event was emitted more than a day ahead of the server clock. */
+  | { outcome: "future" };
+
 export interface ReleaseMetrics {
   active: number;
   downloaded: number;
@@ -371,6 +450,14 @@ export interface ReleaseMetrics {
    * at all are absent rather than zero.
    */
   failureReasonDetailCounts: Record<string, number>;
+  /**
+   * Failed-event counts nested by `reason` → `attributes.failure_subtype`
+   * (open string capped at 64 UTF-8 bytes). Failures whose subtype is absent,
+   * empty, exceeds 64 bytes, or came from rows folded before subtype tracking
+   * are omitted; reasons with no subtypes are omitted. For every reason,
+   * `sum(failureSubtypes[reason]) <= failureReasons[reason]`.
+   */
+  failureSubtypes: Record<string, Record<string, number>>;
   /** Ready count, including historical Installed events; retained wire key. */
   installed: number;
   /** Applied count, including historical Success events; retained wire key. */
@@ -384,13 +471,16 @@ export interface ReleaseDeliveryLane {
 }
 
 /**
- * Patch vs full-bundle mix for one release. `patch.sizeBytes` is the
- * one-step jump from the previous published release in the explicit
- * binary-version chain,
- * not a range across every from-hash. `patch.downloads` still counts
- * every `Downloaded(delivery_type=patch)` for this package.
+ * Patch vs full-bundle mix for one release. `patch` covers patches diffed
+ * from a release: its size is the one-step jump from the previous published
+ * release in the explicit binary-version chain, not a range across every
+ * from-hash, and its downloads count every patch download from any release.
+ * `embeddedPatch` covers patches diffed from the embedded bundle of the
+ * release's binary version: its size is the patch from the registered
+ * embedded hash, else from the newest recorded one that has a patch.
  */
 export interface ReleaseDeliveryBreakdown {
+  embeddedPatch: ReleaseDeliveryLane;
   fullBundle: ReleaseDeliveryLane;
   patch: ReleaseDeliveryLane & {
     fromReleaseLabel: string | null;
@@ -495,6 +585,7 @@ export const WEBHOOK_RELEASE_EVENT_TYPES = [
   "release.disabled",
   "release.enabled",
   "release.failed",
+  "release.health_alert",
 ] as const;
 
 export type WebhookReleaseEventType = (typeof WEBHOOK_RELEASE_EVENT_TYPES)[number];
@@ -541,6 +632,17 @@ export interface WebhookDelivery {
   lastError: WebhookDeliveryError | null;
   createdAt: Date;
   completedAt: Date | null;
+}
+
+/** A team's Slack app for `/patch`, as the API shows it. The signing secret is deliberately not here. */
+export interface SlackConnection {
+  id: SlackConnectionId;
+  teamId: TeamId;
+  slackAppId: string;
+  slackTeamId: string | null;
+  createdBy: UserId | null;
+  createdAt: Date;
+  updatedAt: Date;
 }
 
 export interface ApiTokenMetadata {

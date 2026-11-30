@@ -1,10 +1,12 @@
 import type { CommandDefinition } from "./command";
 import { appCommands } from "./commands/app";
 import { authCommands } from "./commands/auth";
+import { binaryCommands } from "./commands/binary";
 import { configCommands } from "./commands/config";
 import { deploymentCommands } from "./commands/deployment";
 import { doctorCommand } from "./commands/doctor";
 import { deploymentMetricsDrillDown, releaseMetricsDrillDown } from "./commands/metricsDrillDown";
+import { deploymentMonthlyActiveDevices } from "./commands/monthlyActiveDevices";
 import { releaseCreate } from "./commands/releaseCreate";
 import { releaseManageCommands } from "./commands/releaseManage";
 import { teamCommands } from "./commands/team";
@@ -17,6 +19,8 @@ export const COMMANDS: readonly CommandDefinition[] = [
   ...appCommands,
   ...deploymentCommands,
   ...deploymentMetricsDrillDown,
+  deploymentMonthlyActiveDevices,
+  ...binaryCommands,
   releaseCreate,
   ...releaseManageCommands,
   ...releaseMetricsDrillDown,

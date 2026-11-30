@@ -1,5 +1,3 @@
-import { compare as compareSemver, valid as validSemver } from "semver";
-
 import type { Release, ReleaseId } from "../domain/types";
 import {
   makeBundleInternalKey,
@@ -10,6 +8,15 @@ import {
   makePatchInternalKey,
   makePatchPublicKey,
 } from "./artifactKeys";
+import {
+  collectCountingTargetIdsByVersion,
+  compareReleasesAsc,
+  compareReleasesDesc,
+  computeVersionChain,
+  embeddedBaselineAccepts,
+  resolveTargetsForRelease,
+  sortBinaryVersions,
+} from "./binaryVersionEligibility";
 import { selectLatestBinaryVersion } from "./binaryVersionPrecedence";
 import type {
   DesiredBundle,
@@ -18,6 +25,7 @@ import type {
   DesiredManifestDraft,
   DesiredPatch,
   DesiredStateDraft,
+  EmbeddedBundleSource,
   KnownHashSet,
   ManifestContentDraft,
   PreviousPackageInfoDraft,
@@ -26,8 +34,61 @@ import type {
 } from "./types";
 
 export function computeDesiredState(context: ReconcileContext): DesiredStateDraft {
+  return planDesiredState(context).draft;
+}
+
+/**
+ * The current embedded baselines this job would build a patch from if their
+ * stored bundles are there, so the job checks those and no others. A baseline
+ * whose hash is a release's has that release as its source and needs no check.
+ */
+export function listEmbeddedBundleSources(context: ReconcileContext): EmbeddedBundleSource[] {
+  const candidates = new Map<string, EmbeddedBundleSource>();
+  for (const target of resolveReconcileTargets(context)) {
+    const entry = context.binaryVersionRegistry.get(target.binaryVersion);
+    if (entry?.embeddedPackageHash && entry.embeddedBundleId) {
+      candidates.set(target.binaryVersion, {
+        binaryVersion: target.binaryVersion,
+        bundleId: entry.embeddedBundleId,
+        packageHash: entry.embeddedPackageHash,
+      });
+    }
+  }
+  if (candidates.size === 0) {
+    return [];
+  }
+
+  const { draft, knownHashSets } = planDesiredState({
+    ...context,
+    embeddedBundlesPresent: new Set(candidates.keys()),
+  });
+  const sources = new Map<string, EmbeddedBundleSource>();
+  for (const patch of draft.patches) {
+    const candidate = candidates.get(patch.binaryVersion);
+    if (
+      candidate?.packageHash === patch.fromPackageHash &&
+      !knownHashSets.get(patch.binaryVersion)?.releaseHashes.includes(candidate.packageHash)
+    ) {
+      sources.set(candidate.binaryVersion, candidate);
+    }
+  }
+
+  return sortBinaryVersions(sources.keys()).map((binaryVersion) => sources.get(binaryVersion)!);
+}
+
+function planDesiredState(context: ReconcileContext): {
+  draft: DesiredStateDraft;
+  knownHashSets: Map<string, KnownHashSet>;
+} {
   const targetPackageHash = requireTargetPackageHash(context);
-  const activeTargetIdsByVersion = collectTargetIdsByVersion(context.activeTargetsByBinaryVersion);
+  const releasesById = new Map<ReleaseId, Release>(
+    context.publishedReleases.map((release) => [release.id, release]),
+  );
+  const countingActiveTargetIdsByVersion = collectCountingTargetIdsByVersion(
+    context.activeTargetsByBinaryVersion,
+    releasesById,
+    context.binaryVersionRegistry,
+  );
   const historicalTargetIdsByVersion = collectTargetIdsByVersion(
     context.historicalTargetsByBinaryVersion,
   );
@@ -37,7 +98,7 @@ export function computeDesiredState(context: ReconcileContext): DesiredStateDraf
   const effectiveVersions = collectEffectiveVersions(
     context,
     effectiveReleases,
-    activeTargetIdsByVersion,
+    countingActiveTargetIdsByVersion,
     resolvedTargetVersions,
   );
   const previousActiveVersions = new Set(
@@ -47,10 +108,21 @@ export function computeDesiredState(context: ReconcileContext): DesiredStateDraf
     new Set([...effectiveVersions, ...previousActiveVersions]),
   );
 
+  const chainsByVersion = new Map<string, Release[]>();
   const knownHashSets = new Map<string, KnownHashSet>();
   for (const binaryVersion of sortBinaryVersions(
     new Set([...resolvedTargetVersions, ...manifestVersions]),
   )) {
+    const chain = computeVersionChain(
+      binaryVersion,
+      effectiveReleases,
+      countingActiveTargetIdsByVersion,
+      {
+        releaseId: context.release.id,
+        resolvedTargetVersions,
+      },
+    );
+    chainsByVersion.set(binaryVersion, chain);
     knownHashSets.set(
       binaryVersion,
       buildKnownHashSet(
@@ -58,6 +130,7 @@ export function computeDesiredState(context: ReconcileContext): DesiredStateDraf
         binaryVersion,
         historicalTargetIdsByVersion,
         resolvedTargetVersions,
+        chain[0] ?? null,
       ),
     );
   }
@@ -72,25 +145,26 @@ export function computeDesiredState(context: ReconcileContext): DesiredStateDraf
     targetPackageHash,
     resolvedTargets,
     knownHashSets,
-    historicalTargetIdsByVersion,
+    countingActiveTargetIdsByVersion,
   );
   const patchLookup = new Set(desiredPatches.map((patch) => makePatchLookupKey(patch)));
   const desiredManifests = buildDesiredManifests(
     context,
     manifestVersions,
-    effectiveReleases,
-    historicalTargetIdsByVersion,
-    resolvedTargetVersions,
+    chainsByVersion,
     knownHashSets,
     patchLookup,
   );
   const desiredDeploymentMeta = buildDesiredDeploymentMeta(context, effectiveVersions);
 
   return {
-    bundle: desiredBundle,
-    deploymentMeta: desiredDeploymentMeta,
-    manifests: desiredManifests,
-    patches: desiredPatches,
+    draft: {
+      bundle: desiredBundle,
+      deploymentMeta: desiredDeploymentMeta,
+      manifests: desiredManifests,
+      patches: desiredPatches,
+    },
+    knownHashSets,
   };
 }
 
@@ -103,47 +177,7 @@ function requireTargetPackageHash(context: ReconcileContext): string {
 }
 
 export function resolveReconcileTargets(context: ReconcileContext): ResolvedTarget[] {
-  const targets = new Map<string, ResolvedTarget>();
-  const explicitBinaryVersion = context.release.targetBinaryVersion;
-
-  targets.set(explicitBinaryVersion, {
-    binaryVersion: explicitBinaryVersion,
-    fingerprint: resolveKnownFingerprint(context, explicitBinaryVersion) ?? context.release.fingerprint,
-    resolutionSource: "explicit",
-  });
-
-  for (const [binaryVersion, fingerprint] of context.inferredFingerprints) {
-    if (fingerprint !== context.release.fingerprint) {
-      continue;
-    }
-    if (binaryVersion === explicitBinaryVersion) {
-      continue;
-    }
-    if (targets.has(binaryVersion)) {
-      continue;
-    }
-
-    targets.set(binaryVersion, {
-      binaryVersion,
-      fingerprint,
-      resolutionSource: "fingerprint",
-    });
-  }
-
-  return sortBinaryVersions(targets.keys()).map((binaryVersion) => {
-    const target = targets.get(binaryVersion);
-    if (!target) {
-      throw new Error(`Missing resolved target for binary version ${binaryVersion}`);
-    }
-    return target;
-  });
-}
-
-function resolveKnownFingerprint(
-  context: ReconcileContext,
-  binaryVersion: string,
-): string | null {
-  return context.inferredFingerprints.get(binaryVersion) ?? null;
+  return resolveTargetsForRelease(context.release, context.binaryVersionRegistry);
 }
 
 function collectTargetIdsByVersion(
@@ -191,7 +225,7 @@ function shouldServeCurrentRelease(context: ReconcileContext): boolean {
 function collectEffectiveVersions(
   context: ReconcileContext,
   effectiveReleases: Release[],
-  historicalTargetIdsByVersion: Map<string, Set<ReleaseId>>,
+  countingActiveTargetIdsByVersion: Map<string, Set<ReleaseId>>,
   resolvedTargetVersions: Set<string>,
 ): Set<string> {
   const versions = new Set<string>();
@@ -204,7 +238,7 @@ function collectEffectiveVersions(
       continue;
     }
 
-    for (const [binaryVersion, releaseIds] of historicalTargetIdsByVersion) {
+    for (const [binaryVersion, releaseIds] of countingActiveTargetIdsByVersion) {
       if (releaseIds.has(release.id)) {
         versions.add(binaryVersion);
       }
@@ -219,6 +253,7 @@ function buildKnownHashSet(
   binaryVersion: string,
   historicalTargetIdsByVersion: Map<string, Set<ReleaseId>>,
   resolvedTargetVersions: Set<string>,
+  head: Release | null,
 ): KnownHashSet {
   const hashes = new Set<string>();
   const historicalReleases = getHistoricalChainReleases(
@@ -246,6 +281,18 @@ function buildKnownHashSet(
     }
   }
 
+  const releaseHashes = [...hashes].sort();
+
+  // A recorded hash keeps its manifest current, also once its baseline is
+  // retired or the head becomes a release older than the build.
+  for (const hash of context.recordedEmbeddedHashesByBinaryVersion.get(binaryVersion) ?? []) {
+    hashes.add(hash);
+  }
+  const baseline = currentEmbeddedBaseline(context, binaryVersion);
+  if (baseline && head && embeddedBaselineAccepts(baseline, head)) {
+    hashes.add(baseline.embeddedPackageHash);
+  }
+
   const patchEligibleHashes = new Set<string>();
   const patchWindow = context.patchWindow;
   const eligibleReleaseHashes =
@@ -256,11 +303,55 @@ function buildKnownHashSet(
     patchEligibleHashes.add(hash);
   }
 
-  return {
+  const knownHashSet: KnownHashSet = {
     binaryVersion,
     hashes: [...hashes].sort(),
-    patchEligibleHashes: [...patchEligibleHashes].sort(),
+    patchEligibleHashes: [],
+    releaseHashes,
   };
+  // The current baseline is a patch source whatever the patch window is.
+  if (
+    baseline &&
+    embeddedBaselineAccepts(baseline, context.release) &&
+    isKnownPatchSource(context, knownHashSet, baseline.embeddedPackageHash)
+  ) {
+    patchEligibleHashes.add(baseline.embeddedPackageHash);
+  }
+  knownHashSet.patchEligibleHashes = [...patchEligibleHashes].sort();
+
+  return knownHashSet;
+}
+
+function currentEmbeddedBaseline(
+  context: ReconcileContext,
+  binaryVersion: string,
+): { buildTime: Date | null; embeddedPackageHash: string } | null {
+  const entry = context.binaryVersionRegistry.get(binaryVersion);
+  return entry?.embeddedPackageHash
+    ? { buildTime: entry.buildTime, embeddedPackageHash: entry.embeddedPackageHash }
+    : null;
+}
+
+/**
+ * A known hash a patch can be built from: a release's, or the current
+ * baseline's while its stored bundle is there. A retired baseline has none.
+ */
+function isKnownPatchSource(
+  context: ReconcileContext,
+  knownHashSet: KnownHashSet,
+  hash: string,
+): boolean {
+  if (!knownHashSet.hashes.includes(hash)) {
+    return false;
+  }
+  if (knownHashSet.releaseHashes.includes(hash)) {
+    return true;
+  }
+
+  return (
+    currentEmbeddedBaseline(context, knownHashSet.binaryVersion)?.embeddedPackageHash === hash &&
+    context.embeddedBundlesPresent.has(knownHashSet.binaryVersion)
+  );
 }
 
 function getHistoricalChainReleases(
@@ -308,7 +399,7 @@ function buildDesiredPatches(
   targetPackageHash: string,
   resolvedTargets: ResolvedTarget[],
   knownHashSets: Map<string, KnownHashSet>,
-  historicalTargetIdsByVersion: Map<string, Set<ReleaseId>>,
+  countingActiveTargetIdsByVersion: Map<string, Set<ReleaseId>>,
 ): DesiredPatch[] {
   const patchesByKey = new Map<string, DesiredPatch>();
 
@@ -334,13 +425,17 @@ function buildDesiredPatches(
     const previousRelease = findPreviousPublishedReleaseForCurrent(
       context,
       target.binaryVersion,
-      historicalTargetIdsByVersion,
+      countingActiveTargetIdsByVersion,
     );
     if (!previousRelease?.targetPackageHash) {
       continue;
     }
 
-    for (const fromPackageHash of knownHashSet.hashes) {
+    for (const fromPackageHash of rolloutFallbackSourceHashes(
+      context,
+      knownHashSet,
+      previousRelease,
+    )) {
       addPatchIfNeeded(
         patchesByKey,
         createPatch(
@@ -357,6 +452,24 @@ function buildDesiredPatches(
   return [...patchesByKey.values()].sort((left, right) =>
     left.publicKey.localeCompare(right.publicKey),
   );
+}
+
+function rolloutFallbackSourceHashes(
+  context: ReconcileContext,
+  knownHashSet: KnownHashSet,
+  previousRelease: Release,
+): string[] {
+  const sources = new Set(knownHashSet.releaseHashes);
+  const baseline = currentEmbeddedBaseline(context, knownHashSet.binaryVersion);
+  if (
+    baseline &&
+    embeddedBaselineAccepts(baseline, previousRelease) &&
+    isKnownPatchSource(context, knownHashSet, baseline.embeddedPackageHash)
+  ) {
+    sources.add(baseline.embeddedPackageHash);
+  }
+
+  return [...sources].sort();
 }
 
 function addPatchIfNeeded(
@@ -405,34 +518,31 @@ function createPatch(
 function findPreviousPublishedReleaseForCurrent(
   context: ReconcileContext,
   binaryVersion: string,
-  historicalTargetIdsByVersion: Map<string, Set<ReleaseId>>,
+  countingActiveTargetIdsByVersion: Map<string, Set<ReleaseId>>,
 ): Release | null {
+  const ids = countingActiveTargetIdsByVersion.get(binaryVersion);
+  if (!ids) {
+    return null;
+  }
+
   return (
-    getHistoricalChainReleases(context, binaryVersion, historicalTargetIdsByVersion).find(
-      (release) => release.id !== context.release.id && release.status === "published",
-    ) ?? null
+    context.publishedReleases
+      .filter((release) => ids.has(release.id) && release.id !== context.release.id && release.status === "published")
+      .sort(compareReleasesDesc)[0] ?? null
   );
 }
 
 function buildDesiredManifests(
   context: ReconcileContext,
   manifestVersions: string[],
-  effectiveReleases: Release[],
-  historicalTargetIdsByVersion: Map<string, Set<ReleaseId>>,
-  resolvedTargetVersions: Set<string>,
+  chainsByVersion: Map<string, Release[]>,
   knownHashSets: Map<string, KnownHashSet>,
   patchLookup: Set<string>,
 ): DesiredManifestDraft[] {
   const manifests: DesiredManifestDraft[] = [];
 
   for (const binaryVersion of manifestVersions) {
-    const chain = getEffectiveChainReleases(
-      context,
-      binaryVersion,
-      effectiveReleases,
-      historicalTargetIdsByVersion,
-      resolvedTargetVersions,
-    );
+    const chain = chainsByVersion.get(binaryVersion) ?? [];
     const latestRelease = chain[0] ?? null;
     const previousRelease = chain[1] ?? null;
     const knownHashSet = knownHashSets.get(binaryVersion);
@@ -488,22 +598,6 @@ function buildDesiredManifests(
   return manifests.sort((left, right) => left.publicKey.localeCompare(right.publicKey));
 }
 
-function getEffectiveChainReleases(
-  context: ReconcileContext,
-  binaryVersion: string,
-  effectiveReleases: Release[],
-  historicalTargetIdsByVersion: Map<string, Set<ReleaseId>>,
-  resolvedTargetVersions: Set<string>,
-): Release[] {
-  return effectiveReleases
-    .filter((release) =>
-      release.id === context.release.id
-        ? resolvedTargetVersions.has(binaryVersion)
-        : historicalTargetIdsByVersion.get(binaryVersion)?.has(release.id) ?? false,
-    )
-    .sort(compareReleasesDesc);
-}
-
 function buildManifestContent(
   context: ReconcileContext,
   binaryVersion: string,
@@ -531,6 +625,7 @@ function buildManifestContent(
     isMandatory: computeMandatoryFlag(currentPackageHash, latestRelease, chain),
     releaseLabel: latestRelease.releaseLabel,
     releaseNotes: latestRelease.releaseNotes,
+    releasedAt: latestRelease.createdAt.toISOString(),
     rolloutPercentage: latestRelease.rolloutPercentage,
     targetPackageHash: latestRelease.targetPackageHash,
   };
@@ -595,6 +690,7 @@ function buildPreviousPackageInfo(
     packageHash: previousRelease.targetPackageHash,
     releaseLabel: previousRelease.releaseLabel,
     releaseNotes: previousRelease.releaseNotes,
+    releasedAt: previousRelease.createdAt.toISOString(),
     rolloutPercentage: previousRelease.rolloutPercentage,
   };
 
@@ -686,33 +782,4 @@ function makePatchLookupKeyFromParts(
   toPackageHash: string,
 ): string {
   return `${binaryVersion}:${fromPackageHash}:${toPackageHash}`;
-}
-
-function sortBinaryVersions(versions: Iterable<string>): string[] {
-  return [...versions].sort(compareBinaryVersions);
-}
-
-// Deterministic ordering of the binary versions in a deployment, used to keep
-// the generated manifest / bundle / patch lists in a stable order. Binary
-// versions are not required to be semver: semver deployments order by semver
-// and opaque tokens fall back to lexical order. The store-update metadata token
-// is selected separately by `selectLatestBinaryVersion`, not by this ordering.
-function compareBinaryVersions(left: string, right: string): number {
-  const leftIsSemver = validSemver(left) !== null;
-  const rightIsSemver = validSemver(right) !== null;
-  if (leftIsSemver && rightIsSemver) {
-    return compareSemver(left, right);
-  }
-  if (leftIsSemver !== rightIsSemver) {
-    return leftIsSemver ? 1 : -1;
-  }
-  return left < right ? -1 : left > right ? 1 : 0;
-}
-
-function compareReleasesDesc(left: Release, right: Release): number {
-  return right.createdAt.getTime() - left.createdAt.getTime();
-}
-
-function compareReleasesAsc(left: Release, right: Release): number {
-  return left.createdAt.getTime() - right.createdAt.getTime();
 }

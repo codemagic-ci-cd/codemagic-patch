@@ -25,12 +25,18 @@ import {
   createTeamNotFoundProblem,
   type PreparedJsonResponse,
 } from "./routeSupport";
+import type { AppPlatform } from "../../domain";
 import {
   isJsonObject,
+  parseOptionalAppPlatform,
   parseRequiredTrimmedString,
   requiredStringReason,
   singleFieldValidationProblem,
 } from "./routeValidation";
+import {
+  parseAutoDisablePolicyPatch,
+  type AutoDisablePolicyPatch,
+} from "../../app/autoDisablePolicy";
 import {
   toActiveJobWire,
   toAppWire,
@@ -348,6 +354,18 @@ export function prepareDeploymentUpdateResponse(
     };
   }
 
+  if (result.outcome === "invalid") {
+    const problem = singleFieldValidationProblem(
+      result.message,
+      result.field,
+      result.reason,
+    );
+    return {
+      body: problem,
+      status: problem.status,
+    };
+  }
+
   if (result.outcome === "not_found") {
     const problem = createDeploymentNotFoundProblem();
     return {
@@ -406,9 +424,9 @@ export function prepareDeploymentDeleteResponse(
 }
 
 /**
- * The `framework` filter of the team apps list: absent means every app. The
- * server compares the value and knows nothing else about it — which apps a
- * client wants to see is the client's business.
+ * The `framework` and `platform` filters of the team apps list: each absent
+ * means every app. The server compares the framework and knows nothing else
+ * about it — which apps a client wants to see is the client's business.
  */
 export function parseTeamAppsListFilter(query: unknown):
   | {
@@ -417,18 +435,31 @@ export function parseTeamAppsListFilter(query: unknown):
     }
   | {
       kind: "success";
-      value: { framework?: string };
+      value: { framework?: string; platform?: AppPlatform };
     } {
+  const value: { framework?: string; platform?: AppPlatform } = {};
   const framework = isJsonObject(query) ? query.framework : undefined;
-  if (framework === undefined) {
-    return { kind: "success", value: {} };
+  if (framework !== undefined) {
+    // A repeated parameter arrives as an array, which is not a string either.
+    const parsed = parseAppFramework(framework);
+    if (parsed.kind === "error") {
+      return parsed;
+    }
+    value.framework = parsed.value;
   }
 
-  // A repeated parameter arrives as an array, which is not a string either.
-  const parsed = parseAppFramework(framework);
-  return parsed.kind === "error"
-    ? parsed
-    : { kind: "success", value: { framework: parsed.value } };
+  const platform = isJsonObject(query) ? query.platform : undefined;
+  if (platform !== undefined) {
+    const parsed = parseOptionalAppPlatform(platform, "platform");
+    if (parsed.kind === "error") {
+      return parsed;
+    }
+    if (parsed.value !== null) {
+      value.platform = parsed.value;
+    }
+  }
+
+  return { kind: "success", value };
 }
 
 /** Shared by every app route that takes a `framework`, on the same terms. */
@@ -479,6 +510,7 @@ export function parseAppCreateInput(body: unknown):
       value: {
         framework: string;
         name: string;
+        platform: AppPlatform | null;
         requireCodeSigning: boolean;
         teamId: string;
       };
@@ -541,11 +573,17 @@ export function parseAppCreateInput(body: unknown):
     framework = parsed.value;
   }
 
+  const platform = parseOptionalAppPlatform(body.platform, "platform");
+  if (platform.kind === "error") {
+    return platform;
+  }
+
   return {
     kind: "success",
     value: {
       framework,
       name,
+      platform: platform.value,
       requireCodeSigning: body.require_code_signing === true,
       teamId,
     },
@@ -566,6 +604,7 @@ export function parseAppUpdateInput(
         appId: string;
         framework?: string;
         name?: string;
+        platform?: AppPlatform | null;
         requireCodeSigning?: boolean;
       };
     } {
@@ -583,11 +622,12 @@ export function parseAppUpdateInput(
   const hasName = body.name !== undefined;
   const hasRequireCodeSigning = body.require_code_signing !== undefined;
   const hasFramework = body.framework !== undefined;
-  if (!hasName && !hasRequireCodeSigning && !hasFramework) {
+  const hasPlatform = body.platform !== undefined;
+  if (!hasName && !hasRequireCodeSigning && !hasFramework && !hasPlatform) {
     return {
       kind: "error",
       problem: createValidationProblem(
-        "app update body must include name, require_code_signing or framework",
+        "app update body must include name, require_code_signing, framework or platform",
       ),
     };
   }
@@ -596,6 +636,7 @@ export function parseAppUpdateInput(
     appId: string;
     framework?: string;
     name?: string;
+    platform?: AppPlatform | null;
     requireCodeSigning?: boolean;
   } = {
     appId,
@@ -636,6 +677,14 @@ export function parseAppUpdateInput(
       return framework;
     }
     value.framework = framework.value;
+  }
+
+  if (hasPlatform) {
+    const platform = parseOptionalAppPlatform(body.platform, "platform");
+    if (platform.kind === "error") {
+      return platform;
+    }
+    value.platform = platform.value;
   }
 
   return {
@@ -749,8 +798,9 @@ export function parseDeploymentUpdateInput(
   | {
       kind: "success";
       value: {
+        autoDisable?: AutoDisablePolicyPatch;
         deploymentId: string;
-        name: string;
+        name?: string;
       };
     } {
   if (!isJsonObject(body)) {
@@ -764,23 +814,57 @@ export function parseDeploymentUpdateInput(
     };
   }
 
-  const name = parseRequiredTrimmedString(body.name);
-  if (name === null) {
+  const hasName = body.name !== undefined;
+  const hasAutoDisable = body.auto_disable !== undefined;
+  if (!hasName && !hasAutoDisable) {
     return {
       kind: "error",
-      problem: singleFieldValidationProblem(
-        "name must be a non-empty string",
-        "name",
-        requiredStringReason(body.name),
+      problem: createValidationProblem(
+        "deployment update body must include name or auto_disable",
       ),
     };
   }
 
+  const value: {
+    autoDisable?: AutoDisablePolicyPatch;
+    deploymentId: string;
+    name?: string;
+  } = {
+    deploymentId,
+  };
+
+  if (hasName) {
+    const name = parseRequiredTrimmedString(body.name);
+    if (name === null) {
+      return {
+        kind: "error",
+        problem: singleFieldValidationProblem(
+          "name must be a non-empty string",
+          "name",
+          requiredStringReason(body.name),
+        ),
+      };
+    }
+    value.name = name;
+  }
+
+  if (hasAutoDisable) {
+    const parsed = parseAutoDisablePolicyPatch(body.auto_disable);
+    if (parsed.kind === "error") {
+      return {
+        kind: "error",
+        problem: singleFieldValidationProblem(
+          parsed.message,
+          parsed.field,
+          parsed.reason,
+        ),
+      };
+    }
+    value.autoDisable = parsed.value;
+  }
+
   return {
     kind: "success",
-    value: {
-      deploymentId,
-      name,
-    },
+    value,
   };
 }

@@ -1,7 +1,11 @@
 import type { Pool, PoolClient } from "pg";
 
-import { withTransaction } from "../db";
-import type { DatabasePool } from "../db";
+import {
+  QUERY_TIMEOUT_MS,
+  queryWithTimeout,
+  withTransaction,
+  type DatabasePool,
+} from "../db";
 import type {
   TeamId,
   UserId,
@@ -26,6 +30,37 @@ import {
 /** `server/specs/webhooks-tech-spec.md`, Management API → Create. */
 export const WEBHOOK_ENDPOINT_LIMIT_PER_TEAM = 10;
 
+/**
+ * How long a pending delivery with 0 attempts may sit past `next_attempt_at`
+ * before it is flagged as overdue. Five minutes absorbs normal bursts behind a
+ * slow receiver (batch 20, 5 in flight, 10 s timeout) without false positives.
+ */
+export const WEBHOOK_OVERDUE_GRACE_MS = 5 * 60 * 1000;
+
+export interface PostgresWebhookRepositoryOptions {
+  /** Per-query `query_timeout` for delivery loop statements, in ms. Default `QUERY_TIMEOUT_MS.loop` (15 s). */
+  loopQueryTimeoutMs?: number;
+}
+
+/** Pending deliveries of an endpoint that have never been attempted and are past the grace window. */
+export interface WebhookOverdueDeliveries {
+  count: number;
+  oldestDueAt: Date | null;
+}
+
+export function isWebhookDeliveryOverdue(
+  delivery: Pick<WebhookDelivery, "attemptCount" | "nextAttemptAt" | "status">,
+  now: Date = new Date(),
+  graceMs: number = WEBHOOK_OVERDUE_GRACE_MS,
+): boolean {
+  return (
+    delivery.status === "pending" &&
+    delivery.attemptCount === 0 &&
+    delivery.nextAttemptAt !== null &&
+    delivery.nextAttemptAt.getTime() <= now.getTime() - graceMs
+  );
+}
+
 /** The latest delivery of an endpoint, as its list and read responses show it. */
 export type WebhookLastDelivery = Pick<
   WebhookDelivery,
@@ -41,6 +76,7 @@ export type WebhookLastDelivery = Pick<
 export interface WebhookEndpointWithLastDelivery {
   endpoint: WebhookEndpoint;
   lastDelivery: WebhookLastDelivery | null;
+  overdueDeliveries?: WebhookOverdueDeliveries;
 }
 
 export interface CreateWebhookEndpointInput {
@@ -165,11 +201,17 @@ export interface WebhookRepository {
     endpointId: WebhookEndpointId,
     deliveryId: WebhookDeliveryId,
   ): Promise<{ delivery: WebhookDelivery; payload: string } | null>;
-  getEndpoint(id: WebhookEndpointId): Promise<WebhookEndpointWithLastDelivery | null>;
+  getEndpoint(
+    id: WebhookEndpointId,
+    now?: Date,
+  ): Promise<WebhookEndpointWithLastDelivery | null>;
   listDeliveries(
     input: ListWebhookDeliveriesInput,
   ): Promise<{ deliveries: WebhookDelivery[]; total: number }>;
-  listEndpointsForTeam(teamId: TeamId): Promise<WebhookEndpointWithLastDelivery[]>;
+  listEndpointsForTeam(
+    teamId: TeamId,
+    now?: Date,
+  ): Promise<WebhookEndpointWithLastDelivery[]>;
   markDeliveryFailed(input: FailWebhookDeliveryInput): Promise<boolean>;
   /**
    * The endpoint a claimed delivery goes to, read at the moment of sending.
@@ -213,6 +255,8 @@ interface EndpointWithLastDeliveryRow extends WebhookEndpointRow {
   last_delivery_last_error: string | null;
   last_delivery_last_response_status: number | null;
   last_delivery_status: WebhookDeliveryStatus | null;
+  oldest_overdue_due_at: Date | null;
+  overdue_delivery_count: number;
 }
 
 const ENDPOINT_WITH_LAST_DELIVERY_SELECT = `
@@ -225,7 +269,9 @@ const ENDPOINT_WITH_LAST_DELIVERY_SELECT = `
     ld.attempt_count AS last_delivery_attempt_count,
     ld.last_attempt_at AS last_delivery_last_attempt_at,
     ld.last_response_status AS last_delivery_last_response_status,
-    ld.last_error AS last_delivery_last_error
+    ld.last_error AS last_delivery_last_error,
+    od.overdue_count AS overdue_delivery_count,
+    od.oldest_due_at AS oldest_overdue_due_at
   FROM webhook_endpoint ep
   LEFT JOIN LATERAL (
     SELECT
@@ -237,11 +283,30 @@ const ENDPOINT_WITH_LAST_DELIVERY_SELECT = `
     ORDER BY d.created_at DESC, d.id DESC
     LIMIT 1
   ) ld ON TRUE
+  LEFT JOIN LATERAL (
+    SELECT
+      count(*)::int AS overdue_count,
+      MIN(d.next_attempt_at) AS oldest_due_at
+    FROM webhook_delivery d
+    WHERE d.endpoint_id = ep.id
+      AND d.status = 'pending'
+      AND d.attempt_count = 0
+      AND d.next_attempt_at <= $2
+  ) od ON TRUE
 `;
 
 export function createPostgresWebhookRepository(
   pool: DatabasePool | Pool,
+  options: PostgresWebhookRepositoryOptions = {},
 ): WebhookRepository {
+  const loopQueryTimeoutMs = options.loopQueryTimeoutMs ?? QUERY_TIMEOUT_MS.loop;
+  const loopQuery = <T extends Record<string, unknown>>(
+    text: string,
+    values: unknown[],
+  ) => pool.query<T>(queryWithTimeout(text, loopQueryTimeoutMs, values));
+  const overdueCutoff = (now: Date = new Date()): Date =>
+    new Date(now.getTime() - WEBHOOK_OVERDUE_GRACE_MS);
+
   return {
     async createEndpoint(input) {
       return withTransaction(pool, async (client) => {
@@ -292,23 +357,26 @@ export function createPostgresWebhookRepository(
       });
     },
 
-    async listEndpointsForTeam(teamId) {
+    async listEndpointsForTeam(teamId, now) {
       const result = await pool.query<EndpointWithLastDeliveryRow>(
         `
           ${ENDPOINT_WITH_LAST_DELIVERY_SELECT}
           WHERE ep.team_id = $1
           ORDER BY ep.created_at, ep.id
         `,
-        [teamId],
+        [teamId, overdueCutoff(now)],
       );
 
       return result.rows.map(mapEndpointWithLastDeliveryRow);
     },
 
-    async getEndpoint(id) {
+    async getEndpoint(id, now) {
       const result = await pool.query<EndpointWithLastDeliveryRow>(
-        `${ENDPOINT_WITH_LAST_DELIVERY_SELECT} WHERE ep.id = $1`,
-        [id],
+        `
+          ${ENDPOINT_WITH_LAST_DELIVERY_SELECT}
+          WHERE ep.id = $1
+        `,
+        [id, overdueCutoff(now)],
       );
       const row = result.rows[0];
 
@@ -597,7 +665,7 @@ export function createPostgresWebhookRepository(
       // A delivery that is due again after its last allowed attempt was
       // claimed never reported back: the process that held it died. It is not
       // sent an extra time; it ends as failed and waits for a person.
-      await pool.query(
+      await loopQuery(
         `
           UPDATE webhook_delivery
           SET status = 'failed',
@@ -614,7 +682,7 @@ export function createPostgresWebhookRepository(
       // One statement: the row lock, the counters and the lease move
       // together, so a second claimer skips these rows and a crash after this
       // point leaves them due again when the lease runs out.
-      const result = await pool.query<{
+      const result = await loopQuery<{
         attempt_count: number;
         claim_generation: number;
         endpoint_id: string;
@@ -661,7 +729,7 @@ export function createPostgresWebhookRepository(
     },
 
     async readDeliveryTarget(input) {
-      const result = await pool.query<{
+      const result = await loopQuery<{
         endpoint_status: WebhookEndpointStatus;
         secret: string;
         url: string;
@@ -684,7 +752,7 @@ export function createPostgresWebhookRepository(
     },
 
     async markDeliverySucceeded(input) {
-      const result = await pool.query(
+      const result = await loopQuery(
         `
           UPDATE webhook_delivery
           SET status = 'succeeded',
@@ -703,7 +771,7 @@ export function createPostgresWebhookRepository(
     },
 
     async markDeliveryFailed(input) {
-      const result = await pool.query(
+      const result = await loopQuery(
         `
           UPDATE webhook_delivery
           SET status = CASE WHEN $5::timestamptz IS NULL THEN 'failed' ELSE 'pending' END,
@@ -846,6 +914,10 @@ function mapEndpointWithLastDeliveryRow(
             lastResponseStatus: row.last_delivery_last_response_status,
             status: row.last_delivery_status,
           },
+    overdueDeliveries: {
+      count: row.overdue_delivery_count,
+      oldestDueAt: row.oldest_overdue_due_at,
+    },
   };
 }
 

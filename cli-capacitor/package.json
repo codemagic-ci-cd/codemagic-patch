@@ -1,6 +1,6 @@
 {
   "name": "@codemagic/capacitor-patch-cli",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Codemagic Patch CLI for publishing over-the-air updates of Capacitor / Ionic apps",
   "license": "Apache-2.0",
   "repository": {
@@ -33,12 +33,14 @@
     "dist"
   ],
   "dependencies": {
-    "fflate": "^0.8.2"
+    "fflate": "^0.8.3",
+    "yauzl": "3.4.0"
   },
   "devDependencies": {
     "@babel/parser": "^7.29.7",
     "@codemagic/patch-server": "workspace:*",
     "@codemagic/patch-shared": "workspace:*",
+    "bplist-parser": "0.5.0",
     "esbuild": "^0.25.0",
     "eslint": "^9.36.0",
     "fast-xml-parser": "^5.0.0",

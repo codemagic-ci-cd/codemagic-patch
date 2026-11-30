@@ -88,11 +88,13 @@ export function readBucketDay(bucket: Record<string, unknown>): string {
  * per-release series the JSON output carries (they have no table of their
  * own), and the binary versions that reported in the range, which are the
  * values the filter flags take. A server without `summary` gets no summary
- * lines rather than locally computed ones.
+ * lines rather than locally computed ones. `refreshed_at`, when set, says how
+ * old the precomputed recent days are.
  */
 export function renderDeploymentTimeseriesNote(
   result: unknown,
   palette: Palette,
+  now: number,
 ): string {
   if (!isRecord(result)) {
     return "";
@@ -141,7 +143,29 @@ export function renderDeploymentTimeseriesNote(
     );
   }
 
+  const refreshedAt =
+    typeof result.refreshed_at === "string" ? Date.parse(result.refreshed_at) : NaN;
+
+  if (!Number.isNaN(refreshedAt)) {
+    lines.push(
+      `Recent days are precomputed: the latest ${formatAgo(now - refreshedAt)}, the others within the last 3 hours.`,
+    );
+  }
+
   return lines.length === 0
     ? ""
     : `\n${lines.map((line) => palette.dim(line)).join("\n")}\n`;
+}
+
+/** "less than a minute ago", "4 min ago", "3 hours ago". */
+export function formatAgo(ms: number): string {
+  const minutes = Math.floor(ms / 60_000);
+  if (minutes < 1) {
+    return "less than a minute ago";
+  }
+  if (minutes < 60) {
+    return `${String(minutes)} min ago`;
+  }
+  const hours = Math.floor(minutes / 60);
+  return hours === 1 ? "1 hour ago" : `${String(hours)} hours ago`;
 }

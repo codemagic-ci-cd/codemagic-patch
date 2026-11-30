@@ -23,9 +23,21 @@ final class CodemagicPatchManifestClient {
     private struct HttpBody {
         let status: Int
         let body: String?
+        /// SHA-256 of the body bytes as received, before decoding; nil for a non-`2xx`.
+        let bodySha256: String?
+
+        var isSuccess: Bool { (200...299).contains(status) }
+    }
+
+    /// What the embedded-manifest memory of one fetch is recorded and looked up under.
+    private struct MemoryKey {
+        let deploymentKey: String
+        let binaryVersion: String
+        let clearGeneration: Int
     }
 
     private let config: CodemagicPatchConfig
+    private let storage: CodemagicPatchStorage
     private let session: URLSession
     private let scheduleMetaFetch: (@escaping () -> Void) -> Void
 
@@ -34,12 +46,14 @@ final class CodemagicPatchManifestClient {
     /// which nothing else exposes — see CodemagicPatchManifestClientTests.swift.
     init(
         config: CodemagicPatchConfig,
+        storage: CodemagicPatchStorage,
         session: URLSession = .shared,
         scheduleMetaFetch: @escaping (@escaping () -> Void) -> Void = { fetch in
             DispatchQueue.global(qos: .utility).async { fetch() }
         }
     ) {
         self.config = config
+        self.storage = storage
         self.session = session
         self.scheduleMetaFetch = scheduleMetaFetch
     }
@@ -48,16 +62,26 @@ final class CodemagicPatchManifestClient {
     /// (`{deploymentKey}/{binaryVersion}/{runningPackageHash}/manifest.json`) when a
     /// package is currently running; on a 404 there (or when there is no running
     /// package to try a primary path for at all), fall back to
-    /// `{deploymentKey}/{binaryVersion}/manifest.json`. `meta.json` is fetched in
-    /// parallel and is informational only — any failure there yields `nil` and never
-    /// fails or delays this call (`PROTOCOL-CONFORMANCE.md` M5).
-    func fetchManifest(binaryVersion: String, runningPackageHash: String?) throws -> Result {
+    /// `{deploymentKey}/{binaryVersion}/manifest.json`. On the embedded bundle with a
+    /// usable embedded hash, the primary path is asked at that hash, unless the memory
+    /// says it was missing and the binary-version answer has not changed since.
+    /// `meta.json` is fetched in parallel and is informational only — any failure there
+    /// yields `nil` and never fails or delays this call (`PROTOCOL-CONFORMANCE.md` M5).
+    /// `deploymentKey` replaces the configured key for this fetch and its memory.
+    func fetchManifest(
+        binaryVersion: String,
+        runningPackageHash: String?,
+        embeddedPackageHash: String? = nil,
+        deploymentKey: String? = nil
+    ) throws -> Result {
+        let clearGeneration = storage.currentClearGeneration
         let base = config.downloadBaseUrl.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        let deploymentKey = config.deploymentKey
-        let fallbackPath = "/\(deploymentKey)/\(binaryVersion)/manifest.json"
-        let primaryPath = runningPackageHash.map { "/\(deploymentKey)/\(binaryVersion)/\($0)/manifest.json" }
+        let deploymentKey = deploymentKey ?? config.deploymentKey
+        let fallbackUrl = "\(base)/\(deploymentKey)/\(binaryVersion)/manifest.json"
         let metaUrl = "\(base)/\(deploymentKey)/meta.json"
-        let candidateUrl = "\(base)\(primaryPath ?? fallbackPath)"
+        func primaryUrl(_ hash: String) -> String {
+            "\(base)/\(deploymentKey)/\(binaryVersion)/\(hash)/manifest.json"
+        }
 
         var metaResult: HttpBody?
         let metaGroup = DispatchGroup()
@@ -67,18 +91,22 @@ final class CodemagicPatchManifestClient {
             metaGroup.leave()
         }
 
-        let candidate = try requestSync(candidateUrl)
-
         let selected: HttpBody
         let source: String
-        if primaryPath != nil, candidate.status == 404 {
-            selected = try requestSync("\(base)\(fallbackPath)")
-            source = "binary-version"
-        } else if primaryPath != nil {
-            selected = candidate
-            source = "running-package"
+        if let runningPackageHash {
+            let candidate = try requestSync(primaryUrl(runningPackageHash))
+            (selected, source) = candidate.status == 404
+                ? (try requestSync(fallbackUrl), "binary-version")
+                : (candidate, "running-package")
+        } else if let embeddedPackageHash {
+            (selected, source) = try fetchAtEmbeddedHash(
+                embeddedPackageHash,
+                primaryUrl: primaryUrl(embeddedPackageHash),
+                fallbackUrl: fallbackUrl,
+                memoryKey: MemoryKey(deploymentKey: deploymentKey, binaryVersion: binaryVersion, clearGeneration: clearGeneration)
+            )
         } else {
-            selected = candidate
+            selected = try requestSync(fallbackUrl)
             source = "binary-version"
         }
 
@@ -106,7 +134,7 @@ final class CodemagicPatchManifestClient {
         if selected.status == 404 {
             return Result(status: "not-found", source: "binary-version", manifestJson: nil, metaJson: metaJson)
         }
-        guard (200...299).contains(selected.status) else {
+        guard selected.isSuccess else {
             throw CodemagicPatchFailure.httpError(
                 status: selected.status,
                 message: "manifest fetch failed with HTTP \(selected.status)"
@@ -115,7 +143,64 @@ final class CodemagicPatchManifestClient {
         return Result(status: "ok", source: source, manifestJson: selected.body, metaJson: metaJson)
     }
 
-    private func requestSync(_ urlString: String) throws -> HttpBody {
+    /// A `404` or `403` at the embedded hash means no manifest there; only this request
+    /// reads a `403` that way.
+    private func fetchAtEmbeddedHash(
+        _ embeddedPackageHash: String,
+        primaryUrl: String,
+        fallbackUrl: String,
+        memoryKey: MemoryKey
+    ) throws -> (HttpBody, String) {
+        let memory = storage.readEmbeddedManifestMemory().flatMap {
+            $0.isFor(
+                deploymentKey: memoryKey.deploymentKey,
+                binaryVersion: memoryKey.binaryVersion,
+                embeddedPackageHash: embeddedPackageHash
+            ) ? $0 : nil
+        }
+
+        if let memory {
+            let fallback = try requestSync(fallbackUrl)
+            if memory.sameAnswer(status: fallback.status, bodySha256: fallback.bodySha256) {
+                return (fallback, "binary-version")
+            }
+            // The binary-version answer is already in hand: a failed request at the hash must
+            // not lose it. The memory stays, so the next check asks at the hash again.
+            guard let primary = try? requestSync(primaryUrl, missingStatuses: [403, 404]) else {
+                return (fallback, "binary-version")
+            }
+            if primary.isSuccess {
+                storage.deleteEmbeddedManifestMemory(ifClearGeneration: memoryKey.clearGeneration)
+                return (primary, "embedded-package")
+            }
+            remember(fallback, embeddedPackageHash: embeddedPackageHash, memoryKey: memoryKey)
+            return (fallback, "binary-version")
+        }
+
+        let primary = try requestSync(primaryUrl, missingStatuses: [403, 404])
+        if primary.isSuccess {
+            return (primary, "embedded-package")
+        }
+        let fallback = try requestSync(fallbackUrl)
+        remember(fallback, embeddedPackageHash: embeddedPackageHash, memoryKey: memoryKey)
+        return (fallback, "binary-version")
+    }
+
+    private func remember(_ fallback: HttpBody, embeddedPackageHash: String, memoryKey: MemoryKey) {
+        storage.writeEmbeddedManifestMemory(
+            CodemagicPatchEmbeddedManifestMemory(
+                deploymentKey: memoryKey.deploymentKey,
+                binaryVersion: memoryKey.binaryVersion,
+                embeddedPackageHash: embeddedPackageHash,
+                status: fallback.status,
+                bodySha256: fallback.bodySha256
+            ),
+            ifClearGeneration: memoryKey.clearGeneration
+        )
+    }
+
+    /// Any `2xx` and the `missingStatuses` are answers; every other status throws.
+    private func requestSync(_ urlString: String, missingStatuses: Set<Int> = [404]) throws -> HttpBody {
         guard let url = URL(string: urlString) else {
             throw CodemagicPatchFailure.httpError(status: 0, message: "invalid manifest URL: \(urlString)")
         }
@@ -133,8 +218,8 @@ final class CodemagicPatchManifestClient {
                 return
             }
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-            if status == 404 {
-                httpBody = HttpBody(status: status, body: nil)
+            if missingStatuses.contains(status) {
+                httpBody = HttpBody(status: status, body: nil, bodySha256: nil)
                 return
             }
             if !(200...299).contains(status) {
@@ -144,7 +229,15 @@ final class CodemagicPatchManifestClient {
                 )
                 return
             }
-            httpBody = HttpBody(status: status, body: data.flatMap { String(data: $0, encoding: .utf8) })
+            // Decoded with replacement, so a `2xx` always has a manifest string; the
+            // digest is of the bytes as received.
+            let bytes = data ?? Data()
+            httpBody = HttpBody(
+                status: status,
+                // swiftlint:disable:next optional_data_string_conversion
+                body: String(decoding: bytes, as: UTF8.self),
+                bodySha256: CodemagicPatchEmbeddedManifestMemory.sha256Hex(bytes)
+            )
         }.resume()
 
         semaphore.wait()

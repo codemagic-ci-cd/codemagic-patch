@@ -122,20 +122,6 @@ export async function probeOpaqueUrl(
   }
 }
 
-/**
- * Card pill: DB readiness plus the server-side download-origin probe. A
- * `skipped` download probe (loopback origin) is not a failure.
- */
-export function healthReadyState(input: {
-  databaseOk: boolean;
-  downloadUrl: ServerStatusProbe<ServerStatusDownloadUrl>;
-}): "not-ready" | "ready" {
-  if (!input.databaseOk) {
-    return "not-ready";
-  }
-  return input.downloadUrl.status === "error" ? "not-ready" : "ready";
-}
-
 /** Download URL row label from the server-side probe envelope. */
 export function downloadUrlLabel(
   probe: ServerStatusProbe<ServerStatusDownloadUrl>,

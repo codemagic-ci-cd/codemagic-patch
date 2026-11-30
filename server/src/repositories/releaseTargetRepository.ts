@@ -31,6 +31,7 @@ type PersistPendingTargetsResult =
 export interface PersistPendingReleaseTargetsOptions {
   inferredFingerprint?: {
     binaryVersion: string;
+    engine?: string | null;
     fingerprint: string;
     inferredFromReleaseId: ReleaseId;
   };
@@ -44,7 +45,18 @@ export interface ReleaseTargetRepository {
     targets: ResolvedTarget[],
     options?: PersistPendingReleaseTargetsOptions,
   ): Promise<PersistPendingTargetsResult>;
+  /** Records embedded hashes the job plans a manifest for; existing rows are kept. */
+  recordEmbeddedHashes(
+    jobId: ReleaseJobId,
+    claimGeneration: number,
+    hashes: ReadonlyArray<{ binaryVersion: string; packageHash: string }>,
+    options?: { now?: Date },
+  ): Promise<RecordEmbeddedHashesResult>;
 }
+
+type RecordEmbeddedHashesResult =
+  | { outcome: "updated" }
+  | { outcome: "not_updated"; reason: PersistFailureReason };
 
 export function createPostgresReleaseTargetRepository(
   pool: DatabasePool | Pool,
@@ -84,9 +96,12 @@ export function createPostgresReleaseTargetRepository(
                 deployment_id,
                 binary_version,
                 fingerprint,
+                source,
+                engine,
                 inferred_from_release_id,
-                created_at
-              ) VALUES ($1, $2, $3, $4, $5, $6)
+                created_at,
+                updated_at
+              ) VALUES ($1, $2, $3, $4, 'inferred', $5, $6, $7, $7)
               ON CONFLICT (deployment_id, binary_version) DO NOTHING
             `,
             [
@@ -94,6 +109,7 @@ export function createPostgresReleaseTargetRepository(
               claim.jobRow.deployment_id,
               options.inferredFingerprint.binaryVersion,
               options.inferredFingerprint.fingerprint,
+              options.inferredFingerprint.engine ?? null,
               options.inferredFingerprint.inferredFromReleaseId,
               now,
             ],
@@ -185,6 +201,39 @@ export function createPostgresReleaseTargetRepository(
           reconcileGeneration: nextGeneration,
           targets: insertedTargets.rows.map(mapReleaseTargetRow),
         };
+      });
+    },
+
+    async recordEmbeddedHashes(jobId, claimGeneration, hashes, options = {}) {
+      const now = options.now ?? new Date();
+
+      return withTransaction(pool, async (client) => {
+        const claim = await lockOwnedRunningJob(client, jobId, claimGeneration);
+        if ("outcome" in claim) {
+          return claim;
+        }
+
+        await client.query(
+          `
+            INSERT INTO binary_version_embedded_hash (
+              deployment_id,
+              binary_version,
+              package_hash,
+              created_at
+            )
+            SELECT $1, t.binary_version, t.package_hash, $4
+            FROM unnest($2::text[], $3::text[]) AS t(binary_version, package_hash)
+            ON CONFLICT DO NOTHING
+          `,
+          [
+            claim.jobRow.deployment_id,
+            hashes.map((hash) => hash.binaryVersion),
+            hashes.map((hash) => hash.packageHash),
+            now,
+          ],
+        );
+
+        return { outcome: "updated" as const };
       });
     },
   };

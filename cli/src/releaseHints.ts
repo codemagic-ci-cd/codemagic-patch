@@ -20,6 +20,10 @@ export function deriveProblemHint(problem: ProblemDetails): string | null {
       return activeReleaseJobHint(problem);
     case "release-conflict":
       return ACTIVE_ROLLOUT_HINT;
+    case "binary-version-conflict":
+      return problem.reason === "platform_differs" ? otherPlatformHint(problem) : null;
+    case "last-owner":
+      return "A team keeps at least one owner. Make another member an owner first with `cmpatch member add --email <email> --role owner` (or `cmpatch member update`), then retry.";
     default:
       return null;
   }
@@ -31,6 +35,13 @@ const ACTIVE_ROLLOUT_HINT = [
   "or stop it with `cmpatch release disable --release-id <release-id>`, then retry this command.",
   "`cmpatch release list` for this deployment shows which release is rolling out.",
 ].join(" ");
+
+/** The deployment holds a registered build of the other platform; `--force` does not lift that. */
+function otherPlatformHint(problem: ProblemDetails): string {
+  const deployment = readString(problem.stored, "deployment_id") ?? "<deployment-id>";
+  const version = readString(problem, "stored_binary_version") ?? "<version>";
+  return `iOS and Android builds go to separate apps: check --app and --deployment. If the stored entry is the mistake, remove it with \`cmpatch binary remove --deployment-id ${deployment} --target-binary-version ${version}\`.`;
+}
 
 function activeReleaseJobHint(problem: ProblemDetails): string {
   const activeJob = problem.active_job;

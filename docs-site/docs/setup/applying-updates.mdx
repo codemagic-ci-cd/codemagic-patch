@@ -82,7 +82,7 @@ Does not change behavior for `ON_NEXT_RESTART` or `IMMEDIATE`.
 
 Sync and apply behavior is client-side. The server does not push different `sync()` rules per deployment.
 
-Teams can map Staging and Production to different app builds (different deployment keys baked into native config), then branch `sync()` options on the same build-time signal that selects the deployment key:
+Teams can map Staging and Production to different app builds (different deployment keys baked into native config), then branch `sync()` options on the same build-time signal that selects the deployment key. If your app chooses a deployment at runtime by passing `deploymentKey`, pass the install options for that deployment in the same call. See [Test a release in production with selected users](/docs/using-patch/preparing-for-production#test-with-selected-users).
 
 <SdkTabs>
   <TabItem value="react-native" label="React Native">
@@ -157,7 +157,7 @@ Patch does not ship built-in prompts, splash transitions, or update dialogs. You
 
 Common hook points:
 
-- `sync()` result (`"update-installed"`, `"up-to-date"`, `"error"`) to decide whether to show messaging
+- `sync()` result status (`"update-installed"`, `"up-to-date"`, `"error"`) to decide whether to show messaging
 - progress callback (`receivedBytes`, `totalBytes`) for progress UI
 - `checkForUpdate()` + `remotePackage.releaseNotes` for "update available" text
 - `isNextVersionReady()` for "Update ready" while the current bundle keeps running

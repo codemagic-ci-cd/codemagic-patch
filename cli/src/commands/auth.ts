@@ -3,11 +3,13 @@ import { PRODUCT_NAME } from "../branding";
 import { openBrowser } from "../browserOpen";
 import {
   loadStoredCredential,
-  removeStoredCredential,
+  removeStoredCredentialOfUser,
   saveStoredCredential,
+  withCredentialStoreLock,
   type StoredCredential,
 } from "../credentialStore";
 import { generateLoginPkceMaterial } from "../loginPkce";
+import { executeLogoutAll } from "./logoutAll";
 import { startLoopbackLoginServer } from "../loopbackLoginServer";
 import { request } from "../http";
 import { isRecord } from "../output";
@@ -171,7 +173,7 @@ async function executeBrowserLogin(
         },
       ),
     );
-    await saveStoredCredential(command.serverUrl, session, { env: deps.env });
+    await saveCredentialLocked(command.serverUrl, session, deps);
     return renderLoginSuccess(session);
   } catch (error) {
     // Marks the step in flight as failed; the finally below is then a no-op,
@@ -277,14 +279,36 @@ async function executeTokenLogin(
     kind: "token",
     user,
   };
-  await saveStoredCredential(command.serverUrl, credential, { env: deps.env });
+  await saveCredentialLocked(command.serverUrl, credential, deps);
   return renderLoginSuccess(credential);
+}
+
+/**
+ * Every write to the store takes its lock: a save rewrites the whole file, so an
+ * unlocked one can undo another run's refresh-token rotation for another server,
+ * or land between another run's check and removal. Only the save is locked, not
+ * the sign-in wait before it, which can outlast the lock's stale limit.
+ */
+async function saveCredentialLocked(
+  serverUrl: string,
+  credential: StoredCredential,
+  deps: Pick<CommandDeps, "env">,
+): Promise<void> {
+  await withCredentialStoreLock({ env: deps.env }, () =>
+    saveStoredCredential(serverUrl, credential, { env: deps.env }),
+  );
 }
 
 export async function executeLogout(
   command: LogoutCommand,
   deps: CommandDeps,
-): Promise<string> {
+): Promise<unknown> {
+  // Taken before anything else: signing out everywhere shares none of what
+  // follows (see logoutAll.ts).
+  if (command.all === true) {
+    return executeLogoutAll(command, deps);
+  }
+
   const stored = await loadStoredCredential(command.serverUrl, { env: deps.env });
 
   if (!stored) {
@@ -294,7 +318,7 @@ export async function executeLogout(
   // Token logins persist a personal access token with no refresh token to revoke,
   // so logout only clears the local credential.
   if (stored.kind === "token") {
-    await removeStoredCredential(command.serverUrl, { env: deps.env });
+    await removeStoredCredentialOfUser(command.serverUrl, stored.user.id, { env: deps.env });
     return `Logged out ${stored.user.email} (${stored.user.id})`;
   }
 
@@ -317,7 +341,7 @@ export async function executeLogout(
       revocationError = error;
     }
   } finally {
-    await removeStoredCredential(command.serverUrl, { env: deps.env });
+    await removeStoredCredentialOfUser(command.serverUrl, stored.user.id, { env: deps.env });
   }
 
   if (revocationError) {

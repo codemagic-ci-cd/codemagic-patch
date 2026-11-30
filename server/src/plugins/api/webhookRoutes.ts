@@ -298,8 +298,9 @@ export function registerWebhookRoutes(
         ...input.value,
         webhookId: request.params.webhookId,
       });
+      const now = new Date();
       return {
-        deliveries: result.deliveries.map(toWebhookDeliveryWire),
+        deliveries: result.deliveries.map((delivery) => toWebhookDeliveryWire(delivery, now)),
         total: result.total,
       };
     },

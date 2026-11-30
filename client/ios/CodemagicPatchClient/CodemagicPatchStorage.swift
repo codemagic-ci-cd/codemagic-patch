@@ -6,6 +6,14 @@ final class CodemagicPatchStorage {
 
   let root: URL
 
+  /// Advanced by `clearUpdatesForTests()`, so work started before a clear writes
+  /// nothing after it. Read and written on the I/O queue only.
+  private(set) var clearGeneration = 0
+
+  func advanceClearGeneration() {
+    clearGeneration &+= 1
+  }
+
   private init() {
     let documents = FileManager.default
       .urls(for: .documentDirectory, in: .userDomainMask).first!
@@ -57,13 +65,18 @@ final class CodemagicPatchStorage {
     return readJson("packages/\(packageHash)/update.json")
   }
 
+  func bootEligibility(packageHash: String, binaryVersion: String) -> CodemagicPatchBootEligibility {
+    guard CodemagicPatchStorage.isSafePackageHash(packageHash) else { return .identityMismatch }
+    return codemagicPatchBootEligibility(
+      metadata: readJson("packages/\(packageHash)/update.json"),
+      packageHash: packageHash,
+      binaryVersion: binaryVersion,
+      buildTime: { CodemagicPatchBuildRecord.buildTime }
+    )
+  }
+
   func metadataMatchesBinary(packageHash: String, binaryVersion: String) -> Bool {
-    guard CodemagicPatchStorage.isSafePackageHash(packageHash),
-          let metadata = readJson("packages/\(packageHash)/update.json") else {
-      return false
-    }
-    return metadata["package_hash"] as? String == packageHash &&
-      metadata["binary_version"] as? String == binaryVersion
+    bootEligibility(packageHash: packageHash, binaryVersion: binaryVersion) == .eligible
   }
 
   // MARK: - Writes
@@ -239,4 +252,68 @@ final class CodemagicPatchStorage {
       userInfo: [NSLocalizedDescriptionKey: message]
     )
   }
+}
+
+enum CodemagicPatchBootEligibility {
+  case eligible
+  /// `update.json` is missing or names another package hash or binary version.
+  case identityMismatch
+  /// Released before this build, or, with no release time, installed by another build.
+  case olderThanBuild
+}
+
+/// Whether an installed package may still boot on this binary. `buildTime` is
+/// read once the package hash and binary version match.
+func codemagicPatchBootEligibility(
+  metadata: [String: Any]?,
+  packageHash: String,
+  binaryVersion: String,
+  buildTime: () -> Int64?
+) -> CodemagicPatchBootEligibility {
+  guard let metadata = metadata,
+        metadata["package_hash"] as? String == packageHash,
+        metadata["binary_version"] as? String == binaryVersion else {
+    return .identityMismatch
+  }
+  guard let builtAt = buildTime() else { return .eligible }
+  let eligible: Bool
+  if let releasedAt = CodemagicPatchUtil.positiveMillis(metadata["released_at_ms"]) {
+    eligible = releasedAt >= builtAt
+  } else {
+    eligible = CodemagicPatchUtil.positiveMillis(metadata["installed_by_build_time_ms"]) == builtAt
+  }
+  return eligible ? .eligible : .olderThanBuild
+}
+
+/// The state left at boot once ineligible packages are dropped. An identity
+/// mismatch on any pointer empties it; an age failure drops that pointer only
+/// (`current` takes `previous` with it, `pending` its launch tracking).
+func codemagicPatchPruneBootState(
+  _ state: CodemagicPatchState,
+  eligibility: (String) -> CodemagicPatchBootEligibility
+) -> CodemagicPatchState {
+  var verdicts: [String: CodemagicPatchBootEligibility] = [:]
+  for hash in state.packageHashes where verdicts[hash] == nil {
+    verdicts[hash] = eligibility(hash)
+  }
+  if verdicts.values.contains(.identityMismatch) {
+    return CodemagicPatchState()
+  }
+  let failing = Set(verdicts.filter { $0.value != .eligible }.keys)
+  let previousFails = state.previous.map { failing.contains($0.packageHash) } ?? false
+  let currentFails = state.current.map { failing.contains($0.packageHash) } ?? false
+  let pendingFails = state.pending.map { failing.contains($0.packageHash) } ?? false
+
+  var pruned = state
+  if previousFails || currentFails {
+    pruned.previous = nil
+  }
+  if currentFails {
+    pruned.current = nil
+  }
+  if pendingFails {
+    pruned.pending = nil
+    pruned.clearPendingLaunchTracking()
+  }
+  return pruned
 }

@@ -1,6 +1,8 @@
 // Build metadata (`CodemagicPatchBuild.json`) parser — specs/build-metadata.md
 // §3 (schema) and §4.3/§4.4 (path validation). The store-artifact reader and
-// every consumer in the CLI or the server use it. The SDK writer carries no
+// every consumer in the CLI or the server use it. `@codemagic/patch-shared/
+// build-metadata` is this file alone, for a consumer that reads a record from a
+// project and has no use for the reader's archive decoders. The SDK writer carries no
 // copy: its tests run what it writes through this parser and write the valid
 // records of shared/test-vectors/build-metadata/ byte for byte.
 
@@ -19,8 +21,13 @@ export const BUILD_METADATA_SCHEMA_VERSION = 1;
 export const BUILD_METADATA_MAX_PATH_BYTES = 512;
 export const BUILD_METADATA_MAX_PATH_SEGMENT_BYTES = MAX_ARCHIVE_PATH_SEGMENT_BYTES;
 
+/** The last instant an ISO 8601 date (an ECMAScript Date) can express, in Unix milliseconds. */
+export const BUILD_METADATA_MAX_BUILD_TIME = 8_640_000_000_000_000;
+
 export type BuildMetadataV1 = {
   schemaVersion: 1;
+  /** Unix milliseconds when the writer last wrote the record; null when the record has none. */
+  buildTime: number | null;
   fingerprint: string | null;
   engine: string | null;
   embeddedPackageHash: string | null;
@@ -36,13 +43,20 @@ export type BuildMetadataV1 = {
 export type BuildMetadataLayout = {
   /** Metadata file, relative to the application root. */
   metadataPath: string;
+  /** Root of the embedded tree, relative to the application root: "" or a path ending in "/". */
+  payloadRoot: string;
   /**
    * What `embeddedFiles` may list, relative to the payload root (§4.2): an
    * entry ending in "/" admits every path below it, any other entry admits
-   * exactly that path.
+   * exactly that path, and "all" admits every path.
    */
-  includedPaths: readonly string[];
-  /** Paths a non-null `embeddedFiles` must contain (the RN bundle file). */
+  includedPaths: readonly string[] | "all";
+  /**
+   * Paths `embeddedFiles` never lists although `includedPaths` admits them:
+   * the metadata file of a layout that keeps it inside the payload root.
+   */
+  excludedPaths: readonly string[];
+  /** Paths a non-null `embeddedFiles` must contain (the RN bundle file, the web entry file). */
   requiredPaths: readonly string[];
 };
 
@@ -51,15 +65,56 @@ export const REACT_NATIVE_BUILD_METADATA_LAYOUTS: Readonly<
   Record<"android" | "ios", BuildMetadataLayout>
 > = {
   android: {
+    excludedPaths: [],
     includedPaths: ["index.android.bundle"],
     metadataPath: `assets/${BUILD_METADATA_FILE_NAME}`,
+    payloadRoot: "assets/",
     requiredPaths: ["index.android.bundle"],
   },
   ios: {
+    excludedPaths: [],
     includedPaths: ["main.jsbundle", "assets/"],
     metadataPath: BUILD_METADATA_FILE_NAME,
+    payloadRoot: "",
     requiredPaths: ["main.jsbundle"],
   },
+};
+
+/** The file a Capacitor WebView loads first from its web directory. */
+const CAPACITOR_WEB_ENTRY_FILE = "index.html";
+
+/**
+ * The fixed Capacitor layout (specs/build-metadata.md §2, §4.2). The payload
+ * root is the web directory (`public/`), and the metadata file sits at its
+ * root, so that one path is excluded from the tree.
+ */
+export const CAPACITOR_BUILD_METADATA_LAYOUTS: Readonly<
+  Record<"android" | "ios", BuildMetadataLayout>
+> = {
+  android: {
+    excludedPaths: [BUILD_METADATA_FILE_NAME],
+    includedPaths: "all",
+    metadataPath: `assets/public/${BUILD_METADATA_FILE_NAME}`,
+    payloadRoot: "assets/public/",
+    requiredPaths: [CAPACITOR_WEB_ENTRY_FILE],
+  },
+  ios: {
+    excludedPaths: [BUILD_METADATA_FILE_NAME],
+    includedPaths: "all",
+    metadataPath: `public/${BUILD_METADATA_FILE_NAME}`,
+    payloadRoot: "public/",
+    requiredPaths: [CAPACITOR_WEB_ENTRY_FILE],
+  },
+};
+
+/** The frameworks whose layouts the parser and the reader know. */
+export type BuildMetadataFramework = "capacitor" | "react-native";
+
+export const BUILD_METADATA_LAYOUTS: Readonly<
+  Record<BuildMetadataFramework, Readonly<Record<"android" | "ios", BuildMetadataLayout>>>
+> = {
+  capacitor: CAPACITOR_BUILD_METADATA_LAYOUTS,
+  "react-native": REACT_NATIVE_BUILD_METADATA_LAYOUTS,
 };
 
 /** Which rule a malformed file broke (specs/build-metadata.md §3.3). */
@@ -71,6 +126,7 @@ export type BuildMetadataRule =
   | "duplicate-member"
   | "missing-field"
   | "unsupported-schema-version"
+  | "invalid-build-time"
   | "invalid-fingerprint"
   | "invalid-engine"
   | "invalid-embedded-package-hash"
@@ -96,15 +152,17 @@ export class BuildMetadataError extends Error {
   }
 }
 
-const DEFINED_MEMBERS = [
+const REQUIRED_MEMBERS = [
   "schemaVersion",
   "fingerprint",
   "engine",
   "embeddedPackageHash",
   "embeddedFiles",
 ] as const;
+const DEFINED_MEMBERS: readonly string[] = [...REQUIRED_MEMBERS, "buildTime"];
 
 const LOWER_HEX = /^[0-9a-f]+$/;
+const BUILD_TIME_LITERAL = /^[1-9][0-9]{0,15}$/;
 const PACKAGE_HASH = /^[0-9a-f]{64}$/;
 const utf8Encoder = new TextEncoder();
 /** Room for any path within the producer limit, so a legal path is shown whole. */
@@ -143,18 +201,18 @@ export function parseBuildMetadata(
 
   // JSON.parse keeps the last of repeated names, so the repeat check has to
   // read the member list from the text itself (§3.4 rule 4).
-  const seen = new Set<string>();
-  for (const name of topLevelMemberNames(text)) {
-    if ((DEFINED_MEMBERS as readonly string[]).includes(name)) {
-      if (seen.has(name)) {
-        throw new BuildMetadataError("duplicate-member", `"${name}" occurs more than once`);
+  const seen = new Map<string, string>();
+  for (const member of topLevelMembers(text)) {
+    if (DEFINED_MEMBERS.includes(member.name)) {
+      if (seen.has(member.name)) {
+        throw new BuildMetadataError("duplicate-member", `"${member.name}" occurs more than once`);
       }
-      seen.add(name);
+      seen.set(member.name, member.value);
     }
   }
 
   const record = value as Record<string, unknown>;
-  for (const name of DEFINED_MEMBERS) {
+  for (const name of REQUIRED_MEMBERS) {
     if (!Object.prototype.hasOwnProperty.call(record, name)) {
       throw new BuildMetadataError("missing-field", `required field "${name}" is missing`);
     }
@@ -165,6 +223,22 @@ export function parseBuildMetadata(
       "unsupported-schema-version",
       `schemaVersion must be the number 1, got ${describeValue(record.schemaVersion)}`,
     );
+  }
+
+  // Optional: absent in records written by SDK 0.8.x. Present, even as null, it
+  // must be valid. The literal is checked as written (§3.1 rule 6) so that the
+  // SDK's on-device readers, which scan the text, accept the same records.
+  let buildTime: number | null = null;
+  const buildTimeLiteral = seen.get("buildTime");
+  if (buildTimeLiteral !== undefined) {
+    const value = BUILD_TIME_LITERAL.test(buildTimeLiteral) ? Number(buildTimeLiteral) : 0;
+    if (value < 1 || value > BUILD_METADATA_MAX_BUILD_TIME) {
+      throw new BuildMetadataError(
+        "invalid-build-time",
+        `buildTime must be Unix milliseconds written as a positive integer no greater than ${BUILD_METADATA_MAX_BUILD_TIME}, got ${describeValue(record.buildTime)}`,
+      );
+    }
+    buildTime = value;
   }
 
   const fingerprint = record.fingerprint;
@@ -217,6 +291,7 @@ export function parseBuildMetadata(
   }
 
   return {
+    buildTime,
     embeddedFiles,
     embeddedPackageHash: embeddedPackageHash as string | null,
     engine: engine as string | null,
@@ -345,12 +420,19 @@ function describeUnsafePath(path: string): string | null {
 }
 
 /** package_hash_v1 ignore rules (server/specs/codemagic_patch_package_hash.md). */
-function isIgnoredByPackageHash(path: string): boolean {
+export function isIgnoredByPackageHash(path: string): boolean {
   const segments = path.split("/");
   return segments[0] === "__MACOSX" || segments.includes(".DS_Store");
 }
 
-function isInsideLayout(path: string, layout: BuildMetadataLayout): boolean {
+/** Whether the layout's tree admits `path`, relative to the payload root (§4.2). */
+export function isInsideLayout(path: string, layout: BuildMetadataLayout): boolean {
+  if (layout.excludedPaths.includes(path)) {
+    return false;
+  }
+  if (layout.includedPaths === "all") {
+    return true;
+  }
   return layout.includedPaths.some((included) =>
     included.endsWith("/") ? path.startsWith(included) : path === included,
   );
@@ -383,32 +465,33 @@ function isWellFormedUnicode(value: string): boolean {
 }
 
 /**
- * Decoded names of the top-level members of a JSON object, in document order,
- * repeats included. Only called on text JSON.parse has accepted, so it can
- * scan without re-validating; it is iterative so deep nesting in an unknown
- * member cannot exhaust the stack.
+ * The top-level members of a JSON object, in document order, repeats included:
+ * the decoded name and the value's text as written. Only called on text
+ * JSON.parse has accepted, so it can scan without re-validating; it is
+ * iterative so deep nesting in an unknown member cannot exhaust the stack.
  */
-function topLevelMemberNames(text: string): string[] {
-  const names: string[] = [];
+function topLevelMembers(text: string): { name: string; value: string }[] {
+  const members: { name: string; value: string }[] = [];
   let index = skipWhitespace(text, 0);
   if (text[index] !== "{") {
-    return names;
+    return members;
   }
   index = skipWhitespace(text, index + 1);
   if (text[index] === "}") {
-    return names;
+    return members;
   }
 
   for (;;) {
     index = skipWhitespace(text, index);
     const end = skipString(text, index);
-    names.push(JSON.parse(text.slice(index, end)) as string);
+    const name = JSON.parse(text.slice(index, end)) as string;
     index = skipWhitespace(text, end);
     index = skipWhitespace(text, index + 1); // past ":"
-    index = skipValue(text, index);
-    index = skipWhitespace(text, index);
+    const valueEnd = skipValue(text, index);
+    members.push({ name, value: text.slice(index, valueEnd) });
+    index = skipWhitespace(text, valueEnd);
     if (text[index] !== ",") {
-      return names;
+      return members;
     }
     index += 1;
   }

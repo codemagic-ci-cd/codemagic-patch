@@ -17,6 +17,11 @@ export interface StartServerOptions
    * without re-implementing the runtime-to-app wiring.
    */
   decorateRuntime?: (runtime: ServerRuntime) => ServerRuntime;
+  /** Register embedder-owned routes before the app starts listening. */
+  registerRoutes?: (
+    app: FastifyInstance,
+    runtime: ServerRuntime,
+  ) => void | Promise<void>;
   /** pino-compatible logger shared by HTTP and runtime logging. */
   loggerInstance?: FastifyBaseLogger;
 }
@@ -29,6 +34,7 @@ export async function startServer(
   // LOGGER=false silences it via pino's "silent" level.
   const {
     decorateRuntime,
+    registerRoutes,
     loggerInstance: providedLoggerInstance,
     ...runtimeOptions
   } = options;
@@ -62,6 +68,7 @@ export async function startServer(
     deploymentFailureEventsHandler: runtime.deploymentFailureEventsHandler,
     deploymentMetricsHandler: runtime.deploymentMetricsHandler,
     deploymentMonthlyActiveDevicesHandler: runtime.deploymentMonthlyActiveDevicesHandler,
+    rollbackPreviewHandler: runtime.rollbackPreviewHandler,
     deploymentRollbackHandler: runtime.deploymentRollbackHandler,
     deploymentTimeseriesHandler: runtime.deploymentTimeseriesHandler,
     deploymentUpdateHandler: runtime.deploymentUpdateHandler,
@@ -102,14 +109,17 @@ export async function startServer(
     releaseReadHandler: runtime.releaseReadHandler,
     releaseUploadStorage: runtime.releaseUploadStorage,
     sdkConfig: {
+      apiUrl: config.publicApiUrl,
       downloadBaseUrl: config.publicBaseUrl,
     },
     serverStatusHandler: runtime.serverStatusHandler,
+    slackConnectionHandlers: runtime.slackConnectionHandlers,
     teamAppsListHandler: runtime.teamAppsListHandler,
     teamCreateHandler: runtime.teamCreateHandler,
     teamListHandler: runtime.teamListHandler,
     teamReadHandler: runtime.teamReadHandler,
     userProfileHandler: runtime.userProfileHandler,
+    binaryVersionHandlers: runtime.binaryVersionHandlers,
     webhookHandlers: runtime.webhookHandlers,
     workerReconcileHandler: runtime.workerReconcileHandler,
     workerSharedSecret: config.workerSharedSecret,
@@ -121,6 +131,7 @@ export async function startServer(
     });
 
     await runtime.start();
+    await registerRoutes?.(app, runtime);
 
     const address = await app.listen({
       host: config.host,

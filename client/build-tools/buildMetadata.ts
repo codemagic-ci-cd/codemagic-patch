@@ -9,9 +9,13 @@
 
 export const BUILD_METADATA_FILE_NAME = "CodemagicPatchBuild.json";
 export const BUILD_METADATA_SCHEMA_VERSION = 1;
+/** The last instant an ECMAScript date can hold (§3.1 rule 6). */
+export const BUILD_METADATA_MAX_BUILD_TIME = 8_640_000_000_000_000;
 
 export type BuildMetadataV1 = {
   schemaVersion: 1;
+  /** Unix milliseconds when the writer last wrote the record (§5.1 rule 3). */
+  buildTime: number;
   fingerprint: string | null;
   engine: string | null;
   embeddedPackageHash: string | null;
@@ -44,12 +48,14 @@ export type EmbeddedPair = {
  * intentionally Metro-served development build (spec §5.2).
  */
 export function buildReactNativeRecord(input: {
+  buildTime: number;
   fingerprint: string;
   engine: string;
   embedded: EmbeddedPair | null;
 }): BuildMetadataV1 {
   return {
     schemaVersion: 1,
+    buildTime: input.buildTime,
     fingerprint: input.fingerprint,
     engine: input.engine,
     embeddedPackageHash: input.embedded?.embeddedPackageHash ?? null,
@@ -58,14 +64,16 @@ export function buildReactNativeRecord(input: {
 }
 
 /**
- * Deterministic serialization: fixed member order, two-space indentation, a
- * trailing newline. Encode the result as UTF-8 without a byte-order mark.
- * Equal records always give byte-equal output, which is what lets the writer
- * skip a rewrite when nothing changed.
+ * Deterministic serialization: fixed member order (`buildTime` second, so a
+ * streaming reader finds it early), two-space indentation, a trailing newline.
+ * Encode the result as UTF-8 without a byte-order mark. Equal records always
+ * give byte-equal output, which is what lets the writer skip a rewrite when
+ * nothing changed.
  */
 export function serializeBuildMetadata(record: BuildMetadataV1): string {
   const ordered = {
     schemaVersion: record.schemaVersion,
+    buildTime: record.buildTime,
     fingerprint: record.fingerprint,
     engine: record.engine,
     embeddedPackageHash: record.embeddedPackageHash,

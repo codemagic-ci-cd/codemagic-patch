@@ -30,7 +30,7 @@ export async function executeReleasePromote(
     deps,
     resolveOptions,
   );
-  const body: Record<string, boolean | number | string> = {
+  const body: Record<string, boolean | number | string | null> = {
     destination_deployment_id: destinationDeploymentId,
     disabled: command.disabled,
   };
@@ -62,6 +62,10 @@ export async function executeReleasePromote(
       ["rollout", String(command.rolloutPercentage)],
       ["mandatory", command.isMandatory === undefined ? undefined : String(command.isMandatory)],
       ["disabled", String(command.disabled)],
+      // Only a clear is worth a line: it replaces the inherited notes with none.
+      ...(command.releaseNotes === null
+        ? [["releaseNotes", "(cleared)"] as [string, string]]
+        : []),
     ],
     nonInteractive: command.nonInteractive === true,
     yes: command.yes === true,

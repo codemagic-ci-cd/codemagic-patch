@@ -96,6 +96,7 @@ export async function runSchemaCheck(
       connectionString: config.databaseUrl,
       connectionTimeoutMillis: timeoutMillis,
       max: config.databaseMaxConnections,
+      queryTimeoutMs: timeoutMillis,
       searchPath: config.databaseSearchPath,
     });
     try {

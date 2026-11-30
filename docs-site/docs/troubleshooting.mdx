@@ -64,6 +64,7 @@ Among other things, doctor reports:
 - A native override (`CodemagicPatchDeploymentKey` and others) that replaces the config value, or one only the build decides (a Gradle `resValue`, a product flavor, an Info.plist `$(SETTING)`). Doctor reports those as unresolved rather than guessing; pass `--platform` with `--app` and `--deployment` to check against a specific deployment
 - iOS and Android sharing one deployment key
 - A synced `capacitor.config.json` that is stale or missing (run `npx cap sync`), or a plugin missing from the synced plugin registration
+- A copied web build without its `CodemagicPatchBuild.json`, or with one that is malformed (run `npx cap sync`)
 - Web sources that never call `start()` (or `sync()` and `notifyAppReady()`), and an unbuilt `webDir`
 
 </div>
@@ -114,7 +115,7 @@ cmpatch-capacitor release list --app MyApp-iOS --deployment Staging
   </TabItem>
 </SdkTabs>
 
-When a release reports failed devices, `cmpatch release metrics --format json` counts them by reason under `failure_reasons`. `cmpatch release failures --label <label> --reason <reason>` breaks one reason down by code (for `network`, the HTTP status, or `0` when no response arrived), adding `--code <code>` shows that code's most common messages and Android exit reasons, and `--no-code` does the same for failures that reported no code. `cmpatch release failure-events` with the same `--reason` and `--code` (or `--no-code`) lists the raw events, with the device ID and message of each. For a Capacitor app, `cmpatch-capacitor` has the same commands.
+When a release reports failed devices, `cmpatch release metrics` prints failure counts by reason and a subtype breakdown table (and `--format json` includes both `failure_reasons` and `failure_subtypes`). `cmpatch release failures --label <label> --reason <reason>` breaks one reason down by code (for `network`, the HTTP status, or `0` when no response arrived), adding `--code <code>` shows that code's most common messages and Android exit reasons, and `--no-code` does the same for failures that reported no code. `cmpatch release failure-events` with the same `--reason` and `--code` (or `--no-code`) lists the raw events, with the device ID and message of each. For a Capacitor app, `cmpatch-capacitor` has the same commands.
 
 ### HTTP API spot checks
 
@@ -127,7 +128,7 @@ curl -sS https://updates.example.com/health
 curl -sS https://updates.example.com/health/ready
 ```
 
-`/health` confirms the process is up. `/health/ready` also checks Postgres and storage connectivity (returns `503` if a dependency is down).
+`/health` confirms the process is up. `/health/ready` also checks Postgres connectivity (returns `503` if the database is unreachable; it does not check storage).
 
 **Authenticated check:**
 
@@ -146,6 +147,9 @@ Use a `cm_pat_…` token from `cmpatch token create`. A `200` confirms the serve
 | `forbidden` | Token is valid but lacks permission for this resource |
 | `validation-error` | Request body or query failed validation (`errors` array has field details) |
 | `idempotency-in-progress` | A prior request with the same `Idempotency-Key` is still running, retry after `Retry-After` |
+| `platform-mismatch` | Release, binary registration, or promote targeted an app recorded for the other platform; see [Platform mismatch](#platform-mismatch) |
+| `binary-version-conflict` | Store build registration conflicts with an existing entry (different fingerprint/embedded bundle without `--force`, or `reason: "platform_differs"` when the deployment holds a build of the other platform) |
+| `service-unavailable` | Transient `503`, such as `reason: "metrics_read_timeout"` (30-second metric read limit) or a saturated metric ingest queue (`Retry-After: 5`) |
 | `not-found` | Wrong app, deployment, or release identifier |
 
 Pair API errors with [server logs](#server-logs) for the full request path on the server side.
@@ -244,13 +248,48 @@ The version is not detected automatically. Pass the installed build's `CFBundleS
 
 If you shipped a new store build but forgot to target its version, eligible devices will not receive the OTA.
 
+### Platform mismatch (`platform-mismatch`) {#platform-mismatch}
+
+A release upload, binary version registration, or promote failed with `409 platform-mismatch` (or the CLI stopped before building/uploading) because the target app records the other platform (`ios` vs `android`), or a promotion's source and destination apps record different platforms.
+
+Check each app's recorded platform and verify you targeted the right app and deployment:
+
+<SdkTabs>
+  <TabItem value="react-native" label="React Native">
+
+```bash
+cmpatch app list
+```
+
+If an app recorded the wrong platform, update or clear it (`--platform ""` leaves it not recorded):
+
+```bash
+cmpatch app setting --app MyApp-iOS --platform ios
+```
+
+  </TabItem>
+  <TabItem value="capacitor" label="Capacitor">
+
+```bash
+cmpatch-capacitor app list
+```
+
+If an app recorded the wrong platform, update or clear it (`--platform ""` leaves it not recorded):
+
+```bash
+cmpatch-capacitor app setting --app MyApp-iOS --platform ios
+```
+
+  </TabItem>
+</SdkTabs>
+
 ### Update downloaded but not visible yet
 
 With default `sync()` settings, non-mandatory releases use **`ON_NEXT_RESTART`**: the SDK can download and stage a release, but the new bundle does not run until the app process is killed and opened again.
 
 Symptoms:
 
-- Dashboard metrics show downloads, or `sync()` returns `"update-installed"`, but the UI still shows the old JS
+- Dashboard metrics show downloads, or `sync()` resolves with status `"update-installed"`, but the UI still shows the old JS
 - QA reports "OTA doesn't work" after one launch
 - Update appears only after force-quitting the app (swipe away from recents), not after backgrounding
 
@@ -367,6 +406,7 @@ Common mistakes:
 - Production key in a Staging build (or vice versa)
 - Same key shared across iOS and Android
 - Typo in `Info.plist` / `strings.xml` / Expo plugin config
+- A typo or wrong-platform key passed to `sync({ deploymentKey })`, `Patch.wrap(App, { deploymentKey })`, or `checkForUpdate(deploymentKey)`. An unknown key is not an error: the server returns 404, and `sync()` resolves with status `"up-to-date"` without logging an error. A wrong-platform key selects another app's deployment.
 
 </div>
 
@@ -378,6 +418,7 @@ Common mistakes:
 - Production key in a Staging build (or vice versa)
 - Same key shared across iOS and Android
 - Typo in `capacitor.config.ts`, or a native-resource override that does not match the intended deployment
+- A typo or wrong-platform key passed to `start({ deploymentKey })`, `sync({ deploymentKey })`, or `checkForUpdate(deploymentKey)`. An unknown key is not an error: the server returns 404, and `sync()` resolves to `"up-to-date"` without logging an error. A wrong-platform key selects another app's deployment.
 
 </div>
 
@@ -443,7 +484,34 @@ Yarn Plug'n'Play is not supported. To build without the record while you fix the
   </TabItem>
   <TabItem value="capacitor" label="Capacitor">
 
-Capacitor builds do not run the build metadata step.
+A Capacitor app has no native build step for this. From SDK 0.2.0, `npx cap sync` and `npx cap copy` write `CodemagicPatchBuild.json` into each platform's web directory (`ios/App/App/public`, `android/app/src/main/assets/public`), and the native build packages it with the web assets. When the SDK cannot write it, the command prints the cause, tagged `[codemagic-patch]`, and `npx cap sync` exits with an error:
+
+```text
+[codemagic-patch] error: could not write CodemagicPatchBuild.json for ios (app root /path/to/app): the web directory has no index.html at its root: /path/to/app/ios/App/App/public
+[codemagic-patch] error: this ios build will carry no build record. Fix the cause and run `npx cap sync` again, or set CODEMAGIC_PATCH_SKIP_BUILD_FINGERPRINT=1 to build without one.
+```
+
+<div>
+
+- **No `index.html` at the root of the web directory**: build the web app before `npx cap sync`. With `server.url` set in the Capacitor config, the SDK prints a warning instead and writes no record.
+- **`CodemagicPatchBuild.json` in your `webDir`**: the name is reserved at the root of the web build. Rename your file.
+- **A symlink in the web directory**: replace it with the file it points to.
+- **Android, a `.gz` file**: the Android build decompresses `.gz` assets and stores them without the extension. A file that is not valid gzip, or a file next to its own `.gz` form (`app.js` and `app.js.gz`), fails here as it does in Gradle.
+
+</div>
+
+An Android project that keeps web assets in another source set, such as `android/app/src/release/assets/public`, gets a warning and no record: which files a build packages then depends on its variant.
+
+`npx cap copy` prints the same errors but still exits 0; a build made after it has no record, which `cmpatch-capacitor doctor` reports. In an Nx workspace Capacitor reads its hooks from the workspace root, so add them there:
+
+```json
+{
+  "scripts": {
+    "capacitor:copy:after": "npx codemagic-patch-build-metadata",
+    "capacitor:sync:after": "npx codemagic-patch-build-metadata"
+  }
+}
+```
 
   </TabItem>
 </SdkTabs>
@@ -532,7 +600,9 @@ of them connects:
 <div>
 
 - `CodemagicPatchDeploymentKey` matches `cmpatch deployment list`
+- If the app passes `deploymentKey` at runtime, confirm the key matches `cmpatch deployment list` for this platform. If the deployment reaches this binary version through fingerprint matching, confirm the binary version is registered in that deployment. See [Test a release in production with selected users](/docs/using-patch/preparing-for-production#test-with-selected-users)
 - App binary version matches the release's target binary version
+- On React Native SDK 0.9.0+ with server 0.12.0+, the release was published **after** the installed binary was built (rebuilding the same binary version locally stamps a newer `buildTime`, so older releases are skipped — publish again after rebuilding; see [A new build of the same version](/docs/using-patch/releasing-updates#a-new-build-of-the-same-version))
 - `CodemagicPatchDownloadBaseUrl` exactly matches the server's `PUBLIC_BASE_URL`;
   only the bundled-storage default necessarily ends with `/codemagic-patch`
 - iOS and Android use separate deployment keys and apps
@@ -556,7 +626,9 @@ of them connects:
 <div>
 
 - `deploymentKey` (or a `CodemagicPatchDeploymentKey` override) matches `cmpatch-capacitor deployment list`
+- If the app passes `deploymentKey` at runtime, confirm the key matches `cmpatch-capacitor deployment list` for this platform. See [Test a release in production with selected users](/docs/using-patch/preparing-for-production#test-with-selected-users)
 - App binary version matches the release's target binary version exactly
+- On Capacitor SDK 0.2.0+ with server 0.12.0+, the release was published **after** the installed binary's web build was synced (rebuilding the web app and running `npx cap sync` stamps a newer `buildTime`, so older releases are skipped — publish again after rebuilding; see [A new build of the same version](/docs/using-patch/releasing-updates#a-new-build-of-the-same-version))
 - `downloadBaseUrl` exactly matches the server's `PUBLIC_BASE_URL`;
   only the bundled-storage default necessarily ends with `/codemagic-patch`
 - iOS and Android use separate deployment keys and apps

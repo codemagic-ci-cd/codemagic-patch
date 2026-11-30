@@ -35,8 +35,8 @@ flowchart LR
 
 <div>
 
-1. You publish a release with the CLI. It bundles your JS, resolves a target binary version, and uploads to the API, which stores the artifact and manifest in object storage.
-2. On launch (or resume), the SDK fetches the manifest from your download base URL (the storage domain, or a CDN in front of it), not the API. It downloads the new bundle (or a smaller binary patch when available) from URLs in the manifest, then swaps it in on the next restart.
+1. You register each store build (`cmpatch binary register --artifact …`) so Patch knows its native fingerprint and embedded bundle, then publish releases with the CLI. It bundles your JS, resolves a target binary version, and uploads to the API, which stores the artifact, patches, and manifest in object storage.
+2. On launch (or resume), the SDK fetches the manifest from your download base URL (the storage domain, or a CDN in front of it), not the API. It downloads the new bundle — or a smaller binary patch, including on the first update after install when the store build is registered — from URLs in the manifest, then swaps it in on the next restart.
 3. The SDK reports download/ready/applied/failure metrics to the API control plane.
 
 </div>
@@ -46,8 +46,8 @@ flowchart LR
 
 <div>
 
-1. You build the web app and publish its `webDir` (usually `www/`) with `cmpatch-capacitor release create`, specifying the target native app version. The API stores the artifact and manifest in object storage.
-2. On launch (or resume), the SDK fetches the manifest from your download base URL (the storage domain, or a CDN in front of it), not the API. It downloads the new bundle (or a smaller binary patch when available) from URLs in the manifest, then points the WebView at that directory on the next restart.
+1. You register each store build (`cmpatch-capacitor binary register --app <name> --deployment <name> --artifact …`) so Patch has its embedded web bundle, then build the web app and publish its `webDir` (usually `www/`) with `cmpatch-capacitor release create`, specifying the target native app version. The API stores the artifact, patches, and manifest in object storage.
+2. On launch (or resume), the SDK fetches the manifest from your download base URL (the storage domain, or a CDN in front of it), not the API. It downloads the new bundle — or a smaller binary patch, including on the first update after install when the store build is registered — from URLs in the manifest, then points the WebView at that directory on the next restart.
 3. The SDK reports download/ready/applied/failure metrics to the API control plane.
 
 </div>

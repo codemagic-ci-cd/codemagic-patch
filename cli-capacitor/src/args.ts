@@ -141,7 +141,7 @@ const UNSUPPORTED_FLAG_HINTS: Readonly<Record<string, string>> = {
   "--non-interactive":
     "This CLI only ever asks on a terminal; pass --yes to answer in advance (--format json never asks either).",
   "--platform":
-    "There is no platform to choose: an app is one platform, so --app (or the deployment id) already says which one the release is for.",
+    "Only `app create`, `app list`, `app setting` and `doctor` take --platform. Everywhere else the app (--app, or the deployment id) says which app the command is for, whether or not it has a platform recorded; `binary register` reads the platform from --artifact.",
   "--project-root":
     "This CLI reads no project files: pass the built web assets with --bundle-path.",
   "--sourcemap": "Source maps are not uploaded: a release is the built web assets and nothing else.",

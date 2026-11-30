@@ -7,9 +7,10 @@ import {
   type WebhookEndpointStatus,
   type WebhookReleaseEventType,
 } from "../../domain";
-import type {
-  WebhookEndpointWithLastDelivery,
-  WebhookLastDelivery,
+import {
+  isWebhookDeliveryOverdue,
+  type WebhookEndpointWithLastDelivery,
+  type WebhookLastDelivery,
 } from "../../repositories";
 import type { WebhookUrlRejection } from "../../webhooks/target";
 import {
@@ -266,7 +267,7 @@ export function createWebhookDeliveryPendingProblem(): ProblemDetails {
   });
 }
 
-export function toWebhookDeliveryWire(delivery: WebhookDelivery) {
+export function toWebhookDeliveryWire(delivery: WebhookDelivery, now: Date = new Date()) {
   return {
     attempt_count: delivery.attemptCount,
     completed_at: delivery.completedAt,
@@ -278,6 +279,7 @@ export function toWebhookDeliveryWire(delivery: WebhookDelivery) {
     last_error: delivery.lastError,
     last_response_status: delivery.lastResponseStatus,
     next_attempt_at: delivery.nextAttemptAt,
+    overdue: isWebhookDeliveryOverdue(delivery, now),
     status: delivery.status,
     webhook_id: delivery.endpointId,
   };
@@ -316,6 +318,10 @@ export function toWebhookWire(webhook: WebhookEndpointWithLastDelivery) {
   return {
     ...toWebhookEndpointWire(webhook.endpoint),
     last_delivery: webhook.lastDelivery ? toLastDeliveryWire(webhook.lastDelivery) : null,
+    overdue_deliveries: {
+      count: webhook.overdueDeliveries?.count ?? 0,
+      oldest_due_at: webhook.overdueDeliveries?.oldestDueAt ?? null,
+    },
   };
 }
 

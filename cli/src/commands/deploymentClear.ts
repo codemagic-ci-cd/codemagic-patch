@@ -21,6 +21,7 @@ export async function executeDeploymentClear(
     fields: [
       ["serverUrl", command.serverUrl],
       ["deploymentId", deploymentId],
+      ["removes", "release history, registered binary versions and their embedded bundles"],
     ],
     nonInteractive: command.nonInteractive === true,
     yes: command.yes === true,

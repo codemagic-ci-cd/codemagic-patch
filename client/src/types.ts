@@ -5,6 +5,7 @@
 export interface RemotePackage {
   packageHash: string;
   label: string;
+  /** Deployment key of the update check that returned this package. */
   deploymentKey: string;
   releaseNotes: string | null;
   isMandatory: boolean;
@@ -68,9 +69,16 @@ export type CheckFrequency =
 export interface WrapOptions extends SyncOptions {
   /** Check after mount, and optionally on foreground return. Defaults to ON_APP_START. */
   checkFrequency?: CheckFrequency;
+  /** Called with the result of every `sync()` the wrapped root starts, in release builds too. */
+  onSyncComplete?: (result: SyncResult) => void;
 }
 
 export interface SyncOptions {
+  /**
+   * Deployment key for this call. Omit to use the configured default key.
+   * Not stored between calls. An invalid value fails instead of falling back to the default key.
+   */
+  deploymentKey?: string;
   installMode?: InstallMode;
   mandatoryInstallMode?: InstallMode;
   /** Minimum background duration in milliseconds for ON_NEXT_RESUME and ON_NEXT_SUSPEND. */
@@ -96,6 +104,24 @@ export type SyncStatus =
   | "embedded-revert-applied"
   | "sync-in-progress"
   | "error";
+
+/**
+ * A `CodemagicPatchErrorCode` value when the SDK classified the failure, or
+ * `"UNKNOWN"` when the failure carried no SDK error code.
+ */
+export type SyncFailureCode = CodemagicPatchErrorCodeType | "UNKNOWN";
+
+/** Why a `sync()` ended with `"error"`. */
+export interface SyncFailure {
+  code: SyncFailureCode;
+  message: string;
+}
+
+/** What `sync()` resolves to. `failure` is set only when `status` is `"error"`. */
+export interface SyncResult {
+  status: SyncStatus;
+  failure: SyncFailure | null;
+}
 
 /**
  * Identity of the OTA package whose JS bundle is executing in this process.
@@ -147,6 +173,7 @@ export const CodemagicPatchErrorCode = {
   SYNC_IN_PROGRESS: "SYNC_IN_PROGRESS",
   NOT_DOWNLOADED: "NOT_DOWNLOADED",
   INVALID_UPDATE_TARGET: "INVALID_UPDATE_TARGET",
+  INVALID_ARGUMENT: "INVALID_ARGUMENT",
 } as const;
 
 export type CodemagicPatchErrorCodeType =
@@ -177,6 +204,8 @@ export interface PreviousPackageInfo {
   release_notes?: string;
   rollout_percentage: number;
   signature?: string;
+  /** ISO 8601 UTC; optional (older servers omit it). */
+  released_at?: string;
 }
 
 export interface ManifestResponse {
@@ -190,6 +219,8 @@ export interface ManifestResponse {
   release_notes?: string;
   rollout_percentage?: number;
   signature?: string;
+  /** ISO 8601 UTC; optional (older servers omit it). */
+  released_at?: string;
   previous_package_info?: PreviousPackageInfo;
 }
 
@@ -230,6 +261,8 @@ export interface RuntimeRemotePackage extends Omit<
   "previouslyFailed"
 > {
   signature: string | null;
+  /** Release time in Unix ms; null when the manifest did not carry a usable one. */
+  releasedAt: number | null;
 }
 
 export interface RuntimePackage extends LocalPackage {
@@ -295,7 +328,11 @@ export interface RuntimeState {
    * not determine the binary version for the current process).
    */
   binaryVersion: string | null;
-  deploymentKey: string;
+  /**
+   * When this binary was built (Unix ms), from native `fetchManifest()`
+   * context. `null` until the first manifest fetch, or when unknown.
+   */
+  buildTime: number | null;
   deviceId: string;
   /**
    * Why the previous process ended (Android 11+; null elsewhere). Read once at
@@ -327,8 +364,13 @@ export interface RuntimeState {
   suspendActivationTimer: ReturnType<typeof setTimeout> | null;
   blockedActivation: boolean;
   failedInstall: FailedInstallState | null;
+  /** One entry per package hash, like native's download record: the download that owns it. */
   downloadedPackages: Map<string, RuntimeRemotePackage>;
   lastUpdateCheckResult: UpdateCheckResult | null;
+  /** Deployment key of the last manifest fetch; null before the first. */
+  lastCheckDeploymentKey: string | null;
+  /** The process already warned that checks switched deployment keys. */
+  deploymentKeySwitchWarned: boolean;
   hydrated: boolean;
   hydrationPromise: Promise<void> | null;
   /**
@@ -336,6 +378,8 @@ export interface RuntimeState {
    * `sync()`) await this same promise so Applied / Active are emitted once.
    */
   appReadyPromise: Promise<void> | null;
+  /** Tail of the reports about the running package, which run one at a time; never rejects. */
+  runningPackageReportQueue: Promise<void>;
   publicKeyConfigured: boolean;
   syncInProgress: boolean;
   downloadInProgress: boolean;

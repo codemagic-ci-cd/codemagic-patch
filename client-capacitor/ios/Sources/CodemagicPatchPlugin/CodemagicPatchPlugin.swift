@@ -22,18 +22,26 @@ public class CodemagicPatchPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "downloadUpdate", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "installUpdate", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "confirmPendingUpdate", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "setPackageDeploymentKey", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "discardPendingUpdate", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "stageEmbeddedRevert", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "clearUpdatesForTests", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "reloadBundle", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "verifyJwtSignature", returnType: CAPPluginReturnPromise)
     ]
 
+    /// The one storage object of the plugin: the implementation, the manifest client, the
+    /// downloader and the metrics queue share it, and with it the clear counter that
+    /// `clearUpdatesForTests()` advances.
+    private let storage = CodemagicPatchStorage.inDocumentsDirectory()
+    private let embeddedBundle = CodemagicPatchEmbeddedBundle.app()
+
     /// Not `private`: `CodemagicPatchPlugin+PackageLifecycle.swift` (a separate file,
     /// purely to stay under SwiftLint's `type_body_length` limit — same reason as
     /// `CodemagicPatchPlugin+NetworkError.swift`/`+Signature.swift`) needs it too.
     /// Replaced once at the top of `load()`, before any use, with an instance carrying
     /// the configured launch-attempt budget.
-    private(set) var implementation = CodemagicPatch()
+    private(set) lazy var implementation = CodemagicPatch(storage: storage, embeddedBundle: embeddedBundle)
 
     /// Resolved once at `load()` and cached — never re-resolved per call, so a
     /// transient config read hiccup can't turn a working session flaky. `Result`
@@ -70,9 +78,8 @@ public class CodemagicPatchPlugin: CAPPlugin, CAPBridgedPlugin {
     /// best-effort observability and "must not alter SDK control-plane behavior"
     /// (client/specs/metrics/Spec.md § Native Queue Bridge Contract) — a misconfigured
     /// deploymentKey/apiUrl must not also disable the WAL. `flushAsync` itself no-ops
-    /// when `apiUrl` resolves blank. A separate `CodemagicPatchStorage` instance,
-    /// matching `downloader`'s own — both already point at the same on-disk root.
-    private let metricsDelivery = CodemagicPatchMetricsDelivery(queue: CodemagicPatchMetricsQueue(storage: .inDocumentsDirectory()))
+    /// when `apiUrl` resolves blank.
+    private lazy var metricsDelivery = CodemagicPatchMetricsDelivery(queue: CodemagicPatchMetricsQueue(storage: storage))
 
     /// Resolves this process's boot source and, for a non-embedded one, applies it via
     /// `bridge.setServerBasePath()` before the bridge loads its first URL — see
@@ -95,7 +102,8 @@ public class CodemagicPatchPlugin: CAPPlugin, CAPBridgedPlugin {
         embeddedAppLocation = bridge?.config.appLocation
 
         implementation = CodemagicPatch(
-            storage: .inDocumentsDirectory(),
+            storage: storage,
+            embeddedBundle: embeddedBundle,
             maxLaunchAttempts: CodemagicPatchConfigResolver.resolveMaxLaunchAttempts(pluginConfig: getConfig())
         )
 
@@ -105,8 +113,8 @@ public class CodemagicPatchPlugin: CAPPlugin, CAPBridgedPlugin {
         // downloadUpdate) that actually need it.
         config = Result(catching: { try CodemagicPatchConfigResolver.resolve(pluginConfig: self.getConfig()) })
         if case .success(let resolved) = config {
-            manifestClient = CodemagicPatchManifestClient(config: resolved)
-            downloader = CodemagicPatchDownloader(storage: .inDocumentsDirectory())
+            manifestClient = CodemagicPatchManifestClient(config: resolved, storage: storage)
+            downloader = CodemagicPatchDownloader(storage: storage, embeddedBundle: embeddedBundle)
         }
         if case .failure(let error) = config {
             CAPLog.print("⚡️ ❌ CodemagicPatch configuration is invalid:", error.localizedDescription)
@@ -131,9 +139,10 @@ public class CodemagicPatchPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     /// Builds (via `CodemagicPatchCrashRollbackEvent`) and enqueues the native-owned
-    /// crash-rollback `Failed` event. `deploymentKey` reads whatever `config` resolved
-    /// to at `load()` time, even if invalid (an empty string) — metrics are best-effort
-    /// and must never depend on OTA configuration being correct, only the
+    /// crash-rollback `Failed` event, under the deployment the failed package came from.
+    /// Without a key in its `update.json`, `deploymentKey` reads whatever `config`
+    /// resolved to at `load()` time, even if invalid (an empty string) — metrics are
+    /// best-effort and must never depend on OTA configuration being correct, only the
     /// boot-selection/rollback logic itself does. Not `private`:
     /// `CodemagicPatchPlugin+PackageLifecycle.swift`'s `reloadBundle()` needs it too —
     /// see `implementation`'s own doc comment for why that split exists.
@@ -141,7 +150,7 @@ public class CodemagicPatchPlugin: CAPPlugin, CAPBridgedPlugin {
         let envelope = CodemagicPatchCrashRollbackEvent.envelope(
             binaryVersion: binaryVersion,
             deviceId: implementation.getDeviceId(),
-            deploymentKey: (try? config.get())?.deploymentKey ?? "",
+            deploymentKey: implementation.packageDeploymentKey(packageHash) ?? (try? config.get())?.deploymentKey ?? "",
             packageHash: packageHash,
             failedAt: failedAt
         )
@@ -186,13 +195,19 @@ public class CodemagicPatchPlugin: CAPPlugin, CAPBridgedPlugin {
             return
         }
 
+        let deploymentKey = call.getString("deploymentKey").flatMap {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0
+        } ?? cfg.deploymentKey
         let binaryVersion = implementation.binaryVersion()
         let runningHash = implementation.currentRunningPackageHash()
+        let embeddedHash = implementation.usableEmbeddedPackageHash()
 
         let context: [String: Any] = [
-            "deploymentKey": cfg.deploymentKey,
+            "deploymentKey": deploymentKey,
             "binaryVersion": binaryVersion ?? NSNull(),
+            "buildTime": CodemagicPatchBuildRecord.buildTime.map { NSNumber(value: $0) } ?? NSNull(),
             "runningPackageHash": runningHash ?? NSNull(),
+            "embeddedPackageHash": embeddedHash ?? NSNull(),
             // Blank, not the hydrated device id: a missing binary version means no
             // fetch happens below, and applyNativeManifestContext() (src/protocol/
             // checkForUpdate.ts) deliberately never lets an empty native deviceId
@@ -219,7 +234,8 @@ public class CodemagicPatchPlugin: CAPPlugin, CAPBridgedPlugin {
         }
 
         do {
-            let result = try manifestClient.fetchManifest(binaryVersion: binaryVersion, runningPackageHash: runningHash)
+            let result = try manifestClient.fetchManifest(binaryVersion: binaryVersion, runningPackageHash: runningHash,
+                                                          embeddedPackageHash: embeddedHash, deploymentKey: deploymentKey)
             call.resolve([
                 "status": result.status,
                 "source": result.source,
@@ -229,18 +245,14 @@ public class CodemagicPatchPlugin: CAPPlugin, CAPBridgedPlugin {
             ])
         } catch {
             // Carried on the rejection too, not just a resolved call: JS has no other
-            // way to learn deploymentKey/binaryVersion for the Failed(reason=network)
-            // event it records for this exact failure (src/protocol/checkForUpdate.ts)
-            // — state.deploymentKey has no source until a manifest fetch actually
-            // succeeds once, so without this every failure before that first success
-            // (which, for a sustained outage, may be every failure in the session)
-            // would otherwise report an empty deployment_key.
-            rejectNetworkError(
-                call,
-                method: "fetchManifest",
-                error: error,
-                context: ["deployment_key": cfg.deploymentKey, "binary_version": binaryVersion]
-            )
+            // way to learn the key this fetch used and the binaryVersion for the
+            // Failed(reason=network) event it records for this exact failure
+            // (src/protocol/checkForUpdate.ts) — state.binaryVersion has no source until
+            // a manifest fetch actually succeeds once, so without this every failure
+            // before that first success (which, for a sustained outage, may be every
+            // failure in the session) would report without them.
+            rejectNetworkError(call, method: "fetchManifest", error: error,
+                               context: ["deployment_key": deploymentKey, "binary_version": binaryVersion])
         }
     }
 
@@ -271,14 +283,13 @@ public class CodemagicPatchPlugin: CAPPlugin, CAPBridgedPlugin {
     @objc func downloadUpdate(_ call: CAPPluginCall) {
         guard let packageHash = call.getString("packageHash"), !packageHash.isEmpty,
               let artifactType = call.getString("artifactType"), !artifactType.isEmpty,
-              let urlString = call.getString("url"), !urlString.isEmpty else {
-            call.reject("packageHash, artifactType and url are required", "INVALID_ARGUMENT")
+              let urlString = call.getString("url"), !urlString.isEmpty,
+              let deploymentKey = call.getString("deploymentKey"), !deploymentKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            call.reject("packageHash, artifactType, url and deploymentKey are required", "INVALID_ARGUMENT")
             return
         }
-        guard case .success(let cfg) = config else {
-            if case .failure(let error) = config {
-                call.reject("CodemagicPatch configuration is invalid: \(error.localizedDescription)", "CONFIGURATION_INVALID")
-            }
+        if case .failure(let error) = config {
+            call.reject("CodemagicPatch configuration is invalid: \(error.localizedDescription)", "CONFIGURATION_INVALID")
             return
         }
         guard let downloader = downloader else {
@@ -288,6 +299,8 @@ public class CodemagicPatchPlugin: CAPPlugin, CAPBridgedPlugin {
 
         let metadata = call.getObject("metadata") ?? [:]
         let expectedBytes = call.getInt("expectedBytes").map { Int64($0) }
+        let runningHash = implementation.currentRunningPackageHash()
+        let basePackageHash = artifactType == "patch" ? runningHash ?? implementation.usableEmbeddedPackageHash() : nil
 
         do {
             try downloader.download(
@@ -296,12 +309,14 @@ public class CodemagicPatchPlugin: CAPPlugin, CAPBridgedPlugin {
                     artifactType: artifactType,
                     url: urlString,
                     expectedBytes: expectedBytes,
-                    deploymentKey: cfg.deploymentKey,
+                    deploymentKey: deploymentKey,
                     label: metadata["label"] as? String ?? packageHash,
                     isMandatory: metadata["isMandatory"] as? Bool ?? false,
                     releaseNotes: metadata["releaseNotes"] as? String,
                     signatureVerified: metadata["signatureVerified"] as? Bool ?? false,
-                    basePackageHash: artifactType == "patch" ? implementation.currentRunningPackageHash() : nil
+                    releasedAt: CodemagicPatchUtil.positiveMillis(metadata["releasedAt"]),
+                    basePackageHash: basePackageHash,
+                    runningPackageHash: runningHash
                 ),
                 onProgress: { [weak self] receivedBytes in
                     self?.emitDownloadProgress(

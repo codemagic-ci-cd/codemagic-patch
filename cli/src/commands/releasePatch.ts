@@ -36,6 +36,9 @@ export async function executeReleasePatch(
       ["rollout", formatNumber(command.patch.rollout_percentage)],
       ["mandatory", formatBoolean(command.patch.is_mandatory)],
       ["targetBinaryVersion", command.patch.target_binary_version],
+      ...(command.patch.release_notes === null
+        ? [["releaseNotes", "(cleared)"] as [string, string]]
+        : []),
     ],
     nonInteractive: command.nonInteractive === true,
     yes: command.yes === true,

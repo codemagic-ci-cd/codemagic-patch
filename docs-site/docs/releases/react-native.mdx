@@ -17,6 +17,93 @@ npm install @codemagic/react-native-patch@latest
 Reference: [SDK reference](/docs/reference/sdk-reference) ·
 [GitHub releases](https://github.com/codemagic-ci-cd/codemagic-patch/releases?q=react-native-patch)
 
+## 0.9.0 {#v0-9-0}
+
+*30th November 2026*
+
+### Breaking: `sync()` resolves to `{ status, failure }`
+
+`sync()` now resolves to a [`SyncResult`](/docs/reference/sdk-reference#syncresult)
+object `{ status, failure }` instead of a bare `SyncStatus` string, so release
+builds can inspect why a sync failed without relying on `__DEV__` warnings.
+
+```tsx
+import { sync } from "@codemagic/react-native-patch";
+
+const { status, failure } = await sync();
+if (failure) {
+  log(`OTA sync failed: ${failure.code} ${failure.message}`);
+}
+```
+
+- Update any code that compared `await sync()` directly to a string (for
+  example `if (result === "update-installed")`) to read `result.status`.
+- When `status` is `"error"`, `failure` is `{ code, message }` with an SDK
+  error code (such as `NETWORK_ERROR` or `SIGNATURE_MISMATCH`) or `"UNKNOWN"`;
+  otherwise `failure` is `null`.
+- Adds `onSyncComplete` to `Patch.wrap(App, options)`, called with the
+  `SyncResult` of every `sync()` the wrapper starts.
+
+See [Why a sync failed](/docs/setup/checking-for-updates#why-a-sync-failed).
+
+### First OTA update as a diff from the embedded bundle
+
+Devices running a store build's embedded bundle now request their first OTA
+update at the embedded bundle's hash and apply a diff patch to a staged copy
+of the embedded files. Requires
+[server 0.12.0](/docs/releases/server#v0-12-0-binary-registration) and a store
+build registered with
+[`cmpatch binary register`](/docs/reference/cli-reference#binary).
+
+- Remembers a missing (`404` or `403`) embedded-hash manifest against the
+  binary-version manifest's digest so update checks do not repeat failed
+  lookups until a new release ships.
+- Falls back to the binary-version manifest if the embedded-hash request fails
+  with a transient network or server error.
+- Skips downloading when the target release matches the embedded bundle hash.
+
+See [Register each store build](/docs/using-patch/fingerprinting#register-each-store-build).
+
+### Switch deployments per call with `deploymentKey`
+
+`sync()`, `Patch.wrap()`, and `checkForUpdate()` now accept a per-call
+`deploymentKey` option to check a different deployment at runtime without
+changing native configuration.
+
+```tsx
+const { status } = await sync({ deploymentKey: betaDeploymentKey });
+```
+
+- Carries the chosen key through download, install, and metric events, and
+  rejects installing a downloaded package under a different key.
+- Moves active metrics to the new key and discards a pending package if the
+  running bundle is already current on that deployment.
+- Preserves the failed package's own key on crash-rollback events.
+
+See [SDK reference](/docs/reference/sdk-reference#syncoptions-onprogress).
+
+### Skip releases older than the installed build
+
+The build metadata step now records `buildTime`, and the SDK compares it
+against `released_at` in the manifest so a newer store build does not download
+or boot an older OTA release. Requires
+[server 0.12.0](/docs/releases/server#v0-12-0).
+
+- Checks the root release's age before rollout selection so devices outside a
+  partial rollout also stay on the newer embedded bundle.
+- Records the installing binary's build time in `update.json` and drops
+  packages installed by another build of the same binary version while keeping
+  `failed_install` history.
+
+See [A new build of the same version](/docs/using-patch/releasing-updates#a-new-build-of-the-same-version).
+
+### Other changes
+
+- Leaves `android/src/test` native unit tests out of the published npm
+  tarball.
+
+See the [SDK release](https://github.com/codemagic-ci-cd/codemagic-patch/releases/tag/%40codemagic/react-native-patch%400.9.0).
+
 ## 0.8.0 {#v0-8-0}
 
 *19th November 2026*

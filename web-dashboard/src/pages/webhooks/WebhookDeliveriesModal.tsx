@@ -201,10 +201,12 @@ function DeliveryRows({ delivery, onRedeliver, onToggle, open, redeliverPending 
           </span>
         </td>
         <td className={TBL_TD}>
-          <DeliveryStatusChip status={delivery.status} />
+          <DeliveryStatusChip overdue={delivery.overdue} status={delivery.status} />
         </td>
         <td className={`${TBL_TD} whitespace-nowrap`}>
-          <span className="text-[13px]">{result ?? "Not attempted yet"}</span>
+          <span className="text-[13px]">
+            {result ?? (delivery.overdue ? "Waiting for first attempt" : "Not attempted yet")}
+          </span>
           <span className="block text-[12.5px] text-fg-3">
             {describeAttempts(delivery)}
           </span>
@@ -249,9 +251,12 @@ function DeliveryRows({ delivery, onRedeliver, onToggle, open, redeliverPending 
   );
 }
 
-/** "2 attempts", plus when the next one is due while the delivery is still retrying. */
+/** "2 attempts", plus when the next one is due while the delivery is still retrying or overdue. */
 function describeAttempts(delivery: WebhookDelivery): string {
   const attempts = `${delivery.attemptCount} ${delivery.attemptCount === 1 ? "attempt" : "attempts"}`;
+  if (delivery.overdue && delivery.nextAttemptAt !== null) {
+    return `${attempts} · due ${formatDateTime(delivery.nextAttemptAt)}`;
+  }
   if (delivery.status === "pending" && delivery.attemptCount > 0 && delivery.nextAttemptAt !== null) {
     // An absolute time: the relative formatter reads any future time as "just now".
     return `${attempts} · next at ${formatDateTime(delivery.nextAttemptAt)}`;

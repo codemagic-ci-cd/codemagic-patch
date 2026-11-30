@@ -16,11 +16,12 @@ import { assertExplicitBinaryVersion } from "./binaryVersion";
 import { CLI_NAME } from "./branding";
 import { inspectBundle, readBundleZip } from "./bundle";
 import type { CommandOutput } from "./command";
+import { EMBEDDED_BUNDLE_PATCH_SDK } from "./commands/binary";
 import type { CliDeps } from "./deps";
 import { UsageError } from "./errors";
 import { binaryVersionFingerprint } from "./fingerprint";
 import { enforceMutationSafety } from "./mutation";
-import { formatBytes, writeLine, type OutputFormat } from "./output";
+import { formatBytes, isRecord, writeLine, type OutputFormat } from "./output";
 import { getProblemTypeSuffix, HttpProblemError } from "./problem-details";
 import { releaseActionOutput } from "./releaseOutput";
 import { resolveDeploymentId, type DeploymentSelector } from "./resolveNames";
@@ -69,7 +70,8 @@ type ReleaseDryRunResult = {
   uploadSettings: {
     disabled: boolean;
     isMandatory: boolean;
-    releaseNotes?: string;
+    /** Absent when the release gets no notes; the command never passes null. */
+    releaseNotes?: string | null;
     rolloutPercentage: number;
   };
   uploadSkipped: true;
@@ -179,7 +181,7 @@ export async function executeRelease(
     deps,
     `Uploading release (${formatBytes(bundleZip.byteLength)})`,
   );
-  const result = await uploadRelease(
+  const uploaded = await uploadRelease(
     deps,
     target,
     deploymentId,
@@ -195,6 +197,13 @@ export async function executeRelease(
       uploadSettings,
       safetyPolicy,
     ),
+  );
+  const result = await withEmbeddedBundleHint(
+    deps,
+    target,
+    deploymentId,
+    command.targetBinaryVersion,
+    uploaded,
   );
 
   return releaseActionOutput(
@@ -266,6 +275,69 @@ async function uploadRelease(
         )
       : error;
   }
+}
+
+/** The release is already created, so the lookup for the hint gets a short wait. */
+const EMBEDDED_BUNDLE_HINT_TIMEOUT_MS = 10_000;
+
+/**
+ * Adds `embedded_bundle_not_registered` when the target version has no
+ * registered embedded bundle. The release already exists, so a lookup that
+ * fails, or a server that does not register embedded bundles, adds nothing.
+ */
+async function withEmbeddedBundleHint(
+  deps: CliDeps,
+  target: ApiTarget,
+  deploymentId: string,
+  binaryVersion: string,
+  result: unknown,
+): Promise<unknown> {
+  if (!isRecord(result)) {
+    return result;
+  }
+
+  let answer: unknown;
+  try {
+    answer = await authenticatedRequest(
+      deps,
+      target,
+      `/v1/deployments/${encodeURIComponent(deploymentId)}/binary-versions`,
+      { method: "GET", signal: AbortSignal.timeout(EMBEDDED_BUNDLE_HINT_TIMEOUT_MS) },
+    );
+  } catch {
+    return result;
+  }
+  if (!lacksRegisteredEmbeddedBundle(answer, binaryVersion)) {
+    return result;
+  }
+
+  return {
+    ...result,
+    warnings: [
+      ...(Array.isArray(result.warnings) ? result.warnings : []),
+      {
+        code: "embedded_bundle_not_registered",
+        detail: `Binary version ${binaryVersion} has no registered store build, so devices on it download their first update as a full bundle. If its store build was made with ${EMBEDDED_BUNDLE_PATCH_SDK}, register it with \`${CLI_NAME} binary register --artifact <path>\` to make that update a patch.`,
+      },
+    ],
+  };
+}
+
+/** False for an answer it cannot read, and for rows without the embedded keys (a server before them). */
+function lacksRegisteredEmbeddedBundle(answer: unknown, binaryVersion: string): boolean {
+  if (!isRecord(answer) || !Array.isArray(answer.binary_versions)) {
+    return false;
+  }
+  const rows = answer.binary_versions.filter(isRecord);
+  if (rows.some((row) => !("embedded_package_hash" in row))) {
+    return false;
+  }
+  const row = rows.find((entry) => entry.binary_version === binaryVersion);
+  return (
+    row === undefined ||
+    row.source !== "registered" ||
+    typeof row.embedded_package_hash !== "string"
+  );
 }
 
 function reportProgress(

@@ -68,10 +68,11 @@ class CodemagicPatchPlugin : Plugin() {
      */
     override fun load() {
         val storage = CodemagicPatchStorage(context)
+        val embeddedBundle = CodemagicPatchEmbeddedBundle.fromAssets(context)
         val maxLaunchAttempts =
             runCatching { CodemagicPatchConfigResolver.resolveMaxLaunchAttempts(context, getConfig()) }
                 .getOrDefault(CodemagicPatchFailure.DEFAULT_MAX_LAUNCH_ATTEMPTS)
-        implementation = CodemagicPatch(context, storage, maxLaunchAttempts)
+        implementation = CodemagicPatch(context, storage, maxLaunchAttempts, embeddedBundle)
         metricsDelivery = CodemagicPatchMetricsDelivery(CodemagicPatchMetricsQueue(storage))
 
         // Config resolution is independent of boot selection below: a misconfigured
@@ -80,8 +81,8 @@ class CodemagicPatchPlugin : Plugin() {
         // downloadUpdate) that actually need it.
         config = runCatching { CodemagicPatchConfigResolver.resolve(context, getConfig()) }
         config.getOrNull()?.let { resolved ->
-            manifestClient = CodemagicPatchManifestClient(resolved)
-            downloader = CodemagicPatchDownloader(storage)
+            manifestClient = CodemagicPatchManifestClient(resolved, storage)
+            downloader = CodemagicPatchDownloader(storage, embeddedBundle)
         }
         config.exceptionOrNull()?.let {
             Logger.error("CodemagicPatch", "Configuration is invalid: ${it.message}", it)
@@ -158,9 +159,11 @@ class CodemagicPatchPlugin : Plugin() {
      * Builds and enqueues the native-owned crash-rollback `Failed` event
      * (client/specs/sdk-native/Spec.md § Crash Rollback Detection step 5) — JS may not
      * run before rollback is applied, so this can't wait for `src/protocol/events.ts`.
-     * `deploymentKey` reads whatever `config` resolved to at `load()` time, even if
-     * invalid (an empty string) — metrics are best-effort and must never depend on OTA
-     * configuration being correct, only the boot-selection/rollback logic itself does.
+     * The event goes to the deployment the failed package came from; without a key in
+     * its `update.json`, `deploymentKey` reads whatever `config` resolved to at `load()`
+     * time, even if invalid (an empty string) — metrics are best-effort and must never
+     * depend on OTA configuration being correct, only the boot-selection/rollback logic
+     * itself does.
      */
     private fun enqueueCrashRollbackEvent(
         binaryVersion: String,
@@ -171,7 +174,11 @@ class CodemagicPatchPlugin : Plugin() {
             CodemagicPatchCrashRollbackEvent.envelope(
                 binaryVersion = binaryVersion,
                 deviceId = implementation.getDeviceId(),
-                deploymentKey = config.getOrNull()?.deploymentKey ?: "",
+                deploymentKey =
+                    CodemagicPatchCrashRollbackEvent.deploymentKey(
+                        packageDeploymentKey = implementation.packageDeploymentKey(packageHash),
+                        configDeploymentKey = config.getOrNull()?.deploymentKey,
+                    ),
                 packageHash = packageHash,
                 failedAt = failedAt,
                 previousProcessExit = implementation.previousProcessExit(),
@@ -351,13 +358,17 @@ class CodemagicPatchPlugin : Plugin() {
                     call.reject("CodemagicPatch configuration is invalid: ${it.message}", "CONFIGURATION_INVALID")
                     return@runOrReject
                 }
+            val deploymentKey = call.getString("deploymentKey")?.takeIf { it.isNotBlank() } ?: cfg.deploymentKey
             val binaryVersion = implementation.binaryVersion()
             val runningHash = implementation.currentRunningPackageHash()
+            val embeddedHash = implementation.usableEmbeddedPackageHash()
 
             val context = JSObject()
-            context.put("deploymentKey", cfg.deploymentKey)
+            context.put("deploymentKey", deploymentKey)
             context.putNullable("binaryVersion", binaryVersion)
+            context.putNullable("buildTime", CodemagicPatchBuildRecord.buildTime(getContext()))
             context.putNullable("runningPackageHash", runningHash)
+            context.putNullable("embeddedPackageHash", embeddedHash)
             // Blank, not the hydrated device id: a missing binary version means no
             // fetch happens below, and applyNativeManifestContext() (src/protocol/
             // checkForUpdate.ts) deliberately never lets an empty native deviceId
@@ -380,21 +391,21 @@ class CodemagicPatchPlugin : Plugin() {
             val manifestClient = manifestClient ?: error("manifest client unavailable despite valid config")
             val result =
                 try {
-                    manifestClient.fetchManifest(binaryVersion, runningHash)
+                    manifestClient.fetchManifest(binaryVersion, runningHash, embeddedHash, deploymentKey)
                 } catch (error: Exception) {
                     // Carried on the rejection too, not just a resolved call: JS has no
-                    // other way to learn deploymentKey/binaryVersion for the
-                    // Failed(reason=network) event it records for this exact failure
-                    // (src/protocol/checkForUpdate.ts) — state.deploymentKey has no
-                    // source until a manifest fetch actually succeeds once, so without
+                    // other way to learn the key this fetch used and the binaryVersion
+                    // for the Failed(reason=network) event it records for this exact
+                    // failure (src/protocol/checkForUpdate.ts) — state.binaryVersion has
+                    // no source until a manifest fetch actually succeeds once, so without
                     // this every failure before that first success (which, for a
                     // sustained outage, may be every failure in the session) would
-                    // otherwise report an empty deployment_key.
+                    // report without them.
                     rejectNetworkError(
                         call,
                         "fetchManifest",
                         error,
-                        context = mapOf("deployment_key" to cfg.deploymentKey, "binary_version" to binaryVersion),
+                        context = mapOf("deployment_key" to deploymentKey, "binary_version" to binaryVersion),
                     )
                     return@runOrReject
                 }
@@ -447,18 +458,19 @@ class CodemagicPatchPlugin : Plugin() {
             val packageHash = call.getString("packageHash")
             val artifactType = call.getString("artifactType")
             val url = call.getString("url")
-            if (packageHash.isNullOrBlank() || artifactType.isNullOrBlank() || url.isNullOrBlank()) {
-                call.reject("packageHash, artifactType and url are required", "INVALID_ARGUMENT")
+            val deploymentKey = call.getString("deploymentKey")
+            if (packageHash.isNullOrBlank() || artifactType.isNullOrBlank() || url.isNullOrBlank() || deploymentKey.isNullOrBlank()) {
+                call.reject("packageHash, artifactType, url and deploymentKey are required", "INVALID_ARGUMENT")
                 return@runOrReject
             }
-            val cfg =
-                config.getOrElse {
-                    call.reject("CodemagicPatch configuration is invalid: ${it.message}", "CONFIGURATION_INVALID")
-                    return@runOrReject
-                }
+            config.exceptionOrNull()?.let {
+                call.reject("CodemagicPatch configuration is invalid: ${it.message}", "CONFIGURATION_INVALID")
+                return@runOrReject
+            }
             val downloader = downloader ?: error("downloader unavailable despite valid config")
             val metadata = call.getObject("metadata") ?: JSObject()
             val expectedBytes = call.getInt("expectedBytes")?.toLong()
+            val runningHash = implementation.currentRunningPackageHash()
 
             try {
                 downloader.download(
@@ -467,12 +479,19 @@ class CodemagicPatchPlugin : Plugin() {
                         artifactType = artifactType,
                         url = url,
                         expectedBytes = expectedBytes,
-                        deploymentKey = cfg.deploymentKey,
+                        deploymentKey = deploymentKey,
                         label = metadata.getString("label") ?: packageHash,
                         isMandatory = metadata.getBool("isMandatory") ?: false,
                         releaseNotes = metadata.getString("releaseNotes"),
                         signatureVerified = metadata.getBool("signatureVerified") ?: false,
-                        basePackageHash = if (artifactType == "patch") implementation.currentRunningPackageHash() else null,
+                        releasedAt = codemagicPatchPositiveMillis(metadata.opt("releasedAt")),
+                        basePackageHash =
+                            if (artifactType == "patch") {
+                                runningHash ?: implementation.usableEmbeddedPackageHash()
+                            } else {
+                                null
+                            },
+                        runningPackageHash = runningHash,
                     ),
                 ) { receivedBytes ->
                     emitDownloadProgress(packageHash, artifactType, expectedBytes, receivedBytes)
@@ -513,11 +532,17 @@ class CodemagicPatchPlugin : Plugin() {
     fun installUpdate(call: PluginCall) =
         runOrReject(call, "installUpdate") {
             val packageHash = call.getString("packageHash")
-            if (packageHash.isNullOrBlank()) {
-                call.reject("packageHash is required", "INVALID_ARGUMENT")
+            val deploymentKey = call.getString("deploymentKey")
+            if (packageHash.isNullOrBlank() || deploymentKey.isNullOrBlank()) {
+                call.reject("packageHash and deploymentKey are required", "INVALID_ARGUMENT")
                 return@runOrReject
             }
-            implementation.installUpdate(packageHash)
+            try {
+                implementation.installUpdate(packageHash, deploymentKey)
+            } catch (error: CodemagicPatchDownloadSupersededException) {
+                call.reject("CodemagicPatch.installUpdate() failed: ${error.message}", "NOT_DOWNLOADED")
+                return@runOrReject
+            }
             call.resolve()
         }
 
@@ -525,6 +550,31 @@ class CodemagicPatchPlugin : Plugin() {
     fun confirmPendingUpdate(call: PluginCall) =
         runOrReject(call, "confirmPendingUpdate") {
             implementation.confirmPendingUpdate()
+            call.resolve()
+        }
+
+    @PluginMethod
+    fun setPackageDeploymentKey(call: PluginCall) =
+        runOrReject(call, "setPackageDeploymentKey") {
+            val packageHash = call.getString("packageHash")
+            val deploymentKey = call.getString("deploymentKey")
+            if (packageHash.isNullOrBlank() || deploymentKey.isNullOrBlank()) {
+                call.reject("packageHash and deploymentKey are required", "INVALID_ARGUMENT")
+                return@runOrReject
+            }
+            implementation.setPackageDeploymentKey(packageHash, deploymentKey)
+            call.resolve()
+        }
+
+    @PluginMethod
+    fun discardPendingUpdate(call: PluginCall) =
+        runOrReject(call, "discardPendingUpdate") {
+            val packageHash = call.getString("packageHash")
+            if (packageHash.isNullOrBlank()) {
+                call.reject("packageHash is required", "INVALID_ARGUMENT")
+                return@runOrReject
+            }
+            implementation.discardPendingUpdate(packageHash)
             call.resolve()
         }
 

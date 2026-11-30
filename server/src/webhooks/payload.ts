@@ -53,6 +53,8 @@ export interface ReleaseEventPayloadInput {
   /** Present on `release.updated` only. */
   changes: Record<string, { from: unknown; to: unknown }> | null;
   deployment: { id: string; name: string };
+  /** Present on `release.disabled` when the server disabled the release. */
+  autoDisable: { reports: number; rate: number } | null;
   /** Present on `release.failed` only. */
   failure: { operation: WebhookFailureOperation; reason: string; stage: string } | null;
   release: {
@@ -93,9 +95,42 @@ export function buildReleaseEventPayload(input: ReleaseEventPayloadInput): strin
       },
       ...(input.changes ? { changes: input.changes } : {}),
       ...(input.failure ? { failure: input.failure } : {}),
+      ...(input.autoDisable ? { auto_disable: input.autoDisable } : {}),
       requested_by: input.requestedBy === null ? null : { id: input.requestedBy },
     },
     timestamp: input.timestamp,
     type: input.type,
+  });
+}
+
+export function buildHealthAlertPayload(input: {
+  app: { id: string; name: string };
+  applied: number;
+  deployment: { id: string; name: string };
+  reports: number;
+  failed: number;
+  rate: number;
+  release: { id: string; releaseLabel: string };
+  team: { id: string; name: string };
+  timestamp: Date;
+}): string {
+  return serializeWebhookPayload({
+    data: {
+      team: { id: input.team.id, name: input.team.name },
+      app: { id: input.app.id, name: input.app.name },
+      deployment: { id: input.deployment.id, name: input.deployment.name },
+      release: {
+        id: input.release.id,
+        release_label: input.release.releaseLabel,
+      },
+      health: {
+        rate: input.rate,
+        reports: input.reports,
+        applied: input.applied,
+        failed: input.failed,
+      },
+    },
+    timestamp: input.timestamp,
+    type: "release.health_alert",
   });
 }

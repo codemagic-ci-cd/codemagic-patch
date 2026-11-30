@@ -3,7 +3,8 @@ import type { BuildMetadataRule } from "../buildMetadata";
 /**
  * What went wrong reading a store artifact. Every code is a failure: an absent
  * metadata file is a successful read (`metadataPresent: false`), never one of
- * these, and none of these is ever reported as absence.
+ * these, and none of these is ever reported as absence. The last two are the
+ * embedded-tree cross-check's (specs/build-metadata.md §7.6).
  */
 export type StoreArtifactErrorCode =
   /** Not an `.xcarchive` directory, `.ipa`, `.apk` or `.aab` file. */
@@ -21,7 +22,11 @@ export type StoreArtifactErrorCode =
   /** The version is not a literal string (for example an Android resource reference). */
   | "unsupported-binary-version"
   /** `CodemagicPatchBuild.json` is present and malformed; `metadataRule` names the rule. */
-  | "malformed-build-metadata";
+  | "malformed-build-metadata"
+  /** The files extracted from the artifact's embedded tree are not the record's `embeddedFiles`. */
+  | "embedded-files-mismatch"
+  /** `package_hash_v1` of the extracted tree is not the record's `embeddedPackageHash`. */
+  | "embedded-package-hash-mismatch";
 
 export class StoreArtifactError extends Error {
   readonly artifactPath: string;

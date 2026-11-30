@@ -37,12 +37,22 @@ export interface NativeBootState {
   androidPreviousProcessExit: string | null;
 }
 
-export type NativeManifestSource = "running-package" | "binary-version";
+export type NativeManifestSource = "running-package" | "embedded-package" | "binary-version";
 
 export interface NativeManifestContext {
   deploymentKey: string;
   binaryVersion: string | null;
+  /**
+   * `buildTime` from the app's `CodemagicPatchBuild.json`, Unix ms (a double:
+   * it does not fit int32). Null when the record or the member is missing.
+   */
+  buildTime: number | null;
   runningPackageHash: string | null;
+  /**
+   * `embeddedPackageHash` from the app's build record when its embedded pair is
+   * usable and no OTA package is running; null otherwise.
+   */
+  embeddedPackageHash: string | null;
   deviceId: string;
   publicKeyConfigured: boolean;
 }
@@ -78,6 +88,7 @@ export interface NativePackageMetadata {
   // "patch" | "full_bundle"; typed `string` for RN 0.76 codegen compatibility.
   source: string;
   signature_verified?: boolean;
+  released_at_ms?: number;
   success_reported_at?: string | null;
   last_active_reported_at?: string | null;
 }
@@ -89,6 +100,8 @@ export interface NativePendingUpdateMetadataInput {
   isMandatory: boolean;
   releaseNotes: string | null;
   signatureVerified?: boolean;
+  /** Release time, Unix ms; native stores it as `update.json.released_at_ms`. */
+  releasedAt?: number;
 }
 
 export interface NativeDownloadUpdateRequest {
@@ -97,11 +110,29 @@ export interface NativeDownloadUpdateRequest {
   // compatibility (JS literals are still assignable on write).
   artifactType: string;
   url: string;
+  /** Written to `download.json.deployment_key`; an install must name the same key. */
+  deploymentKey: string;
   expectedBytes?: number;
   metadata: NativePendingUpdateMetadataInput;
 }
 
+export interface NativeFetchManifestRequest {
+  /** Deployment for this check; omitted: the E2E override, else the native resource. */
+  deploymentKey?: string;
+}
+
 export interface NativeInstallUpdateRequest {
+  packageHash: string;
+  /** Must equal `download.json.deployment_key`; written to `update.json.deployment_key`. */
+  deploymentKey: string;
+}
+
+export interface NativeSetPackageDeploymentKeyRequest {
+  packageHash: string;
+  deploymentKey: string;
+}
+
+export interface NativeDiscardPendingUpdateRequest {
   packageHash: string;
 }
 
@@ -112,7 +143,7 @@ export interface NativeJwtVerificationRequest {
 
 export interface Spec extends TurboModule {
   getBootState(): Promise<NativeBootState>;
-  fetchManifest(): Promise<NativeManifestFetchResult>;
+  fetchManifest(request: NativeFetchManifestRequest): Promise<NativeManifestFetchResult>;
   getDeviceId(): Promise<string>;
   getPackageMetadata(packageHash: string): Promise<NativePackageMetadata | null>;
 
@@ -121,6 +152,8 @@ export interface Spec extends TurboModule {
   downloadUpdate(request: NativeDownloadUpdateRequest): Promise<void>;
   installUpdate(request: NativeInstallUpdateRequest): Promise<void>;
   confirmPendingUpdate(): Promise<void>;
+  setPackageDeploymentKey(request: NativeSetPackageDeploymentKeyRequest): Promise<void>;
+  discardPendingUpdate(request: NativeDiscardPendingUpdateRequest): Promise<void>;
   stageEmbeddedRevert(): Promise<void>;
   clearUpdatesForTests(): Promise<void>;
   reloadBundle(): Promise<void>;

@@ -1,25 +1,47 @@
 import type { FastifyBaseLogger } from "fastify";
 
 import type { StorageAdapter } from "../adapters";
+import type { AutoDisablePolicyPatch } from "./autoDisablePolicy";
 import type { AuthorizationService } from "./authorizationService";
 import type {
   ApiTokenMetadata,
   App,
+  AppPlatform,
   BinaryVersionFilter,
   ControlPlaneAction,
   Deployment,
   FailureCodeBreakdown,
   FailureDistribution,
   FailureEventPage,
-  MetricEvent,
+  MetricIngestResult,
   Release,
   ReleaseDeliveryBreakdown,
   ReleaseJob,
   ReleaseMetrics,
+  RoleBindingRestriction,
   Team,
   UserAccount,
 } from "../domain";
 import type { ControlPlaneAuthHandler } from "./controlPlaneAuth";
+import type {
+  RollbackPreview,
+  BinaryVersionDeliveryChange,
+  BinaryVersionListEntry,
+  BinaryVersionReconcilePlan,
+  BinaryVersionRecord,
+  GetBinaryVersionResult,
+  RegisterBinaryVersionResult,
+  RegisterEmbeddedBundleInput,
+  ReleaseTargetView,
+  RemoveBinaryVersionResult,
+  StoredEmbeddedBundleCheck,
+} from "../repositories";
+import type {
+  BinaryVersionFingerprintSource,
+  BinaryVersionPlatform,
+  BinaryVersionRegistrationValueSource,
+} from "../domain";
+import type { SlackConnectionHandlers } from "../slack/handlers";
 import type { WebhookRouteHandlers } from "../webhooks/handlers";
 
 export type ServerMode = "all" | "api" | "worker";
@@ -52,10 +74,11 @@ export interface TeamCreateHandlerInput {
   /**
    * Invite an owner into the new team in the same transaction. `createdBy` is
    * the invitation's creator, kept apart from `userId` so a wrapper can drop
-   * the caller's own membership and still record who invited.
+   * the caller's own membership and still record who invited. Null means the
+   * system created the invitation without a user actor.
    */
   owner?: {
-    createdBy: string;
+    createdBy: string | null;
     target: IamInvitationCreateHandlerInput["target"];
   };
   userId?: string;
@@ -116,6 +139,7 @@ export interface TeamReadRouteHandler {
 export interface AppCreateHandlerInput {
   framework: string;
   name: string;
+  platform: AppPlatform | null;
   requireCodeSigning: boolean;
   teamId: string;
 }
@@ -147,6 +171,8 @@ export interface AppUpdateHandlerInput {
   appId: string;
   framework?: string;
   name?: string;
+  /** Null clears it. */
+  platform?: AppPlatform | null;
   requireCodeSigning?: boolean;
 }
 
@@ -255,6 +281,7 @@ export type TeamAppsListHandlerResult =
 /** Which of a team's apps to list; an empty filter lists them all. */
 export interface TeamAppsListFilter {
   framework?: string;
+  platform?: AppPlatform;
 }
 
 export interface TeamAppsListRouteHandler {
@@ -320,8 +347,9 @@ export interface DeploymentCreateRouteHandler {
 }
 
 export interface DeploymentUpdateHandlerInput {
+  autoDisable?: AutoDisablePolicyPatch;
   deploymentId: string;
-  name: string;
+  name?: string;
 }
 
 export type DeploymentUpdateHandlerResult =
@@ -329,6 +357,12 @@ export type DeploymentUpdateHandlerResult =
       before: Deployment;
       deployment: Deployment;
       outcome: "updated";
+    }
+  | {
+      field: string;
+      message: string;
+      outcome: "invalid";
+      reason: "invalid_value";
     }
   | {
       outcome: "not_found";
@@ -696,7 +730,8 @@ export interface IamInvitationRouteModel {
   status: "pending" | "accepted" | "revoked" | "expired";
   createdAt: Date;
   expiresAt: Date;
-  createdBy: string;
+  /** Null for a system-created invitation. */
+  createdBy: string | null;
   acceptedAt: Date | null;
   acceptedBy: string | null;
   roleBindingId: string | null;
@@ -710,10 +745,19 @@ export interface IamRoleListRouteHandler {
   }>;
 }
 
+/**
+ * A binding as the member list reports it. `restriction` is the server's
+ * judgment of what cannot be done to it now (`null`: nothing); a handler
+ * that does not judge leaves it out, and the response then has no field.
+ */
+export interface IamListedRoleBindingRouteModel extends IamRoleBindingRouteModel {
+  restriction?: RoleBindingRestriction | null;
+}
+
 export type IamRoleBindingListHandlerResult =
   | {
       outcome: "found";
-      roleBindings: IamRoleBindingRouteModel[];
+      roleBindings: IamListedRoleBindingRouteModel[];
     }
   | {
       outcome: "not_found";
@@ -1062,9 +1106,11 @@ export interface ReleaseCreationHandlerInput {
   deploymentId: string;
   disabled: boolean;
   fingerprint: string | null;
+  fingerprintEngine?: string | null;
   isMandatory: boolean;
   jobId: string;
   noDuplicateReleaseError: boolean;
+  platform?: AppPlatform | null;
   releaseId: string;
   releaseNotes: string | null;
   rolloutPercentage: number;
@@ -1090,7 +1136,10 @@ export type ReleaseCreationWarning =
       detail: string;
       binaryVersion: string;
       storedFingerprint: string;
+      storedSource?: BinaryVersionFingerprintSource;
+      storedEngine?: string | null;
       releaseFingerprint: string;
+      releaseEngine?: string | null;
     };
 
 export type ReleaseCreationHandlerResult =
@@ -1126,8 +1175,17 @@ export type ReleaseCreationHandlerResult =
       binaryVersion: string;
       outcome: "conflict";
       reason: "fingerprint_disagreement";
+      releaseEngine?: string | null;
       releaseFingerprint: string;
+      storedEngine?: string | null;
       storedFingerprint: string;
+      storedSource?: BinaryVersionFingerprintSource;
+    }
+  | {
+      appPlatform: AppPlatform;
+      outcome: "conflict";
+      reason: "platform_mismatch";
+      requestPlatform: AppPlatform;
     }
   | {
       outcome: "invalid";
@@ -1141,6 +1199,8 @@ export type ReleaseCreationHandlerResult =
 export interface ReleaseCreationPreflightHandlerInput {
   deploymentId: string;
   fingerprint: string | null;
+  fingerprintEngine?: string | null;
+  platform?: AppPlatform | null;
   safetyPolicy: ReleaseCreationSafetyPolicy;
   signature: string | null;
   targetBinaryVersion: string;
@@ -1169,11 +1229,65 @@ export type ReleaseReadHandlerResult =
       job: ReleaseJob | null;
       outcome: "found";
       release: Release;
+      targets?: ReleaseTargetView[];
     }
   | {
       outcome: "not_found";
       reason: "release_not_found";
     };
+
+export interface BinaryVersionRegisterHandlerInput {
+  artifactSha256: string | null;
+  binaryVersion: string;
+  buildNumber: string | null;
+  buildTime: Date | null;
+  checkoutCommit: string | null;
+  checkoutDirty: boolean | null;
+  deploymentId: string;
+  dryRun: boolean;
+  embeddedBundle: RegisterEmbeddedBundleInput | null;
+  engine: string | null;
+  fingerprint: string | null;
+  fingerprintSource: BinaryVersionRegistrationValueSource | null;
+  force: boolean;
+  jobId: string;
+  platform: BinaryVersionPlatform | null;
+  previewToken?: string;
+  registeredBy: string | null;
+  storedBundleCheck: StoredEmbeddedBundleCheck | null;
+  versionSource: BinaryVersionRegistrationValueSource;
+}
+
+export interface BinaryVersionRemoveHandlerInput {
+  binaryVersion: string;
+  deploymentId: string;
+  dryRun: boolean;
+  jobId: string;
+  previewToken?: string;
+  requestedBy: string | null;
+}
+
+export interface BinaryVersionRouteHandlers {
+  get(deploymentId: string, binaryVersion: string): Promise<GetBinaryVersionResult>;
+  list(deploymentId: string): Promise<
+    | { binaryVersions: BinaryVersionListEntry[]; outcome: "found" }
+    | { outcome: "not_found"; reason: "deployment_not_found" }
+  >;
+  register(
+    input: BinaryVersionRegisterHandlerInput,
+  ): Promise<RegisterBinaryVersionResult>;
+  remove(
+    input: BinaryVersionRemoveHandlerInput,
+  ): Promise<RemoveBinaryVersionResult>;
+}
+
+export type {
+  BinaryVersionDeliveryChange,
+  BinaryVersionListEntry,
+  BinaryVersionReconcilePlan,
+  BinaryVersionRecord,
+  ReleaseTargetView,
+};
 
 export interface ReleaseReadRouteHandler {
   (releaseId: string): Promise<ReleaseReadHandlerResult>;
@@ -1282,6 +1396,11 @@ export type DeploymentTimeseriesHandlerResult =
        */
       binaryVersions: string[];
       outcome: "found";
+      /**
+       * When the newest precomputed day inside the range was computed; null
+       * when the read used no precomputed day.
+       */
+      refreshedAt: Date | null;
       series: TimeseriesSeries[];
       seriesTruncated: boolean;
       /**
@@ -1469,6 +1588,7 @@ export type ReleasePatchHandlerResult =
   | {
       outcome: "invalid";
       reason:
+        | "auto_disable_not_applicable"
         | "release_not_patchable"
         | "rollout_percentage_decrease"
         | "signature_required"
@@ -1534,6 +1654,17 @@ export type ReleaseLifecycleCreateHandlerResult =
   | {
       outcome: "conflict";
       reason: "rollback_no_op";
+      noPreviousTarget?: true;
+    }
+  | {
+      outcome: "conflict";
+      reason: "rollback_target_changed";
+    }
+  | {
+      appPlatform: AppPlatform;
+      outcome: "conflict";
+      reason: "platform_mismatch";
+      requestPlatform: AppPlatform;
     }
   | {
       outcome: "invalid";
@@ -1553,7 +1684,12 @@ export interface ReleasePromoteRouteHandler {
   ): Promise<ReleaseLifecycleCreateHandlerResult>;
 }
 
+export type RollbackPreviewRouteHandler = (
+  deploymentId: string, label: string | null, page?: { limit: number; offset: number },
+) => Promise<RollbackPreview>;
+
 export interface DeploymentRollbackHandlerInput {
+  expectedTargetReleaseId?: string;
   createdBy: string | null;
   deploymentId: string;
   jobId: string;
@@ -1587,46 +1723,13 @@ export interface MetricEventIngestHandlerInput {
   targetPackageHash: string | null;
 }
 
-export type MetricEventIngestHandlerResult =
-  | {
-      event: MetricEvent;
-      outcome: "created" | "duplicate";
-    }
-  | {
-      outcome: "not_found";
-      reason: "deployment_not_found";
-    }
-  | {
-      /**
-       * A `Failed` event for a package the device has already reported
-       * `Applied` for (server tech spec §Metrics Service → Failure
-       * Supersession). Nothing is stored; the event is acknowledged so the
-       * client stops retransmitting it.
-       */
-      outcome: "superseded";
-    }
-  | {
-      /**
-       * An event dated on or before the retention cutoff, eight UTC days
-       * before receipt: its day is folded or about to be (server tech spec
-       * §Data Retention). Nothing is stored; the event is acknowledged so the
-       * client stops retransmitting it.
-       */
-      outcome: "expired";
-    }
-  | {
-      /**
-       * An event emitted more than a day ahead of the server clock, which
-       * only a wrong device clock produces. Nothing is stored; the event is
-       * acknowledged so the client stops retransmitting it.
-       */
-      outcome: "future";
-    };
+export type MetricEventIngestHandlerResult = MetricIngestResult;
 
+/** Takes the valid events of one request; one result per input, in input order. */
 export interface MetricEventIngestRouteHandler {
   (
-    input: MetricEventIngestHandlerInput,
-  ): Promise<MetricEventIngestHandlerResult>;
+    inputs: MetricEventIngestHandlerInput[],
+  ): Promise<MetricEventIngestHandlerResult[]>;
 }
 
 export interface IdempotencyStartHandlerInput {
@@ -1762,6 +1865,8 @@ export interface ServerStatusTopology {
 }
 
 export interface ServerStatus {
+  verdict: "ok" | "failing";
+  warnings: Array<{ code: string; detail: string }>;
   checks: ServerStatusChecks;
   topology: ServerStatusTopology;
   version: {
@@ -1785,6 +1890,7 @@ export interface BuildAppOptions {
   appDeleteHandler?: AppDeleteRouteHandler;
   appUpdateHandler?: AppUpdateRouteHandler;
   appTransferHandler?: AppTransferRouteHandler;
+  binaryVersionHandlers?: BinaryVersionRouteHandlers;
   deploymentClearHandler?: DeploymentClearRouteHandler;
   deploymentCreateHandler?: DeploymentCreateRouteHandler;
   deploymentDeleteHandler?: DeploymentDeleteRouteHandler;
@@ -1793,6 +1899,7 @@ export interface BuildAppOptions {
   deploymentFailureEventsHandler?: FailureEventsRouteHandler;
   deploymentMetricsHandler?: DeploymentMetricsRouteHandler;
   deploymentMonthlyActiveDevicesHandler?: DeploymentMonthlyActiveDevicesRouteHandler;
+  rollbackPreviewHandler?: RollbackPreviewRouteHandler;
   deploymentRollbackHandler?: DeploymentRollbackRouteHandler;
   deploymentTimeseriesHandler?: DeploymentTimeseriesRouteHandler;
   deploymentUpdateHandler?: DeploymentUpdateRouteHandler;
@@ -1849,13 +1956,20 @@ export interface BuildAppOptions {
   releaseReadHandler?: ReleaseReadRouteHandler;
   releaseUploadStorage?: StorageAdapter;
   /**
-   * Client download origin (`CodemagicPatchDownloadBaseUrl`). Served by
+   * Client download origin (`CodemagicPatchDownloadBaseUrl`) and, when the
+   * operator set one, the URL a CLI passes as `--server-url`. Served by
    * `GET /v1/sdk-config`.
    */
   sdkConfig?: {
+    apiUrl?: string | null;
     downloadBaseUrl: string;
   };
   serverStatusHandler?: ServerStatusRouteHandler;
+  /**
+   * The Slack management routes answer 501 without it, and `/patch` answers
+   * only Slack's `ssl_check`.
+   */
+  slackConnectionHandlers?: SlackConnectionHandlers;
   teamAppsListHandler?: TeamAppsListRouteHandler;
   teamCreateHandler?: TeamCreateRouteHandler;
   teamListHandler?: TeamListRouteHandler;

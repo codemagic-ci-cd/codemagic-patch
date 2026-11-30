@@ -2,8 +2,10 @@
 // composition. The overview is composed CLIENT-SIDE (no
 // aggregate endpoint): count tiles from useApps / useRoleBindings /
 // useInvitations(teamId, "pending"). Members and invitations are
-// `iam.manage`-gated server-side — a 403 `forbidden` HIDES those tiles (and
-// the members quick link) instead of erroring the page; other tile failures
+// `iam.manage`-gated server-side, so those tiles and the members quick link
+// mount only when the server grants it (useTeamRole) and their lists are not
+// requested otherwise; a 403 from a grant that has since gone still hides a
+// tile instead of erroring the page. Other tile failures
 // degrade to "—" + Retry without failing the page (the metric-cell
 // convention). Header shows the team name via useTeam; a disabled team
 // surfaces as plain text next to the title. Quick links → apps/members.
@@ -17,6 +19,8 @@ import type { ReactNode } from "react";
 import { useApps } from "../api/hooks/apps";
 import { useInvitations, useRoleBindings } from "../api/hooks/iam";
 import { useTeam } from "../api/hooks/teams";
+import { TeamAccessErrorNotice } from "../rbac/TeamAccessErrorNotice";
+import { useTeamRole } from "../rbac/useTeamRole";
 import { classifyProblem, HttpProblemError } from "../api/problem";
 import { ErrorState } from "../components/ui/ErrorState";
 import { PageHeader } from "../components/ui/PageHeader";
@@ -51,9 +55,9 @@ export function TeamOverviewPage() {
 
 function TeamOverview({ teamId }: { teamId: string }) {
   const teamQuery = useTeam(teamId);
-  // Same query the members tile subscribes to — TanStack dedupes by key;
-  // read here to drive the members quick-link visibility.
-  const bindingsQuery = useRoleBindings(teamId);
+  // Hidden while the access read is pending or failed; a failure shows the
+  // notice below, so the overview does not pass for one without the tiles.
+  const canManageMembers = useTeamRole(teamId).can("iam.manage");
 
   if (teamQuery.isError) {
     return (
@@ -67,8 +71,6 @@ function TeamOverview({ teamId }: { teamId: string }) {
   }
 
   const team = teamQuery.data;
-  const membersHidden =
-    bindingsQuery.isError && isForbiddenError(bindingsQuery.error);
 
   return (
     <>
@@ -82,11 +84,16 @@ function TeamOverview({ teamId }: { teamId: string }) {
           </>
         }
       />
+      <TeamAccessErrorNotice teamId={teamId} />
 
       <div className="mb-[18px] grid-cols-[repeat(3,1fr)] gap-[18px] [display:grid] max-cols:grid-cols-[1fr]">
         <AppsTile teamId={teamId} />
-        <MembersTile teamId={teamId} />
-        <InvitationsTile teamId={teamId} />
+        {canManageMembers ? (
+          <>
+            <MembersTile teamId={teamId} />
+            <InvitationsTile teamId={teamId} />
+          </>
+        ) : null}
       </div>
 
       <div className="rounded-lg border border-border bg-surface p-[22px] shadow-sm">
@@ -99,7 +106,7 @@ function TeamOverview({ teamId }: { teamId: string }) {
             icon={<AppsIcon />}
             title="Apps"
           />
-          {!membersHidden ? (
+          {canManageMembers ? (
             <>
               <div className="h-px bg-border my-1" />
               <QuickLink

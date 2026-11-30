@@ -9,6 +9,9 @@ import {
 import { createValidationProblem, sendProblem } from "./problemDetails";
 import { registerDashboardStatic } from "./dashboardStatic";
 import { apiRoutes } from "../plugins/api/routes";
+import { createMetricsReadTimeoutProblem } from "../plugins/api/routeProblems";
+import { slackCommandRoutes } from "../plugins/api/slackCommandRoutes";
+import { MetricsReadTimeoutError } from "../repositories/metricsRepository";
 import { workerRoutes } from "../plugins/worker/routes";
 import type { BuildAppOptions } from "./types";
 
@@ -26,6 +29,7 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
     appUpdateHandler,
     auditEventWriteHandler,
     authorizationService,
+    binaryVersionHandlers,
     controlPlaneAuthHandler,
     dashboardStaticDir,
     deploymentClearHandler,
@@ -36,6 +40,7 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
     deploymentFailureEventsHandler,
     deploymentMetricsHandler,
     deploymentMonthlyActiveDevicesHandler,
+    rollbackPreviewHandler,
     deploymentRollbackHandler,
     deploymentTimeseriesHandler,
     deploymentUpdateHandler,
@@ -79,6 +84,7 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
       : undefined,
     sdkConfig,
     serverStatusHandler,
+    slackConnectionHandlers,
     teamAppsListHandler,
     teamCreateHandler,
     teamListHandler,
@@ -108,11 +114,17 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
     ? (Fastify({
         bodyLimit: maxUploadSizeBytes,
         http2: true,
+        routerOptions: {
+          maxParamLength: 256,
+        },
         // Fastify rejects passing both `logger` and `loggerInstance`.
         ...(loggerInstance ? { loggerInstance } : { logger: false }),
       }) as unknown as FastifyInstance)
     : Fastify({
         bodyLimit: maxUploadSizeBytes,
+        routerOptions: {
+          maxParamLength: 256,
+        },
         // Fastify rejects passing both `logger` and `loggerInstance`.
         ...(loggerInstance ? { loggerInstance } : { logger: false }),
       });
@@ -134,6 +146,11 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
         title: "Payload Too Large",
         type: "about:blank",
       });
+      return;
+    }
+
+    if (error instanceof MetricsReadTimeoutError) {
+      reply.send(sendProblem(reply, createMetricsReadTimeoutProblem()));
       return;
     }
 
@@ -164,6 +181,7 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
       appUpdateHandler,
       auditEventWriteHandler,
       authorizationService,
+      binaryVersionHandlers,
       controlPlaneAuthHandler: controlPlaneAuthHandler!,
       deploymentClearHandler,
       deploymentCreateHandler,
@@ -173,6 +191,7 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
     deploymentFailureEventsHandler,
       deploymentMetricsHandler,
       deploymentMonthlyActiveDevicesHandler,
+      rollbackPreviewHandler,
       deploymentRollbackHandler,
       deploymentTimeseriesHandler,
       deploymentUpdateHandler,
@@ -212,12 +231,22 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
       releaseUploadStorage,
       sdkConfig,
       serverStatusHandler,
+      slackConnectionHandlers,
       teamAppsListHandler,
       teamCreateHandler,
       teamListHandler,
       teamReadHandler,
       userProfileHandler,
       webhookHandlers,
+    });
+
+    // Always registered so Slack's Request URL ssl_check succeeds before any
+    // team has connected its app.
+    app.register(slackCommandRoutes, {
+      appDeploymentsListHandler,
+      findConnectionBySlackAppId: slackConnectionHandlers?.findBySlackAppId,
+      releaseListHandler,
+      teamAppsListHandler,
     });
   }
 

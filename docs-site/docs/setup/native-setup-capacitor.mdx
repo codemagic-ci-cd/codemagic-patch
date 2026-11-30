@@ -35,25 +35,28 @@ Install the CLI:
 npm install -g @codemagic/capacitor-patch-cli
 ```
 
-Install the SDK in your Capacitor app:
+Install the SDK in your Capacitor app, build the web app, and sync:
 
 ```bash
 npm install @codemagic/capacitor-patch
+npm run build   # your web build; it must produce webDir
 npx cap sync
 ```
 
 `npx cap sync` copies the plugin into both native projects and updates their dependency manifests (the CocoaPods `Podfile` or SPM package list on iOS, and the Gradle module list on Android). You do not need to run `pod install` separately.
 
+Build the web app before every `npx cap sync`: from `@codemagic/capacitor-patch` 0.2.0 the sync also writes a build record from the copied web build, and it fails when `webDir` has no `index.html`. In an Nx workspace, add the SDK's two Capacitor hooks to the workspace root's `package.json`; see [Native build fails in the build metadata step](/docs/troubleshooting#native-build-fails-in-the-build-metadata-step) (Capacitor tab).
+
 ## Create apps and deployments
 
-Sign in and create one app per platform. Each new app has `Staging` and `Production` deployments.
+Sign in and create one app per platform. Each app has `Staging` and `Production` deployments; recording the platform lets the server refuse binary registrations or promotions meant for the other platform.
 
 ```bash
 export CODEMAGIC_PATCH_SERVER_URL=https://updates.example.com
 cmpatch-capacitor login
 
-cmpatch-capacitor app create --name MyApp-iOS
-cmpatch-capacitor app create --name MyApp-Android
+cmpatch-capacitor app create --name MyApp-iOS --platform ios
+cmpatch-capacitor app create --name MyApp-Android --platform android
 ```
 
 List the deployment keys:
@@ -114,13 +117,14 @@ export default config;
 
 Configure at least one platform. Each platform block you add must include `deploymentKey`, `apiUrl`, and `downloadBaseUrl`.
 
-Sync the native projects:
+Build the web app, then sync the native projects:
 
 ```bash
+npm run build
 npx cap sync
 ```
 
-Then rebuild the iOS and Android apps. An OTA update cannot add the plugin to a binary that was built without it.
+Then rebuild the iOS and Android apps, in that order: web build, `npx cap sync`, native build. An OTA update cannot add the plugin to a binary that was built without it. From `@codemagic/capacitor-patch` 0.2.0, `npx cap sync` also writes the build record needed to [register the store build](/docs/using-patch/binary-version-capacitor#register-the-store-build), and a native build without a sync after the last web build carries the earlier build's record.
 
 ### Validate the config in CI
 
@@ -146,7 +150,7 @@ Bundle selection needs no extra wiring. The plugin selects the package in its na
 
 ## Build for different deployments
 
-Select the deployment key at build time to produce Staging and Production binaries from the same project. If both deployments use the same server, the API and download URLs stay the same. Changing any of these values requires a new binary.
+Select the deployment key at build time to produce Staging and Production binaries from the same project. If both deployments use the same server, the API and download URLs stay the same. Changing these configured values requires a new binary. To check another deployment at runtime without shipping a separate binary, pass `deploymentKey` per call. See [Test a release in production with selected users](/docs/using-patch/preparing-for-production#test-with-selected-users).
 
 Read the keys from environment variables in `capacitor.config.ts`, and run `npx cap sync` before the native build:
 

@@ -49,6 +49,28 @@ export class ServerFeatureUnavailableError extends HttpProblemError {
   }
 }
 
+/**
+ * A registration refused because another build is registered. A person reads
+ * `lines` in place of the server's detail; `--format json` keeps the problem.
+ */
+export class BinaryVersionConflictError extends HttpProblemError {
+  readonly lines: readonly string[];
+
+  constructor(source: HttpProblemError, lines: readonly string[]) {
+    super(source.problem, source.responseStatus, source.serverUrl);
+    this.name = "BinaryVersionConflictError";
+    this.lines = lines;
+  }
+}
+
+/**
+ * A metric read the server gave up on (`503`). One sentence: there is nothing
+ * in the record a person can act on beyond trying again.
+ */
+export const METRICS_READ_TIMEOUT_REASON = "metrics_read_timeout";
+export const METRICS_READ_TIMEOUT_MESSAGE =
+  "The server timed out reading metrics (503). Try again later.";
+
 export function exitCodeForProblemDetails(
   problem: ProblemDetails,
   responseStatus: number,

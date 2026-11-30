@@ -36,6 +36,46 @@ export class ValidationError extends Error {
 }
 
 /**
+ * A stored credential the server rejected: an expired or revoked session, or a
+ * revoked or expired stored token, already removed from the store. Exit code 3, as a
+ * ValidationError, and the same class as `cmpatch`'s (cli/src/authenticatedRequest.ts):
+ * under JSON output it is printed as `{ "error": … }` with these details (`toJson`)
+ * instead of stderr text, because a caller reading only stdout needs the remedy.
+ */
+export class StoredAuthenticationError extends ValidationError {
+  readonly credential: "session" | "token";
+  readonly hint: string;
+  readonly serverUrl: string;
+
+  constructor(details: {
+    credential: "session" | "token";
+    hint: string;
+    message: string;
+    serverUrl: string;
+  }) {
+    super(`${details.message} ${details.hint}`);
+    this.name = "StoredAuthenticationError";
+    this.credential = details.credential;
+    this.hint = details.hint;
+    this.serverUrl = details.serverUrl;
+  }
+
+  toJson(): Record<string, string> {
+    return {
+      credential: this.credential,
+      detail: this.message,
+      hint: this.hint,
+      reason:
+        this.credential === "token"
+          ? "stored_token_rejected"
+          : "stored_session_rejected",
+      server_url: this.serverUrl,
+      title: "Stored credential rejected",
+    };
+  }
+}
+
+/**
  * Thrown when the user answers "no" to the release confirmation. Distinct from
  * an interrupted prompt (Ctrl-C, exit code 130): a considered "no" exits 1 with
  * its own message so wrappers can tell decline from interrupt.

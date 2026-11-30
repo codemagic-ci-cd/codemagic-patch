@@ -13,6 +13,14 @@
 // 3. `CodemagicPatchError`/`CodemagicPatchErrorCode` now come from ../definitions — see
 //    specs/adr/0008-unified-error-taxonomy.md.
 //
+// `nativeUpdateMetadata()` (the release time passed to native with a download) is
+// ported verbatim from the same file at the internal monorepo's commit
+// a91334717c3e925095746946c6ce768bf36bb34a (CMP-176).
+//
+// The per-call deployment key (a check result bound to its key, the package's key on
+// every event and on the `downloadUpdate` request, one downloaded package per hash)
+// follows the React Native SDK's same change.
+//
 // The event name `CodemagicPatchDownloadProgress` and its payload shape
 // (packageHash/artifactType/receivedBytes/totalBytes) are a contract this file expects
 // a Phase 4 native `downloadUpdate()` implementation to call via `notifyListeners()` —
@@ -83,17 +91,44 @@ export function nativeDownloadRequest(
   return expectedBytes === undefined ? request : { ...request, expectedBytes };
 }
 
+/** Package metadata native stores with a download; the same for a patch and its full-bundle retry. */
+export function nativeUpdateMetadata(remotePackage: RuntimeRemotePackage): DownloadUpdateRequest['metadata'] {
+  return {
+    label: remotePackage.label,
+    isMandatory: remotePackage.isMandatory,
+    releaseNotes: remotePackage.releaseNotes,
+    signatureVerified: state.publicKeyConfigured ? Boolean(remotePackage.signature) : false,
+    ...(remotePackage.releasedAt !== null ? { releasedAt: remotePackage.releasedAt } : {}),
+  };
+}
+
+/** Frees the hash's slot only while `remotePackage` still owns it; a newer download keeps its own. */
+export function forgetDownloadedPackage(remotePackage: RuntimeRemotePackage): void {
+  if (state.downloadedPackages.get(remotePackage.packageHash) === remotePackage) {
+    state.downloadedPackages.delete(remotePackage.packageHash);
+  }
+}
+
 function cloneRemotePackage(remotePackage: RuntimeRemotePackage): RuntimeRemotePackage {
   return { ...remotePackage };
 }
 
+function isSameRemotePackage(
+  candidate: Pick<RemotePackage, 'deploymentKey' | 'packageHash'>,
+  remotePackage: RemotePackage,
+): boolean {
+  return candidate.packageHash === remotePackage.packageHash && candidate.deploymentKey === remotePackage.deploymentKey;
+}
+
 function assertCurrentRemotePackage(remotePackage: RemotePackage): RuntimeRemotePackage {
   const current = state.lastUpdateCheckResult;
+  const selected = state.remotePackage;
 
   if (
     current?.action !== 'ota-update' ||
-    current.remotePackage.packageHash !== remotePackage.packageHash ||
-    state.remotePackage?.packageHash !== remotePackage.packageHash
+    !isSameRemotePackage(current.remotePackage, remotePackage) ||
+    !selected ||
+    !isSameRemotePackage(selected, remotePackage)
   ) {
     throw new CodemagicPatchError(
       CodemagicPatchErrorCode.InvalidUpdateTarget,
@@ -101,7 +136,7 @@ function assertCurrentRemotePackage(remotePackage: RemotePackage): RuntimeRemote
     );
   }
 
-  return cloneRemotePackage(state.remotePackage);
+  return cloneRemotePackage(selected);
 }
 
 export async function downloadUpdate(
@@ -127,7 +162,9 @@ export async function downloadUpdate(
   state.downloadInProgress = true;
 
   try {
-    state.downloadedPackages.set(remotePackage.packageHash, selectedRemotePackage);
+    // Native keeps one download record per hash, so this download takes the slot at once.
+    state.downloadedPackages.set(selectedRemotePackage.packageHash, selectedRemotePackage);
+    const { deploymentKey } = selectedRemotePackage;
 
     let deliveryType: 'patch' | 'full_bundle' = remotePackage.patchUrl ? 'patch' : 'full_bundle';
 
@@ -157,12 +194,8 @@ export async function downloadUpdate(
               packageHash: remotePackage.packageHash,
               artifactType,
               url,
-              metadata: {
-                label: remotePackage.label,
-                isMandatory: remotePackage.isMandatory,
-                releaseNotes: remotePackage.releaseNotes,
-                signatureVerified: state.publicKeyConfigured ? Boolean(selectedRemotePackage.signature) : false,
-              },
+              deploymentKey,
+              metadata: nativeUpdateMetadata(selectedRemotePackage),
             },
             expectedBytes,
           ),
@@ -185,8 +218,10 @@ export async function downloadUpdate(
       await downloadNativeArtifact(firstArtifactType);
     } catch (error) {
       if (firstArtifactType !== 'patch' || !remotePackage.fullBundleUrl) {
+        forgetDownloadedPackage(selectedRemotePackage);
         await recordEvent('Failed', {
           packageHash: remotePackage.packageHash,
+          deploymentKey,
           deliveryType: firstArtifactType,
           status: 'download',
           reason: 'network',
@@ -199,8 +234,10 @@ export async function downloadUpdate(
       try {
         await downloadNativeArtifact('full_bundle');
       } catch (fullBundleError) {
+        forgetDownloadedPackage(selectedRemotePackage);
         await recordEvent('Failed', {
           packageHash: remotePackage.packageHash,
+          deploymentKey,
           deliveryType: 'full_bundle',
           status: 'download',
           reason: 'network',
@@ -218,6 +255,7 @@ export async function downloadUpdate(
 
     await recordEvent('Downloaded', {
       packageHash: localPackage.packageHash,
+      deploymentKey,
       deliveryType,
     });
     return localPackage;

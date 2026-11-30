@@ -1,9 +1,9 @@
 // App detail / settings screen. Header
 // with inline-editable app name and the app's framework (read-only: it is set
-// when the app is created), Settings card with the code-signing toggle
-// (optimistic vs async: the toggle flips the cached app optimistically
-// and ROLLS BACK on error — the plain useUpdateApp hook reconciles via its
-// own success invalidation), Danger Zone (Transfer with destination-team
+// when the app is created) and platform, Settings card with the platform
+// select and the code-signing toggle (optimistic vs async: both change the
+// cached app optimistically and ROLL BACK on error — the plain useUpdateApp
+// hook reconciles via its own success invalidation), Danger Zone (Transfer with destination-team
 // picker, Delete behind type-to-confirm), and the embedded DeploymentTable.
 // RBAC: everything mutating is `app.manage` — viewer/developer get disabled
 // controls with a "Requires admin" tooltip (the `.tip[data-tip]` wrapper), per the
@@ -33,11 +33,18 @@ import { ConfirmDialog } from "../components/overlay/ConfirmDialog";
 import { useToast } from "../components/overlay/ToastProvider";
 import { ErrorState } from "../components/ui/ErrorState";
 import { Skeleton } from "../components/ui/Skeleton";
+import { TeamAccessErrorNotice } from "../rbac/TeamAccessErrorNotice";
 import { useTeamRole } from "../rbac/useTeamRole";
 import { DeploymentTable } from "./app/DeploymentTable";
 import type { ProblemBehavior } from "../api/problem";
 import type { App } from "../model/app";
 import { frameworkLabel } from "../model/framework";
+import {
+  APP_PLATFORMS,
+  isAppPlatform,
+  platformLabel,
+  type AppPlatform,
+} from "../model/platform";
 import { buttonVariants } from "../components/ui/Button";
 import { CALLOUT, CALLOUT_TONE } from "../components/ui/callout";
 import { CELL_SUB } from "../components/ui/cell";
@@ -94,7 +101,7 @@ const DZ_TEXT =
 export function AppDetailPage() {
   const { teamId = "", appId = "" } = useParams();
   const appQuery = useApp(appId);
-  const { can, isLoading: roleLoading } = useTeamRole(teamId);
+  const { can, resolved: roleResolved } = useTeamRole(teamId);
   const toast = useToast();
   const queryClient = useQueryClient();
 
@@ -102,6 +109,7 @@ export function AppDetailPage() {
   // collides with an in-flight toggle (same PATCH endpoint, separate intents).
   const renameMutation = useUpdateApp();
   const signingMutation = useUpdateApp();
+  const platformMutation = useUpdateApp();
 
   const [editingName, setEditingName] = useState(false);
   const [nameDraft, setNameDraft] = useState("");
@@ -131,8 +139,9 @@ export function AppDetailPage() {
 
   const app = appQuery.data;
   const canManage = can("app.manage");
-  // Tooltip only once the role is resolved (no misleading hint mid-load).
-  const manageTip = !canManage && !roleLoading ? "Requires admin" : undefined;
+  // Tooltip only once the server answered (no misleading hint mid-load or
+  // after a failed access read).
+  const manageTip = !canManage && roleResolved ? "Requires admin" : undefined;
 
   // --- Inline rename ---------------------------------------------------------
 
@@ -210,8 +219,31 @@ export function AppDetailPage() {
     );
   };
 
+  const changePlatform = (next: AppPlatform | null) => {
+    if (!canManage || platformMutation.isPending || next === app.platform) {
+      return;
+    }
+    const detailKey = appKeys.detail(appId);
+    const previous = queryClient.getQueryData<App>(detailKey);
+    queryClient.setQueryData<App>(detailKey, (current) =>
+      current === undefined ? current : { ...current, platform: next },
+    );
+    platformMutation.mutate(
+      { appId, body: { platform: next } },
+      {
+        onError: (error) => {
+          queryClient.setQueryData(detailKey, previous);
+          toast.error("Couldn't update the platform", {
+            description: describeProblem(error),
+          });
+        },
+      },
+    );
+  };
+
   return (
     <>
+      <TeamAccessErrorNotice teamId={teamId} />
       <div className="mb-6 flex flex-wrap items-start gap-[18px]">
         <div className="min-w-0 flex-1">
           {editingName ? (
@@ -290,6 +322,7 @@ export function AppDetailPage() {
           {/* Shown, not chosen: an app's framework is set when it is created. */}
           <div className={`${CELL_SUB} mt-1.5`}>
             {frameworkLabel(app.framework)} app
+            {app.platform !== null ? ` · ${platformLabel(app.platform)}` : ""}
           </div>
           {app.requireCodeSigning ? (
             <div className="mt-2.5 flex flex-wrap items-center gap-2.5">
@@ -306,10 +339,39 @@ export function AppDetailPage() {
       <DeploymentTable teamId={teamId} appId={appId} />
 
       <div className="grid-cols-[repeat(2,1fr)] gap-[18px] [display:grid] max-shell:hidden">
-        {/* Settings: code-signing toggle. */}
+        {/* Settings: platform select and code-signing toggle. */}
         <div className="rounded-lg border border-border bg-surface p-[22px] shadow-sm">
           <div className={`${SECTION_TITLE} mb-[18px]`}>
             Settings
+          </div>
+          <div className="mb-[18px] flex items-center justify-between gap-[14px]">
+            <div>
+              <div className="text-[13.5px] font-bold">Platform</div>
+              <div className={`${CELL_SUB} max-w-[34ch]`}>
+                Releases for the other platform are rejected. Existing releases
+                are not rechecked.
+              </div>
+            </div>
+            <span className="tip" data-tip={manageTip}>
+              <select
+                // `select` class kept for the data-URI chevron (form.ts contract).
+                className={`${INPUT.replace("w-full ", "")} ${INPUT_STATE.normal} ${SELECT_EXTRA} select`}
+                value={app.platform ?? ""}
+                disabled={!canManage || platformMutation.isPending}
+                onChange={(event) => {
+                  const value = event.target.value;
+                  changePlatform(isAppPlatform(value) ? value : null);
+                }}
+                aria-label="Platform"
+              >
+                <option value="">Not set</option>
+                {APP_PLATFORMS.map((value) => (
+                  <option key={value} value={value}>
+                    {platformLabel(value)}
+                  </option>
+                ))}
+              </select>
+            </span>
           </div>
           <div className="flex items-center justify-between gap-[14px]">
             <div>

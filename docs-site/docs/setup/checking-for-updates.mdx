@@ -11,7 +11,7 @@ import TabItem from '@theme/TabItem';
 
 # Checking for updates
 
-`sync()` is the one call most apps need on the client. It checks the server, downloads an update if one matches this deployment key and binary version, installs it, and confirms the running bundle is healthy, all in one invocation.
+`sync()` is the one call most apps need on the client. It checks the server, downloads an update if one matches the deployment key and binary version, installs it, and confirms the running bundle is healthy. By default it uses the deployment key from native config, or you can pass `deploymentKey` per call. See [Test a release in production with selected users](/docs/using-patch/preparing-for-production#test-with-selected-users).
 
 This page covers when and how to check and download. For when a downloaded update becomes active, see [Applying updates](/docs/setup/applying-updates).
 
@@ -24,7 +24,7 @@ On each call, in order:
 3. **Download** the new bundle (or a binary patch, with automatic fallback to the full bundle).
 4. **Install** according to the install mode you choose (see [Applying updates](/docs/setup/applying-updates)).
 
-`sync()` never throws; it resolves to a `SyncStatus`: `"up-to-date"`, `"update-installed"`, `"embedded-revert-applied"`, `"sync-in-progress"`, or `"error"`. In React Native development builds an `"error"` result is also logged as a warning with its reason (an unreachable server, a failed download or install). A wrong deployment key or path is not an error: the server answers 404, which the SDK treats as "no update", so silence there does not confirm the configuration. With no options, non-mandatory releases wait for the next cold start (`installMode`); mandatory releases apply immediately (`mandatoryInstallMode`).
+`sync()` never throws. Its status is one of `"up-to-date"`, `"update-installed"`, `"embedded-revert-applied"`, `"sync-in-progress"`, or `"error"`. In React Native it resolves to `{ status, failure }`, where `failure` says why an `"error"` happened (an unreachable server, a failed download or install), see [Why a sync failed](#why-a-sync-failed); development builds also log that reason as a warning. In Capacitor it resolves to the status alone. An invalid `deploymentKey` does not fall back to the default key. It logs a console warning, including in release builds, and the status is `"error"` on both SDKs. An unknown deployment key or wrong path is not an error. The server returns 404, and the status is `"up-to-date"` without an error being logged, so silence does not confirm the configuration. With no options, non-mandatory releases wait for the next cold start (`installMode`); mandatory releases apply immediately (`mandatoryInstallMode`).
 
 ## Minimal integration
 
@@ -70,7 +70,7 @@ For step-by-step control (`checkForUpdate`, `downloadUpdate`, `installUpdate`), 
 
 ## When to check for updates
 
-`sync()` is safe to call more than once. Concurrent calls resolve to `"sync-in-progress"`.
+`sync()` is safe to call more than once. Concurrent calls resolve with status `"sync-in-progress"`.
 
 | Trigger | Typical use |
 | --- | --- |
@@ -116,7 +116,7 @@ Combine with install modes from [Applying updates](/docs/setup/applying-updates)
 <SdkTabs>
   <TabItem value="react-native" label="React Native">
 
-For progress UI, remove `Patch.wrap()` and call `sync()` from your chosen lifecycle or button handler with the optional progress callback. Keep startup readiness confirmation as described in [Manual control](/docs/setup/manual-control). A second `sync()` cannot observe the wrapper's in-flight operation: it returns `"sync-in-progress"` without attaching its callback.
+For progress UI, remove `Patch.wrap()` and call `sync()` from your chosen lifecycle or button handler with the optional progress callback. Keep startup readiness confirmation as described in [Manual control](/docs/setup/manual-control). A second `sync()` cannot observe the wrapper's in-flight operation: it resolves with status `"sync-in-progress"` without attaching its callback.
 
 Pass your install options and progress callback to the direct call:
 
@@ -162,11 +162,38 @@ With [manual control](/docs/setup/manual-control), the same `{ receivedBytes, to
 
 Use `sync()` result statuses (`"update-installed"`, `"up-to-date"`, `"error"`) to decide whether to show messaging after a check completes.
 
+## Why a sync failed
+
+In React Native, `sync()` resolves to `{ status, failure }`. When `status` is `"error"`, `failure` is a `SyncFailure`: `code` is a `CodemagicPatchErrorCode` value such as `NETWORK_ERROR` or `SIGNATURE_MISMATCH`, or `"UNKNOWN"` when the failure carried no SDK code, and `message` is the underlying text. It is there in release builds too, so send it to your logging or crash reporter to tell a field failure apart from a quiet "no update".
+
+```tsx
+import { sync } from "@codemagic/react-native-patch";
+
+const { status, failure } = await sync();
+if (failure) {
+  log(`OTA sync failed: ${failure.code} ${failure.message}`);
+}
+```
+
+With `Patch.wrap()`, pass `onSyncComplete`. The wrapper calls it with the same result for every `sync()` it starts:
+
+```tsx
+export default Patch.wrap(App, {
+  onSyncComplete: ({ failure }) => {
+    if (failure) {
+      log(`OTA sync failed: ${failure.code} ${failure.message}`);
+    }
+  },
+});
+```
+
+The Capacitor SDK does not expose the reason yet.
+
 ## Release notes from the server
 
 Each OTA release can carry release notes (CLI `--release-notes`, dashboard, or CI). On the client, `RemotePackage.releaseNotes` is populated when `checkForUpdate()` returns `{ action: "ota-update" }`.
 
-Patch does not ship a built-in update dialog. Show notes in your own UI before calling `installUpdate`, or after `sync()` returns `"update-installed"` for deferred install modes. Changing notes on the server does not require a new native binary; republish or patch the release metadata.
+Patch does not ship a built-in update dialog. Show notes in your own UI before calling `installUpdate`, or after `sync()` resolves with status `"update-installed"` for deferred install modes. Changing notes on the server does not require a new native binary; republish or patch the release metadata.
 
 ## Binary version mismatch and store updates
 

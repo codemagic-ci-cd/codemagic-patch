@@ -472,6 +472,7 @@ function nextSteps(plan: WirePlan, steps: WireStep[], mode: Mode): string[] {
     }
     lines.push("Build a release binary, so the SDK and its configuration ship in the app.");
   }
+  lines.push("Register each store build, so its first update is a patch: `cmpatch binary register --artifact <path>`");
   lines.push("Publish a first update: `cmpatch release-react --dry-run`, then `cmpatch release-react`");
   if (!doctorFirst) lines.push("Check the whole setup: `cmpatch doctor`");
   lines.push(...optional);

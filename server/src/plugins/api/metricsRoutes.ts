@@ -3,6 +3,8 @@ import type { FastifyInstance } from "fastify";
 import { createProblem, sendProblem } from "../../app/problemDetails";
 import { summarizeDeploymentTimeseries } from "../../app/metricsTimeseries";
 import { summarizeDeploymentMetrics } from "../../app/releaseMetricsSummary";
+import type { MetricEventIngestHandlerResult } from "../../app/types";
+import { WriteBufferFullError } from "../../repositories/writeBatcher";
 import {
   extractAcknowledgeableEventId,
   parseDeploymentTimeseriesInput,
@@ -18,6 +20,8 @@ import {
   createReleaseNotFoundProblem,
   INVALID_METRIC_EVENTS_BATCH_ERROR,
   METRIC_EVENTS_BATCH_LIMIT,
+  METRIC_INGEST_BUSY_ERROR,
+  METRIC_INGEST_BUSY_RETRY_AFTER_SECONDS,
   METRIC_EVENTS_BATCH_TOO_LARGE_ERROR,
 } from "./routeSupport";
 import {
@@ -89,11 +93,47 @@ export function registerMetricsRoutes(
       // deployment key) are acknowledged anyway so the client clears them
       // from its retry queue. Transient failures must NOT be handled here:
       // a thrown handler error becomes a 500 and the client retries the
-      // batch, with event_id idempotency absorbing re-delivery of events
-      // that were already persisted.
+      // batch. None of the request is stored then; event_id idempotency
+      // absorbs the retry of a request that was stored but whose response
+      // never arrived.
+      const parsed = request.body.events.map((envelope) => ({
+        envelope,
+        input: parseMetricEventInput(envelope),
+      }));
+      const inputs = parsed.flatMap(({ input }) =>
+        input.kind === "success" ? [input.value] : [],
+      );
+      let results: MetricEventIngestHandlerResult[];
+      try {
+        results =
+          inputs.length > 0
+            ? await options.metricEventIngestHandler(inputs)
+            : [];
+      } catch (error) {
+        if (!(error instanceof WriteBufferFullError)) {
+          throw error;
+        }
+        // Overload, not a fault: nothing was stored and the client retries.
+        reply.header(
+          "Retry-After",
+          String(METRIC_INGEST_BUSY_RETRY_AFTER_SECONDS),
+        );
+        return sendProblem(
+          reply,
+          createProblem({ detail: METRIC_INGEST_BUSY_ERROR, status: 503 }),
+        );
+      }
+      if (results.length !== inputs.length) {
+        // An acknowledgment makes the client delete the event, so an event
+        // without a result must fail the request rather than pass as stored.
+        throw new Error(
+          `metric ingest returned ${String(results.length)} results for ${String(inputs.length)} events`,
+        );
+      }
+
       const acknowledgedEventIds = new Set<string>();
-      for (const envelope of request.body.events) {
-        const input = parseMetricEventInput(envelope);
+      let resultIndex = 0;
+      for (const { envelope, input } of parsed) {
         if (input.kind === "error") {
           request.log.warn(
             { problem: input.problem },
@@ -106,7 +146,10 @@ export function registerMetricsRoutes(
           continue;
         }
 
-        const result = await options.metricEventIngestHandler(input.value);
+        const result = results[resultIndex++];
+        if (!result) {
+          throw new Error("metric ingest returned no result for an event");
+        }
         if (result.outcome === "not_found") {
           request.log.warn(
             { deploymentKey: input.value.deploymentKey, reason: result.reason },
@@ -124,7 +167,10 @@ export function registerMetricsRoutes(
             },
             "dropping Failed metric event superseded by the device's Applied",
           );
-        } else if (result.outcome === "expired" || result.outcome === "future") {
+        } else if (
+          result.outcome === "expired" ||
+          result.outcome === "future"
+        ) {
           // Debug, not warn: a device whose clock is off by more than a day
           // has every event land here, and would flood the warnings.
           request.log.debug(

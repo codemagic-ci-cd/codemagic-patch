@@ -48,6 +48,11 @@ current directory. Useful flags:
 The package hash and (if you signed) the signature are computed here, so the
 artifact is tamper-evident from this point on.
 
+`bundle` never aligns its Hermes bytecode with an embedded bundle registered
+through `cmpatch binary register --artifact`, because it makes no API
+call. A first release for a binary version built this way gets a larger patch
+from the embedded bundle than one built with `release-react`, which aligns it.
+
 ## Step 2a — Upload from the web dashboard
 
 1. Open the deployment you want to ship to.
@@ -66,12 +71,28 @@ artifact is tamper-evident from this point on.
 
 If the deployment already contains this exact content, the server flags a
 duplicate; an **Upload anyway** button re-submits and records it deliberately.
+If the app records a platform and the `.cmpatch` was built for the other
+platform, the upload is blocked with a message.
 If the artifact fingerprint differs from the fingerprint recorded for its
 target binary version, the first upload is blocked before any release or job is
-created. The dashboard shows the binary version and both complete fingerprints;
-verify them, then choose **Upload anyway** to approve that mismatch and retry the
-same artifact. Each retry uses a new idempotency key, and approvals are cleared
-when you choose another artifact or leave the flow.
+created. The dashboard shows the binary version, both complete fingerprints,
+the stored source (`registered` or `inferred`), and the fingerprint engines
+(noting when different engines computed them); register the store build with
+`cmpatch binary register` if the stored value is wrong, or choose **Upload
+anyway** to approve that mismatch and retry the same artifact. Each retry uses
+a new idempotency key, and approvals are cleared when you choose another
+artifact or leave the flow.
+
+The deployment detail page also includes a **Binary versions** card listing
+every recorded version with its embedded bundle, source, build number, who
+registered it and when, and its current release, plus a pre-filled CLI command
+builder and a Remove action that previews delivery changes before confirming.
+For React Native apps it also shows each version's fingerprint and engine, and
+the command builder writes `cmpatch binary register`; for Capacitor apps it
+shows no fingerprint, a version only named by releases reads "not registered",
+and the command builder writes `cmpatch-capacitor binary register`. The list
+refreshes when you return to the browser tab, or from the card's refresh
+button.
 
 ## Step 2b — Upload from the CLI
 
@@ -93,7 +114,7 @@ drop it and confirm at the prompt, but CI/non-TTY runs fail without it. Point
 descriptor, so you don't repeat them: `--target-binary-version`, `--fingerprint`,
 `--private-key-path`, and `--sourcemap` are rejected with a `.cmpatch` to avoid a
 mismatch, and `--platform` is ignored (the descriptor's platform is
-authoritative). You can still set upload-time policy:
+authoritative and is checked against the app's recorded platform). You can still set upload-time policy:
 `--rollout-percentage`, `--mandatory`, `--disabled`, `--release-notes`,
 `--no-duplicate-release-error`; anything you omit falls back to the artifact's
 baked-in defaults. Add `--dry-run` to preview without uploading.

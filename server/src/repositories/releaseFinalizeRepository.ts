@@ -122,6 +122,23 @@ export function createPostgresReleaseFinalizeRepository(
                   WHEN status = 'disabled' AND processing_finished_at IS NULL THEN $2
                   ELSE processing_finished_at
                 END,
+                -- An enable that lands re-arms auto-disable.
+                auto_disable_alerted_at = CASE
+                  WHEN status = 'disabled' AND $3 = 'release_enabled' THEN NULL
+                  ELSE auto_disable_alerted_at
+                END,
+                auto_disabled_at = CASE
+                  WHEN status = 'disabled' AND $3 = 'release_enabled' THEN NULL
+                  ELSE auto_disabled_at
+                END,
+                auto_disabled_rate = CASE
+                  WHEN status = 'disabled' AND $3 = 'release_enabled' THEN NULL
+                  ELSE auto_disabled_rate
+                END,
+                auto_disabled_reports = CASE
+                  WHEN status = 'disabled' AND $3 = 'release_enabled' THEN NULL
+                  ELSE auto_disabled_reports
+                END,
                 failure_stage = NULL,
                 failure_reason = NULL,
                 updated_at = $2

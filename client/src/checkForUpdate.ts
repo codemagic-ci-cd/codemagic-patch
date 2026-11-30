@@ -8,8 +8,15 @@ import {
 } from "./types";
 import NativeCodemagicPatch, {
   type NativeManifestContext,
+  type NativeManifestSource,
 } from "./NativeCodemagicPatch";
-import { isBinaryRevert, isNoOp, selectTarget } from "./manifest";
+import {
+  isBinaryRevert,
+  isNoOp,
+  isOlderThanBinary,
+  parseReleasedAt,
+  selectTarget,
+} from "./manifest";
 import {
   parseManifestJson,
   parseStoreUpdateMetadata,
@@ -19,6 +26,11 @@ import { computeRolloutHash } from "./rollout";
 import { ensureHydrated, state } from "./runtime";
 import { recordEvent } from "./events";
 import { commonFailurePayload } from "./failurePayload";
+import { assertDeploymentKeyOption, noteCheckDeploymentKey } from "./deploymentKey";
+import { reconcileRunningPackage } from "./reconcileRunningPackage";
+
+// The last instant a Date can express; a build time is never later.
+const MAX_DATE_MS = 8_640_000_000_000_000;
 
 function createRemotePackageView(
   remotePackage: RuntimeRemotePackage,
@@ -76,11 +88,18 @@ function embeddedRevertResult(): UpdateCheckResult {
 }
 
 function applyNativeManifestContext(context: NativeManifestContext): void {
-  state.deploymentKey = context.deploymentKey;
   // Native may report `null` when it cannot determine the binary version for
   // the current process — propagate as-is so downstream consumers can decide
   // how to handle the absence rather than receiving a fabricated value.
   state.binaryVersion = context.binaryVersion;
+  const { buildTime } = context;
+  state.buildTime =
+    typeof buildTime === "number" &&
+    Number.isInteger(buildTime) &&
+    buildTime > 0 &&
+    buildTime <= MAX_DATE_MS
+      ? buildTime
+      : null;
   // Never let an empty native deviceId clobber the hydrated id.
   if (context.deviceId) {
     state.deviceId = context.deviceId;
@@ -103,6 +122,7 @@ function applyStoreUpdateMetadata(metadata: StoreUpdateMetadata): void {
 async function getManifestSignatureError(
   signature: string | null | undefined,
   packageHash: string,
+  deploymentKey: string,
 ): Promise<string | null> {
   if (!state.publicKeyConfigured) {
     return null;
@@ -111,6 +131,7 @@ async function getManifestSignatureError(
   if (!signature) {
     await recordEvent("Failed", {
       packageHash,
+      deploymentKey,
       status: "check",
       reason: "signature_verification",
     });
@@ -128,16 +149,30 @@ async function getManifestSignatureError(
 
   await recordEvent("Failed", {
     packageHash,
+    deploymentKey,
     status: "check",
     reason: "signature_verification",
   });
   return "Manifest signature verification failed (public key mismatch)";
 }
 
+// A skipped release is "not taken, not a failure": no metric event, only a
+// development log line.
+function logReleaseOlderThanBinary(label: string | undefined, releasedAt: number | null): void {
+  if (typeof __DEV__ !== "undefined" && __DEV__ && releasedAt !== null && state.buildTime !== null) {
+    console.debug(
+      `[codemagic-patch] skipped release ${label ?? "(unlabeled)"}: released ${new Date(releasedAt).toISOString()}, before this build (${new Date(state.buildTime).toISOString()}); the embedded bundle is newer`,
+    );
+  }
+}
+
 async function evaluateManifest(
   manifest: ManifestResponse | null,
-  source: "running-package" | "binary-version",
+  source: NativeManifestSource,
+  context: NativeManifestContext,
 ): Promise<UpdateCheckResult> {
+  const { deploymentKey } = context;
+
   if (!manifest) {
     throw new CodemagicPatchError(
       CodemagicPatchErrorCode.INVALID_MANIFEST,
@@ -149,9 +184,23 @@ async function evaluateManifest(
     return state.runningPackage ? embeddedRevertResult() : upToDateResult();
   }
 
-  const runningHash = state.runningPackage?.packageHash ?? "";
+  // A root older than the binary is handled like a null target, whatever the
+  // rollout and the running package: the root is the newest release, so every
+  // release for this binary version is older than the embedded bundle.
+  const rootReleasedAt = parseReleasedAt(manifest.released_at);
+  if (isOlderThanBinary(rootReleasedAt, state.buildTime)) {
+    logReleaseOlderThanBinary(manifest.release_label, rootReleasedAt);
+    return state.runningPackage ? embeddedRevertResult() : upToDateResult();
+  }
+
+  // On the embedded bundle the device already runs the embedded hash's bytes,
+  // unless a pending package would replace them at the next restart.
+  const runningHash =
+    state.runningPackage?.packageHash ??
+    (state.pendingPackage ? "" : context.embeddedPackageHash ?? "");
 
   if (isNoOp(manifest, runningHash)) {
+    await reconcileRunningPackage(deploymentKey);
     return upToDateResult();
   }
 
@@ -162,9 +211,21 @@ async function evaluateManifest(
     manifest.rollout_percentage >= 100 ||
     computeRolloutHash(state.deviceId, manifest.release_label) < manifest.rollout_percentage;
 
-  const target = selectTarget(manifest, runningHash, rolloutEligible);
+  const target = selectTarget(manifest, rolloutEligible);
 
   if (!target) {
+    return upToDateResult();
+  }
+
+  // Only the rollout fallback reaches this: the root is not older, but the
+  // previous release this device would take is.
+  if (isOlderThanBinary(target.releasedAt, state.buildTime)) {
+    logReleaseOlderThanBinary(target.releaseLabel, target.releasedAt);
+    return state.runningPackage ? embeddedRevertResult() : upToDateResult();
+  }
+
+  if (target.isPreviousFallback && target.packageHash === runningHash) {
+    await reconcileRunningPackage(deploymentKey);
     return upToDateResult();
   }
 
@@ -178,6 +239,7 @@ async function evaluateManifest(
   const signatureError = await getManifestSignatureError(
     target.signature,
     target.packageHash,
+    deploymentKey,
   );
 
   if (signatureError) {
@@ -198,7 +260,7 @@ async function evaluateManifest(
   const runtimeRemote: RuntimeRemotePackage = {
     packageHash: target.packageHash,
     label: target.releaseLabel,
-    deploymentKey: state.deploymentKey,
+    deploymentKey,
     releaseNotes: target.releaseNotes ?? null,
     isMandatory: target.isMandatory,
     fullBundleUrl: target.fullBundleUrl,
@@ -206,17 +268,29 @@ async function evaluateManifest(
     fullBundleSize: target.fullBundleSize,
     patchSize: source === "binary-version" ? null : target.patchSize ?? null,
     signature: target.signature ?? null,
+    releasedAt: target.releasedAt,
   };
 
   state.remotePackage = runtimeRemote;
   return otaUpdateResult(runtimeRemote);
 }
 
-export async function checkForUpdate(): Promise<UpdateCheckResult> {
+/**
+ * Checks the server for an update without downloading it.
+ *
+ * @param deploymentKey Optional deployment key for this check. Not stored between calls.
+ *   Omit to use the configured default key. An invalid value throws `INVALID_ARGUMENT`
+ *   instead of falling back to the default key. An unknown key returns `{ action: "up-to-date" }`.
+ */
+export async function checkForUpdate(deploymentKey?: string): Promise<UpdateCheckResult> {
+  assertDeploymentKeyOption(deploymentKey);
   await ensureHydrated();
 
   try {
-    const result = await NativeCodemagicPatch.fetchManifest();
+    const result = await NativeCodemagicPatch.fetchManifest(
+      deploymentKey === undefined ? {} : { deploymentKey },
+    );
+    noteCheckDeploymentKey(result.context.deploymentKey);
     applyNativeManifestContext(result.context);
     applyStoreUpdateMetadata(
       parseStoreUpdateMetadata(result.metaJson, result.context.binaryVersion),
@@ -228,6 +302,7 @@ export async function checkForUpdate(): Promise<UpdateCheckResult> {
       // `meta.json`, so the round becomes a no-op. Surface the condition
       // through a Failed metric event so the gap is visible in telemetry.
       await recordEvent("Failed", {
+        deploymentKey: result.context.deploymentKey,
         status: "check",
         reason: "missing_binary_version",
         payload: commonFailurePayload(),
@@ -239,11 +314,12 @@ export async function checkForUpdate(): Promise<UpdateCheckResult> {
       return upToDateResult();
     }
 
-    // Native upholds the "running-package" | "binary-version" value space; the
-    // boundary type is `string` for RN 0.76 codegen compatibility.
+    // Native upholds the `NativeManifestSource` value space; the boundary type
+    // is `string` for RN 0.76 codegen compatibility.
     return await evaluateManifest(
       parseManifestJson(result.manifestJson),
-      result.source as "running-package" | "binary-version",
+      result.source as NativeManifestSource,
+      result.context,
     );
   } catch (error) {
     if (error instanceof CodemagicPatchError) {

@@ -66,3 +66,9 @@ web-dashboard/src/styles/app.local.css
 .gstack
 # Internal test-build tarballs from scripts/dev/pack-internal-test-cli.sh
 /codemagic-patch-cli-*.tgz
+
+# Local `npx skills add` lockfile (do not install customer skills into this repo)
+/skills-lock.json
+
+# Retained local runtime state from the retired onboarding prototype.
+/scripts/managed/try-patch/

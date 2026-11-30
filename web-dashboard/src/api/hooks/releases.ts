@@ -87,6 +87,13 @@ export const releaseKeys = {
   detail: (releaseId: string) => [...releaseKeys.all, "detail", releaseId] as const,
 };
 
+/** Query keys for the binary version registry, co-located to keep invalidation acyclic. */
+export const binaryVersionKeys = {
+  all: ["binary-versions"] as const,
+  list: (deploymentId: string) =>
+    [...binaryVersionKeys.all, "list", deploymentId] as const,
+};
+
 export interface UseReleasesOptions {
   /** Page size, 1–100 (server default 50). */
   limit?: number;
@@ -317,9 +324,14 @@ export function useCreateReleaseFromArtifact() {
       }).then(fromReleaseLifecycleWireResponse);
     },
     onSuccess: async (_data, { deploymentId }) => {
-      await queryClient.invalidateQueries({
-        queryKey: releaseKeys.deploymentList(deploymentId),
-      });
+      await Promise.all([
+        queryClient.invalidateQueries({
+          queryKey: releaseKeys.deploymentList(deploymentId),
+        }),
+        queryClient.invalidateQueries({
+          queryKey: binaryVersionKeys.list(deploymentId),
+        }),
+      ]);
     },
   });
 }
@@ -350,16 +362,67 @@ export function usePromoteRelease() {
       }).then(fromReleaseLifecycleWireResponse),
     onSuccess: async (_data, { body }) => {
       // The new release lands in the DESTINATION deployment's history.
-      await queryClient.invalidateQueries({
-        queryKey: releaseKeys.deploymentList(body.destination_deployment_id),
+      await Promise.all([
+        queryClient.invalidateQueries({
+          queryKey: releaseKeys.deploymentList(body.destination_deployment_id),
+        }),
+        queryClient.invalidateQueries({
+          queryKey: binaryVersionKeys.list(body.destination_deployment_id),
+        }),
+      ]);
+    },
+  });
+}
+
+interface RollbackPreviewWire {
+  eligible: boolean;
+  reason?: string;
+  problem?: { detail?: string; title?: string };
+  candidates?: { labels: string[]; offset: number; has_more: boolean };
+  target?: {
+    id: string;
+    release_label: string;
+    target_binary_version: string;
+    target_package_hash: string;
+    is_mandatory: boolean;
+    release_notes: string | null;
+    fingerprint: string | null;
+    rollout_percentage: number;
+  };
+}
+
+export function useRollbackPreview(
+  deploymentId: string,
+  label: string | null,
+  offset?: number,
+  enabled = true,
+) {
+  return useQuery({
+    queryKey: ["rollback-preview", deploymentId, label, offset],
+    staleTime: 0,
+    gcTime: 0,
+    enabled,
+    retry: false,
+    queryFn: ({ signal }) => {
+      const params = new URLSearchParams();
+      if (label !== null) params.set("target_release_label", label);
+      if (offset !== undefined) {
+        params.set("limit", String(RELEASE_LIST_PAGE_SIZE));
+        params.set("offset", String(offset));
+      }
+      return authenticatedRequest<RollbackPreviewWire>({
+        method: "GET",
+        path: `/deployments/${encodeURIComponent(deploymentId)}/rollback-preview?${params}`,
+        signal,
       });
     },
   });
 }
 
 export interface RollbackDeploymentVariables {
+  expectedTargetReleaseId: string;
   deploymentId: string;
-  /** Omit to target the release immediately before the latest. */
+  /** Omit to select the predecessor with the same explicit target binary version. */
   targetReleaseLabel?: string;
 }
 
@@ -367,11 +430,11 @@ export interface RollbackDeploymentVariables {
 export function useRollbackDeployment() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: ({ deploymentId, targetReleaseLabel }: RollbackDeploymentVariables) => {
-      const body: DeploymentRollbackBody =
-        targetReleaseLabel === undefined
-          ? {}
-          : { target_release_label: targetReleaseLabel };
+    mutationFn: ({ deploymentId, targetReleaseLabel, expectedTargetReleaseId }: RollbackDeploymentVariables) => {
+      const body: DeploymentRollbackBody = {
+        expected_target_release_id: expectedTargetReleaseId,
+        ...(targetReleaseLabel === undefined ? {} : { target_release_label: targetReleaseLabel }),
+      };
       return authenticatedRequest<ReleaseLifecycleWireResponse>({
         method: "POST",
         path: `/deployments/${encodeURIComponent(deploymentId)}/rollback`,
@@ -380,9 +443,14 @@ export function useRollbackDeployment() {
       }).then(fromReleaseLifecycleWireResponse);
     },
     onSuccess: async (_data, { deploymentId }) => {
-      await queryClient.invalidateQueries({
-        queryKey: releaseKeys.deploymentList(deploymentId),
-      });
+      await Promise.all([
+        queryClient.invalidateQueries({
+          queryKey: releaseKeys.deploymentList(deploymentId),
+        }),
+        queryClient.invalidateQueries({
+          queryKey: binaryVersionKeys.list(deploymentId),
+        }),
+      ]);
     },
   });
 }
@@ -403,6 +471,12 @@ function invalidatePatchedRelease(
         data !== undefined
           ? releaseKeys.deploymentList(data.release.deploymentId)
           : releaseKeys.lists(),
+    }),
+    queryClient.invalidateQueries({
+      queryKey:
+        data !== undefined
+          ? binaryVersionKeys.list(data.release.deploymentId)
+          : binaryVersionKeys.all,
     }),
     queryClient.invalidateQueries({ queryKey: releaseKeys.detail(releaseId) }),
   ]);

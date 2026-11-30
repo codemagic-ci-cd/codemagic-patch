@@ -6,6 +6,7 @@
 // `cmpatch`'s, so a CI job configured for one works for the other.
 // See cli-capacitor-tech-spec › Provenance.
 
+import { HttpStatusError } from "./http";
 import { CLI_NAME } from "./branding";
 import { UsageError, ValidationError } from "./errors";
 import { HttpProblemError, ServerFeatureUnavailableError } from "./problem-details";
@@ -167,6 +168,39 @@ export async function withUnavailableFeatureMessage<T>(request: Promise<T>, unav
       throw new ServerFeatureUnavailableError(error, unavailableMessage);
     }
 
+    throw error;
+  }
+}
+
+export async function withRequiredServerRoute<T>(
+  pending: Promise<T>,
+  serverUrl: string,
+  message: string,
+  requireFrameworkBody = false,
+): Promise<T> {
+  try {
+    return await pending;
+  } catch (error) {
+    // The framework's own 404, not a problem record: the route itself is missing.
+    if (
+      error instanceof HttpStatusError &&
+      error.responseStatus === 404 &&
+      (!requireFrameworkBody || error.isMissingRoute())
+    ) {
+      throw new ServerFeatureUnavailableError(
+        new HttpProblemError(
+          {
+            detail: message,
+            reason: "route_not_found",
+            status: 404,
+            title: "Not supported by this server",
+          },
+          404,
+          serverUrl,
+        ),
+        message,
+      );
+    }
     throw error;
   }
 }

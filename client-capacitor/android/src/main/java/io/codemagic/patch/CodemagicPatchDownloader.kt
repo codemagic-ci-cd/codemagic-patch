@@ -3,11 +3,14 @@
 // (Apache-2.0). Same HttpURLConnection-based streaming download, byte-count check (not
 // a hash check — package_hash verification happens later, over the *extracted* contents
 // tree, in CodemagicPatchPackageInstaller.install(); see specs/PROTOCOL-CONFORMANCE.md
-// H10/A9), and download.json record shape. One deliberate divergence, documented in
-// specs/UPSTREAM-DIVERGENCE.md: `deployment_key` is written into the download record from
-// this package's own resolved CodemagicPatchConfig (Phase 4), since InstallUpdateRequest
-// (src/definitions.ts) has no field to carry one through to installUpdate() — see the
-// divergence note already on CodemagicPatchPackageInstaller.kt from Phase 3.
+// H10/A9), and download.json record shape, including the `deployment_key` taken from the
+// `downloadUpdate` request that installUpdate() checks its own request's key against.
+//
+// The release time in the download record follows upstream's `metadata.releasedAt`
+// (client/specs/sdk-native/Spec.md, the internal monorepo's commit
+// a91334717c3e925095746946c6ce768bf36bb34a, CMP-176). Upstream stores the request's
+// metadata as received; this package copies it field by field, so the field is named
+// in `Request` and in `codemagicPatchDownloadRecord`.
 package io.codemagic.patch
 
 import org.json.JSONObject
@@ -17,6 +20,7 @@ import java.net.URL
 
 internal class CodemagicPatchDownloader(
     private val storage: CodemagicPatchStorage,
+    private val embeddedBundle: CodemagicPatchEmbeddedBundle,
 ) {
     data class Request(
         val packageHash: String,
@@ -28,8 +32,12 @@ internal class CodemagicPatchDownloader(
         val isMandatory: Boolean,
         val releaseNotes: String?,
         val signatureVerified: Boolean,
+        /** Release time in Unix ms; null when the manifest gave no usable one. */
+        val releasedAt: Long?,
         /** Required when [artifactType] is `"patch"`; the package the patch applies against. */
         val basePackageHash: String?,
+        /** The OTA package the app runs, null on the embedded bundle; picks the patch base rule. */
+        val runningPackageHash: String?,
     )
 
     fun download(
@@ -43,10 +51,7 @@ internal class CodemagicPatchDownloader(
         val payloadName = if (request.artifactType == "patch") "payload.patch.zst" else "payload.tar.zst"
 
         if (request.artifactType == "patch") {
-            val base = request.basePackageHash
-            require(!base.isNullOrBlank() && storage.packageContentsDir(base).isDirectory) {
-                "patch download requires an existing base package on disk"
-            }
+            require(hasPatchBase(request)) { "patch download requires an existing base package on disk" }
         }
 
         val relativePath = "downloads/${request.packageHash}/$payloadName"
@@ -60,7 +65,22 @@ internal class CodemagicPatchDownloader(
             )
         }
 
-        writeDownloadRecord(request, payloadName)
+        storage.writeJson(
+            "downloads/${request.packageHash}/download.json",
+            codemagicPatchDownloadRecord(request, payloadName, CodemagicPatchUtil.currentIsoTimestamp()),
+        )
+    }
+
+    /**
+     * The rule [CodemagicPatchPackageInstaller] applies: the running package on disk, or,
+     * with none running, the usable embedded hash.
+     */
+    private fun hasPatchBase(request: Request): Boolean {
+        val base = request.basePackageHash
+        if (base.isNullOrBlank()) return false
+        val running = request.runningPackageHash
+        if (running != null) return base == running && storage.packageContentsDir(base).isDirectory
+        return base == embeddedBundle.pair()?.packageHash
     }
 
     private fun streamToStorage(
@@ -88,28 +108,36 @@ internal class CodemagicPatchDownloader(
             connection.disconnect()
         }
     }
+}
 
-    private fun writeDownloadRecord(
-        request: Request,
-        payloadName: String,
-    ) {
-        val record =
-            JSONObject()
-                .put("package_hash", request.packageHash)
-                .put("deployment_key", request.deploymentKey)
-                .put("artifact_type", request.artifactType)
-                .put("payload", payloadName)
-                .put(
-                    "metadata",
-                    JSONObject()
-                        .put("label", request.label)
-                        .put("isMandatory", request.isMandatory)
-                        .put("releaseNotes", request.releaseNotes ?: JSONObject.NULL)
-                        .put("signatureVerified", request.signatureVerified),
-                ).put("downloaded_at", CodemagicPatchUtil.currentIsoTimestamp())
-        if (request.basePackageHash != null) {
-            record.put("base_package_hash", request.basePackageHash)
-        }
-        storage.writeJson("downloads/${request.packageHash}/download.json", record)
+/**
+ * `downloads/{hash}/download.json`: what [CodemagicPatchPackageInstaller] reads back at
+ * install time.
+ */
+internal fun codemagicPatchDownloadRecord(
+    request: CodemagicPatchDownloader.Request,
+    payloadName: String,
+    downloadedAt: String,
+): JSONObject {
+    val metadata =
+        JSONObject()
+            .put("label", request.label)
+            .put("isMandatory", request.isMandatory)
+            .put("releaseNotes", request.releaseNotes ?: JSONObject.NULL)
+            .put("signatureVerified", request.signatureVerified)
+    if (request.releasedAt != null) {
+        metadata.put("releasedAt", request.releasedAt)
     }
+    val record =
+        JSONObject()
+            .put("package_hash", request.packageHash)
+            .put("deployment_key", request.deploymentKey)
+            .put("artifact_type", request.artifactType)
+            .put("payload", payloadName)
+            .put("metadata", metadata)
+            .put("downloaded_at", downloadedAt)
+    if (request.basePackageHash != null) {
+        record.put("base_package_hash", request.basePackageHash)
+    }
+    return record
 }

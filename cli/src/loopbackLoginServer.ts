@@ -36,7 +36,18 @@ export interface LoopbackLoginServer {
   close(): Promise<void>;
 }
 
+export interface LoopbackLoginPageCopy {
+  completeMessage?: string;
+  completeTitle?: string;
+  deniedMessage?: string;
+  deniedTitle?: string;
+  mismatchMessage?: string;
+  mismatchTitle?: string;
+}
+
 export interface StartLoopbackLoginServerOptions {
+  /** Override the HTML page titles/messages (Slack install uses this). */
+  copy?: LoopbackLoginPageCopy;
   expectedState: string;
 }
 
@@ -49,6 +60,7 @@ export const startLoopbackLoginServer: StartLoopbackLoginServer = (options) => {
   const callback = new Promise<LoopbackCallbackResult>((resolve) => {
     settle = resolve;
   });
+  const copy = options.copy ?? {};
 
   const server = createServer((request, reply) => {
     const url = new URL(request.url ?? "/", "http://127.0.0.1");
@@ -63,8 +75,9 @@ export const startLoopbackLoginServer: StartLoopbackLoginServer = (options) => {
       reply.writeHead(400, HTML_HEADERS);
       reply.end(
         page(
-          "Sign-in request mismatch",
-          `This callback does not match the ${PRODUCT_NAME} CLI login waiting in your terminal. Re-run \`cmpatch login\` and use the newest browser tab.`,
+          copy.mismatchTitle ?? "Sign-in request mismatch",
+          copy.mismatchMessage ??
+            `This callback does not match the ${PRODUCT_NAME} CLI login waiting in your terminal. Re-run \`cmpatch login\` and use the newest browser tab.`,
         ),
       );
       return;
@@ -74,8 +87,9 @@ export const startLoopbackLoginServer: StartLoopbackLoginServer = (options) => {
       reply.writeHead(200, HTML_HEADERS);
       reply.end(
         page(
-          "Sign-in denied",
-          "The CLI sign-in request was denied. You can close this tab and return to the terminal.",
+          copy.deniedTitle ?? "Sign-in denied",
+          copy.deniedMessage ??
+            "The CLI sign-in request was denied. You can close this tab and return to the terminal.",
         ),
       );
       settle({ kind: "denied" });
@@ -97,8 +111,9 @@ export const startLoopbackLoginServer: StartLoopbackLoginServer = (options) => {
     reply.writeHead(200, HTML_HEADERS);
     reply.end(
       page(
-        "Sign-in complete",
-        "You can close this tab and return to the terminal.",
+        copy.completeTitle ?? "Sign-in complete",
+        copy.completeMessage ??
+          "You can close this tab and return to the terminal.",
       ),
     );
     settle({ code, kind: "code" });

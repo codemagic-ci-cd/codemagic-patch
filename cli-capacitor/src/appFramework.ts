@@ -11,7 +11,9 @@
 
 export const APP_FRAMEWORK = "capacitor";
 
-/** The path of a team's app list, as this CLI asks for it. */
-export function teamAppsPath(teamId: string): string {
-  return `/v1/teams/${encodeURIComponent(teamId)}/apps?framework=${encodeURIComponent(APP_FRAMEWORK)}`;
+/** The path of a team's app list, as this CLI asks for it; `platform` narrows it further. */
+export function teamAppsPath(teamId: string, platform?: string): string {
+  const query = new URLSearchParams({ framework: APP_FRAMEWORK });
+  if (platform !== undefined) query.set("platform", platform);
+  return `/v1/teams/${encodeURIComponent(teamId)}/apps?${query.toString()}`;
 }

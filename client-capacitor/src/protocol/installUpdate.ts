@@ -4,11 +4,23 @@
 // 1. `NativeCodemagicPatch` -> `CodemagicPatch` (../nativeCodemagicPatch).
 // 2. `CodemagicPatchError`/`CodemagicPatchErrorCode` now come from ../definitions — see
 //    specs/adr/0008-unified-error-taxonomy.md.
+//
+// The full-bundle retry taking its metadata from `nativeUpdateMetadata()` follows the
+// same file at the internal monorepo's commit a91334717c3e925095746946c6ce768bf36bb34a (CMP-176).
+// The retry's `deploymentKey`, the downloaded package's key checked against the handle's,
+// the key on the native install request, a superseded install rejected as not downloaded,
+// and the package's key on every event follow the per-call deployment key (see
+// ./downloadUpdate.ts).
 
 import { CodemagicPatchError, CodemagicPatchErrorCode } from '../definitions';
 import CodemagicPatch from '../nativeCodemagicPatch';
 
-import { nativeDownloadRequest, positiveByteCount } from './downloadUpdate';
+import {
+  forgetDownloadedPackage,
+  nativeDownloadRequest,
+  nativeUpdateMetadata,
+  positiveByteCount,
+} from './downloadUpdate';
 import { createMetricEvent, enqueueMetricEvent, recordEvent } from './events';
 import { commonFailurePayload, networkFailurePayload } from './failurePayload';
 import {
@@ -49,6 +61,7 @@ function createRuntimePackage(localPackage: LocalPackage, remotePackage: Runtime
 function createReadyMetricEvent(localPackage: LocalPackage, installMode: InstallMode): MetricsEvent {
   return createMetricEvent('Ready', {
     packageHash: localPackage.packageHash,
+    deploymentKey: localPackage.deploymentKey,
     deliveryType: localPackage.source,
     status: installMode,
   });
@@ -60,16 +73,40 @@ async function enqueueReadyMetricEvent(localPackage: LocalPackage, installMode: 
   return readyEvent;
 }
 
+/**
+ * Native found the download record under another key, or a newer download took the
+ * hash's slot while this install ran.
+ */
+function isSupersededInstall(error: unknown, remotePackage: RuntimeRemotePackage): boolean {
+  return (
+    (error as { code?: unknown } | null)?.code === CodemagicPatchErrorCode.NotDownloaded ||
+    state.downloadedPackages.get(remotePackage.packageHash) !== remotePackage
+  );
+}
+
+function supersededInstallError(remotePackage: RuntimeRemotePackage): CodemagicPatchError {
+  forgetDownloadedPackage(remotePackage);
+  return new CodemagicPatchError(
+    CodemagicPatchErrorCode.NotDownloaded,
+    'installUpdate failed because a later download replaced this package. Call downloadUpdate() again before calling installUpdate().',
+  );
+}
+
 async function installNativeDownloadedPackage(
   localPackage: LocalPackage,
   remotePackage: RuntimeRemotePackage,
 ): Promise<LocalPackage> {
+  const { deploymentKey } = remotePackage;
   try {
-    await CodemagicPatch.installUpdate({ packageHash: localPackage.packageHash });
+    await CodemagicPatch.installUpdate({ packageHash: localPackage.packageHash, deploymentKey });
   } catch (error) {
+    if (isSupersededInstall(error, remotePackage)) {
+      throw supersededInstallError(remotePackage);
+    }
     if (localPackage.source !== 'patch' || !remotePackage.fullBundleUrl) {
       await recordEvent('Failed', {
         packageHash: localPackage.packageHash,
+        deploymentKey,
         deliveryType: localPackage.source,
         status: 'install',
         reason: 'integrity',
@@ -85,19 +122,17 @@ async function installNativeDownloadedPackage(
             packageHash: localPackage.packageHash,
             artifactType: 'full_bundle',
             url: remotePackage.fullBundleUrl,
-            metadata: {
-              label: remotePackage.label,
-              isMandatory: remotePackage.isMandatory,
-              releaseNotes: remotePackage.releaseNotes,
-              signatureVerified: state.publicKeyConfigured ? Boolean(remotePackage.signature) : false,
-            },
+            deploymentKey,
+            metadata: nativeUpdateMetadata(remotePackage),
           },
           positiveByteCount(remotePackage.fullBundleSize),
         ),
       );
     } catch (downloadError) {
+      forgetDownloadedPackage(remotePackage);
       await recordEvent('Failed', {
         packageHash: localPackage.packageHash,
+        deploymentKey,
         deliveryType: 'full_bundle',
         status: 'download',
         reason: 'network',
@@ -108,6 +143,7 @@ async function installNativeDownloadedPackage(
 
     await recordEvent('Downloaded', {
       packageHash: localPackage.packageHash,
+      deploymentKey,
       deliveryType: 'full_bundle',
     });
     const fallbackPackage: LocalPackage = {
@@ -115,10 +151,14 @@ async function installNativeDownloadedPackage(
       source: 'full_bundle',
     };
     try {
-      await CodemagicPatch.installUpdate({ packageHash: fallbackPackage.packageHash });
+      await CodemagicPatch.installUpdate({ packageHash: fallbackPackage.packageHash, deploymentKey });
     } catch (installError) {
+      if (isSupersededInstall(installError, remotePackage)) {
+        throw supersededInstallError(remotePackage);
+      }
       await recordEvent('Failed', {
         packageHash: localPackage.packageHash,
+        deploymentKey,
         deliveryType: 'full_bundle',
         status: 'install',
         reason: 'integrity',
@@ -165,7 +205,14 @@ export async function installUpdate(localPackage: InstallTarget, options?: Insta
   if (!downloadedRemotePackage) {
     throw new CodemagicPatchError(
       CodemagicPatchErrorCode.NotDownloaded,
-      'Install rejected: package was not downloaded.',
+      'installUpdate failed because this package has no completed download. Call downloadUpdate() before calling installUpdate().',
+    );
+  }
+
+  if (downloadedRemotePackage.deploymentKey !== localPackage.deploymentKey) {
+    throw new CodemagicPatchError(
+      CodemagicPatchErrorCode.NotDownloaded,
+      'installUpdate failed because a later download replaced this package under another deploymentKey. Call downloadUpdate() again before calling installUpdate().',
     );
   }
 

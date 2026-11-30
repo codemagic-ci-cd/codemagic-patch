@@ -1,15 +1,31 @@
-import type { Pool, PoolClient } from "pg";
+import type { Pool, PoolClient, QueryConfig } from "pg";
 
 import type {
   App,
   AppId,
+  AppPlatform,
   Deployment,
   DeploymentId,
   Team,
   TeamId,
 } from "../domain";
-import type { DatabasePool } from "../db";
-import { withTransaction } from "../db";
+import {
+  autoDisablePolicyToJson,
+  mergeAutoDisablePolicy,
+  validateAutoDisablePolicy,
+  type AutoDisablePolicyPatch,
+} from "../app/autoDisablePolicy";
+import {
+  QUERY_TIMEOUT_MS,
+  queryWithTimeout,
+  withTransaction,
+  type DatabasePool,
+} from "../db";
+import { makeEmbeddedBundleInternalKey } from "../worker/artifactKeys";
+import {
+  deleteProvisionalMetricRows,
+  lockMetricProvisionalDeployment,
+} from "./metricProvisionalRepository";
 import {
   mapAppRow,
   mapDeploymentRow,
@@ -48,6 +64,7 @@ export interface CreateAppWithDefaultDeploymentsInput {
   };
   framework: string;
   name: string;
+  platform: AppPlatform | null;
   requireCodeSigning: boolean;
   teamId: TeamId;
 }
@@ -142,6 +159,8 @@ interface SourceBundleDependentActiveJob extends ActiveReleaseJob {
 export interface UpdateAppInput {
   framework?: string;
   name?: string;
+  /** Null clears it. */
+  platform?: AppPlatform | null;
   requireCodeSigning?: boolean;
   updatedAt: Date;
 }
@@ -162,7 +181,8 @@ export type UpdateAppResult =
     };
 
 export interface UpdateDeploymentInput {
-  name: string;
+  autoDisable?: AutoDisablePolicyPatch;
+  name?: string;
   updatedAt: Date;
 }
 
@@ -171,6 +191,12 @@ export type UpdateDeploymentResult =
       before: Deployment;
       deployment: Deployment;
       outcome: "updated";
+    }
+  | {
+      field: string;
+      message: string;
+      outcome: "invalid";
+      reason: "invalid_value";
     }
   | {
       outcome: "conflict";
@@ -205,6 +231,10 @@ export type ClearDeploymentResult =
 export interface DeploymentClearStaticState {
   binaryVersions: string[];
   deploymentKey: string;
+  /** Keys of the stored embedded bundles the removed registry rows name; deleted after commit. */
+  embeddedBundleStorageKeys: string[];
+  /** Embedded hashes that have a manifest; a clear keeps their rows. */
+  embeddedPackageHashes: Array<{ binaryVersion: string; packageHash: string }>;
   packageHashes: string[];
 }
 
@@ -304,6 +334,7 @@ export type GetAppResult =
 /** Which of a team's apps to list; an empty filter lists them all. */
 export interface ListAppsForTeamFilter {
   framework?: string;
+  platform?: AppPlatform;
 }
 
 export type ListAppsForTeamResult =
@@ -366,7 +397,7 @@ export interface ManagementRepository {
 }
 
 interface Queryable {
-  query<T>(sql: string, values?: unknown[]): Promise<{ rows: T[] }>;
+  query<T>(sql: string | QueryConfig, values?: unknown[]): Promise<{ rows: T[] }>;
 }
 
 // A unique violation on the name aborts the surrounding transaction; the
@@ -462,9 +493,10 @@ export function createPostgresManagementRepository(
                 name,
                 require_code_signing,
                 framework,
+                platform,
                 created_at,
                 updated_at
-              ) VALUES ($1, $2, $3, $4, $5, $6, $6)
+              ) VALUES ($1, $2, $3, $4, $5, $6, $7, $7)
               RETURNING *
             `,
             [
@@ -473,6 +505,7 @@ export function createPostgresManagementRepository(
               input.name,
               input.requireCodeSigning,
               input.framework,
+              input.platform,
               input.createdAt,
             ],
           );
@@ -638,7 +671,8 @@ export function createPostgresManagementRepository(
                 name = $2,
                 require_code_signing = $3,
                 framework = $4,
-                updated_at = $5
+                platform = $5,
+                updated_at = $6
               WHERE id = $1
               RETURNING *
             `,
@@ -647,6 +681,7 @@ export function createPostgresManagementRepository(
               input.name ?? before.name,
               input.requireCodeSigning ?? before.require_code_signing,
               input.framework ?? before.framework,
+              input.platform === undefined ? before.platform : input.platform,
               input.updatedAt,
             ],
           );
@@ -747,12 +782,15 @@ export function createPostgresManagementRepository(
           );
 
           await client.query(
-            `
-              UPDATE metric_event
-              SET team_id = $2
-              WHERE app_id = $1
-            `,
-            [appId, input.destinationTeamId],
+            queryWithTimeout(
+              `
+                UPDATE metric_event
+                SET team_id = $2
+                WHERE app_id = $1
+              `,
+              QUERY_TIMEOUT_MS.bulk,
+              [appId, input.destinationTeamId],
+            ),
           );
 
           return {
@@ -790,20 +828,47 @@ export function createPostgresManagementRepository(
             } satisfies UpdateDeploymentResult;
           }
 
+          const beforeDeployment = mapDeploymentRow(before);
+          const nextName = input.name ?? beforeDeployment.name;
+          const nextAutoDisable =
+            input.autoDisable === undefined
+              ? beforeDeployment.autoDisable
+              : mergeAutoDisablePolicy(
+                  beforeDeployment.autoDisable,
+                  input.autoDisable,
+                );
+          if (input.autoDisable !== undefined) {
+            const invalid = validateAutoDisablePolicy(nextAutoDisable);
+            if (invalid !== null) {
+              return {
+                field: invalid.field,
+                message: invalid.message,
+                outcome: "invalid",
+                reason: "invalid_value",
+              } satisfies UpdateDeploymentResult;
+            }
+          }
+
           const updated = await client.query<DeploymentRow>(
             `
               UPDATE deployment
               SET
                 name = $2,
-                updated_at = $3
+                auto_disable = $3::jsonb,
+                updated_at = $4
               WHERE id = $1
               RETURNING *
             `,
-            [deploymentId, input.name, input.updatedAt],
+            [
+              deploymentId,
+              nextName,
+              JSON.stringify(autoDisablePolicyToJson(nextAutoDisable)),
+              input.updatedAt,
+            ],
           );
 
           return {
-            before: mapDeploymentRow(before),
+            before: beforeDeployment,
             deployment: mapDeploymentRow(
               requireRow(updated.rows[0], "deployment"),
             ),
@@ -865,9 +930,13 @@ export function createPostgresManagementRepository(
 
         await options.beforeDeleteStaticState?.(staticState);
 
-        await client.query("DELETE FROM deployment WHERE id = $1", [
-          deploymentId,
-        ]);
+        await deleteProvisionalMetricRows(client, [deploymentId]);
+        // Cascades into `metric_event` and the daily aggregate tables.
+        await client.query(
+          queryWithTimeout("DELETE FROM deployment WHERE id = $1", QUERY_TIMEOUT_MS.bulk, [
+            deploymentId,
+          ]),
+        );
 
         return {
           deletedReleaseCount: staticState.releaseIds.length,
@@ -935,7 +1004,14 @@ export function createPostgresManagementRepository(
         };
         await options.beforeDeleteStaticState?.(staticState);
 
-        await client.query("DELETE FROM app WHERE id = $1", [appId]);
+        await deleteProvisionalMetricRows(
+          client,
+          deploymentResult.rows.map((deployment) => deployment.id),
+        );
+        // Cascades into `metric_event` and the daily aggregate tables.
+        await client.query(
+          queryWithTimeout("DELETE FROM app WHERE id = $1", QUERY_TIMEOUT_MS.bulk, [appId]),
+        );
 
         return {
           app: mapAppRow(appRow),
@@ -953,6 +1029,9 @@ export function createPostgresManagementRepository(
     async clearDeployment(deploymentId, options = {}) {
       return withTransaction(pool, async (client) => {
         await waitForMetricFold(client);
+        // Waits out a provisional refresh of this deployment, which would
+        // otherwise write its rows back after they are deleted below.
+        await lockMetricProvisionalDeployment(client, deploymentId);
         const deploymentResult = await client.query<DeploymentRow>(
           "SELECT * FROM deployment WHERE id = $1 FOR UPDATE",
           [deploymentId],
@@ -981,9 +1060,13 @@ export function createPostgresManagementRepository(
         );
         await options.beforeDeleteStaticState?.(staticState);
 
-        await client.query("DELETE FROM metric_event WHERE deployment_id = $1", [
-          deploymentId,
-        ]);
+        await client.query(
+          queryWithTimeout(
+            "DELETE FROM metric_event WHERE deployment_id = $1",
+            QUERY_TIMEOUT_MS.bulk,
+            [deploymentId],
+          ),
+        );
         // The deployment row stays, so its foreign-key cascade does not clear
         // the days already folded out of `metric_event`.
         for (const table of [
@@ -991,10 +1074,15 @@ export function createPostgresManagementRepository(
           "metric_failure_daily_count",
           "metric_active_device_daily_count",
         ]) {
-          await client.query(`DELETE FROM ${table} WHERE deployment_id = $1`, [
-            deploymentId,
-          ]);
+          await client.query(
+            queryWithTimeout(
+              `DELETE FROM ${table} WHERE deployment_id = $1`,
+              QUERY_TIMEOUT_MS.bulk,
+              [deploymentId],
+            ),
+          );
         }
+        await deleteProvisionalMetricRows(client, [deploymentId]);
         await client.query(
           "DELETE FROM binary_version_fingerprint WHERE deployment_id = $1",
           [deploymentId],
@@ -1030,9 +1118,10 @@ export function createPostgresManagementRepository(
           FROM app
           WHERE team_id = $1
             AND ($2::text IS NULL OR framework = $2)
+            AND ($3::text IS NULL OR platform = $3)
           ORDER BY created_at ASC, id ASC
         `,
-        [teamId, filter.framework ?? null],
+        [teamId, filter.framework ?? null, filter.platform ?? null],
       );
 
       return {
@@ -1121,9 +1210,39 @@ async function loadDeploymentClearStaticState(
     [deployment.id],
   );
 
+  const embeddedHashResult = await client.query<{
+    binary_version: string;
+    package_hash: string;
+  }>(
+    `
+      SELECT binary_version, package_hash
+      FROM binary_version_embedded_hash
+      WHERE deployment_id = $1
+      ORDER BY binary_version ASC, package_hash ASC
+    `,
+    [deployment.id],
+  );
+  const embeddedBundleResult = await client.query<{ embedded_bundle_id: string }>(
+    `
+      SELECT embedded_bundle_id
+      FROM binary_version_fingerprint
+      WHERE deployment_id = $1
+        AND embedded_bundle_id IS NOT NULL
+      ORDER BY embedded_bundle_id ASC
+    `,
+    [deployment.id],
+  );
+
   return {
     binaryVersions: binaryVersionResult.rows.map((row) => row.binary_version),
     deploymentKey: deployment.deployment_key,
+    embeddedBundleStorageKeys: embeddedBundleResult.rows.map((row) =>
+      makeEmbeddedBundleInternalKey(deployment.id, row.embedded_bundle_id),
+    ),
+    embeddedPackageHashes: embeddedHashResult.rows.map((row) => ({
+      binaryVersion: row.binary_version,
+      packageHash: row.package_hash,
+    })),
     packageHashes: packageHashResult.rows.map((row) => row.target_package_hash),
   };
 }
@@ -1172,7 +1291,12 @@ async function loadDeploymentDeleteStaticState(
  * deleting can also deadlock on the row locks alone, taken in another order.
  */
 async function waitForMetricFold(client: Queryable): Promise<void> {
-  await client.query("SELECT 1 FROM metric_event_fold_state FOR SHARE");
+  await client.query(
+    queryWithTimeout(
+      "SELECT 1 FROM metric_event_fold_state FOR SHARE",
+      QUERY_TIMEOUT_MS.bulk,
+    ),
+  );
 }
 
 async function existsById(

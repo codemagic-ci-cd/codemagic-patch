@@ -26,6 +26,33 @@ export {
   type PersistAuditEventInput,
 } from "./auditRepository";
 export {
+  createPostgresBinaryVersionRepository,
+  type ActiveJobConflictInfo,
+  type BinaryVersionBundleReconcile,
+  type BinaryVersionDeliveryChange,
+  type BinaryVersionChainChange,
+  type BinaryVersionDeliveryReleaseRef,
+  type BinaryVersionListEntry,
+  type BinaryVersionReconcilePlan,
+  type BinaryVersionRecord,
+  type BinaryVersionRepository,
+  type GetBinaryVersionResult,
+  type ListBinaryVersionsResult,
+  type RegisterBinaryVersionInput,
+  type RegisterBinaryVersionResult,
+  type RegisterEmbeddedBundleInput,
+  type RemoveBinaryVersionInput,
+  type RemoveBinaryVersionResult,
+  type StoredEmbeddedBundleCheck,
+} from "./binaryVersionRepository";
+export {
+  evaluateAutoDisableDeployments,
+  autoDisableJudgment,
+  listAutoDisableCandidates,
+  type AutoDisableCandidate,
+  type AutoDisableEvaluation,
+} from "./autoDisable";
+export {
   createPostgresManagementRepository,
   type AppDeleteStaticState,
   type ClearDeploymentOptions,
@@ -62,6 +89,7 @@ export {
   type GrantTeamRoleBindingInput,
   type GrantTeamRoleBindingResult,
   type IamRepository,
+  type IamListedRoleBinding,
   type IamRoleBinding,
   type IamRoleWithPermissions,
   type ListTeamRoleBindingsResult,
@@ -95,7 +123,17 @@ export {
   type MetricFoldDayResult,
 } from "./metricFoldRepository";
 export {
+  lockMetricProvisionalDeployment,
+  refreshProvisionalMetricDays,
+  type MetricProvisionalFailures,
+  type MetricProvisionalSettings,
+  type MetricProvisionalUnitFailure,
+  type MetricProvisionalUnitResult,
+  type RefreshProvisionalMetricDaysResult,
+} from "./metricProvisionalRepository";
+export {
   createPostgresMetricsRepository,
+  MetricsReadTimeoutError,
   ZERO_RELEASE_METRICS,
   type MetricsRepository,
   type PersistMetricEventInput,
@@ -117,6 +155,8 @@ export {
   type ReleaseCreationWarning,
   type ReleaseLifecycleCreateResult,
   type ReleaseRepository,
+  type RollbackPreview,
+  type ReleaseTargetView,
   type RollbackDeploymentInput,
 } from "./releaseRepository";
 export {
@@ -149,6 +189,13 @@ export {
   type ReleaseTargetRepository,
 } from "./releaseTargetRepository";
 export {
+  createPostgresSlackConnectionRepository,
+  type SlackCommandConnection,
+  type SlackConnectionRepository,
+  type UpsertSlackConnectionInput,
+  type UpsertSlackConnectionResult,
+} from "./slackConnectionRepository";
+export {
   ensureInstanceId,
   readReportDay,
   readSnapshot,
@@ -158,8 +205,10 @@ export {
 export {
   createPostgresWebhookRepository,
   insertWebhookEvent,
+  isWebhookDeliveryOverdue,
   selectWebhookEndpointIdsForEvent,
   WEBHOOK_ENDPOINT_LIMIT_PER_TEAM,
+  WEBHOOK_OVERDUE_GRACE_MS,
   type ClaimedWebhookDelivery,
   type CompleteWebhookDeliveryInput,
   type CreateWebhookEndpointInput,

@@ -1,7 +1,9 @@
 import { promises as fs } from "node:fs";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import path from "node:path";
 
+import { StoredAuthenticationError } from "./authenticatedRequest";
 import { cleanupChildOnInterrupt } from "./interruptChild";
 import {
   parseCliArgs,
@@ -37,9 +39,13 @@ import {
 import { computeNativeFingerprintDetails } from "./fingerprint";
 import { createProjectFingerprintResolver } from "./fingerprintResolver";
 import {
+  BinaryVersionConflictError,
   exitCodeForProblemDetails,
   getProblemTypeSuffix,
   HttpProblemError,
+  METRICS_READ_TIMEOUT_MESSAGE,
+  METRICS_READ_TIMEOUT_REASON,
+  NonReplayableHttpProblemError,
   type ProblemDetails,
   ServerFeatureUnavailableError,
 } from "./problem-details";
@@ -231,9 +237,20 @@ export async function runCli(
   argv: string[],
   depsOverrides: Partial<CliDeps> = {},
 ): Promise<number> {
+  const defaultDeps = createDefaultDeps();
+  const computeFingerprintDetails =
+    depsOverrides.computeFingerprintDetails ??
+    (depsOverrides.computeFingerprint !== undefined
+      ? async (input: { platform: "android" | "ios"; projectRoot: string }) => ({
+          engine: "",
+          fingerprint: await depsOverrides.computeFingerprint!(input),
+          sources: [],
+        })
+      : defaultDeps.computeFingerprintDetails);
   const deps = {
-    ...createDefaultDeps(),
+    ...defaultDeps,
     ...depsOverrides,
+    computeFingerprintDetails,
   } satisfies CliDeps;
   // One palette per stream: stdout can be piped into jq while stderr is still
   // a terminal, and each must be styled on its own merits.
@@ -500,6 +517,7 @@ async function runCommandLine(
                 commandForExecution,
                 warnings ? withoutWarningsKey(result) : result,
                 out,
+                deps.now(),
               )
             : null;
         if (table !== null) {
@@ -514,15 +532,19 @@ async function runCommandLine(
         }
       }
 
+      if (commandForExecution.kind === "release-rollback" && commandForExecution.dryRun
+        && isRecord(result) && result.eligible === false && isRecord(result.problem)) {
+        return exitCodeForProblemDetails(result.problem, Number(result.problem.status));
+      }
       return getCommandResultExitCode(result) ?? 0;
     } catch (error) {
       if (error instanceof HttpProblemError) {
-        if (explicitOutputFormat.format === "json") {
-          // `--format json` is machine-readable structured output: forward the
-          // full RFC 9457 body as the `error` field on stdout so CI pipelines can
-          // consume server-provided detail (cli-tech-spec §Server Error Response
-          // Parsing), with the same remedy human output prints. Data goes to
-          // stdout; the exit code is unchanged.
+        if (effectiveOutput.format === "json") {
+          // JSON output, asked for or defaulted by a piped stdout, is
+          // machine-read: forward the full RFC 9457 body as the `error` field on
+          // stdout so a caller can consume server-provided detail (cli-tech-spec
+          // §Error output), with the same remedy human output prints. Data goes
+          // to stdout; the exit code is unchanged.
           writeJson(deps.stdout, {
             error: problemForJsonOutput(error, commandForExecution),
           });
@@ -532,9 +554,9 @@ async function runCommandLine(
 
         // Nothing ran, and the CLI already knows which server refused and how to
         // sign in to it — so offer, rather than printing the command to retype.
-        // Not when stdout is machine-consumed, though: a piped run defaults to
-        // JSON output and must exit with the auth error, not wait on a confirm.
-        if (attempt === 0 && effectiveOutput.format !== "json") {
+        // Only here, in a run whose output is not JSON: a JSON run returned
+        // above and never waits on a confirm.
+        if (attempt === 0 && !(error instanceof NonReplayableHttpProblemError)) {
           const outcome = await offerInteractiveLogin(
             argv,
             commandForExecution,
@@ -560,7 +582,13 @@ async function runCommandLine(
         return reportHttpProblemOutcome(error, deps, err, commandForExecution);
       }
 
-      return reportCommandFailure(error, deps, err, commandForExecution);
+      return reportCommandFailure(
+        error,
+        deps,
+        err,
+        commandForExecution,
+        effectiveOutput.format,
+      );
     }
   }
 }
@@ -570,13 +598,25 @@ async function runCommandLine(
  * resolution talks to the same server, with the same credentials and the same
  * validation, as execution — so its errors must print the same details, carry
  * the same hints, and map to the same exit codes.
+ *
+ * `format` is the output format resolved before the command ran. Under json a
+ * rejected stored credential is printed as `{ "error": … }` on stdout, with the
+ * same exit code; every other local failure (usage, validation, a declined
+ * confirm) stays stderr text with an empty stdout. Flag resolution and the
+ * sign-in offer never run under json, so their failures pass no format.
  */
 function reportCommandFailure(
   error: unknown,
   deps: CliDeps,
   palette: Palette,
   command: CliCommand | null,
+  format: StructuredOutputFormat = "table",
 ): number {
+  if (error instanceof StoredAuthenticationError && format === "json") {
+    writeJson(deps.stdout, { error: error.toJson() });
+    return 3;
+  }
+
   if (error instanceof PromptAbortError) {
     writeLine(deps.stderr, palette.dim("Aborted."));
     return 130;
@@ -611,13 +651,20 @@ function reportCommandFailure(
 
 /**
  * A server problem as a person reads it. A feature the server does not offer
- * is one sentence the command wrote for it; anything else is the server's
- * problem record, with its hint.
+ * and a metric read that timed out are one sentence each; anything else is
+ * the server's problem record, with its hint.
  */
 function renderHttpProblem(error: HttpProblemError, palette: Palette): string {
-  return error instanceof ServerFeatureUnavailableError
-    ? `${palette.err(error.message)}\n`
-    : renderProblemDetails(error.problem, palette);
+  if (error instanceof ServerFeatureUnavailableError) {
+    return `${palette.err(error.message)}\n`;
+  }
+  if (error.problem.reason === METRICS_READ_TIMEOUT_REASON) {
+    return `${palette.err(METRICS_READ_TIMEOUT_MESSAGE)}\n`;
+  }
+  if (error instanceof BinaryVersionConflictError) {
+    return renderProblemDetails(error.problem, palette, error.lines);
+  }
+  return renderProblemDetails(error.problem, palette);
 }
 
 /**
@@ -870,8 +917,9 @@ function renderResultView(
   command: CliCommand,
   result: unknown,
   palette: Palette,
+  now: number,
 ): string {
-  const table = renderCommandTable(command, result, palette);
+  const table = renderCommandTable(command, result, palette, now);
 
   if (table !== null) {
     return colorizeTable(table, palette);
@@ -972,9 +1020,12 @@ function getCommandResultExitCode(result: unknown): number | null {
 const JSON_NON_INTERACTIVE_KINDS = {
   "app-remove": true,
   "app-transfer": true,
+  "binary-register": true,
+  "binary-remove": true,
   "deployment-clear": true,
   "deployment-remove": true,
   login: true,
+  logout: true,
   "member-invite-revoke": true,
   "member-remove": true,
   "member-rotate-token": true,
@@ -985,6 +1036,8 @@ const JSON_NON_INTERACTIVE_KINDS = {
   "release-promote": true,
   "release-react": true,
   "release-rollback": true,
+  "slack-connect": true,
+  "slack-disconnect": true,
   "token-revoke": true,
   "webhook-remove": true,
   "webhook-rotate-secret": true,
@@ -1002,7 +1055,12 @@ function supportsNonInteractive(
 function supportsMachineOutputMode(
   command: CliCommand,
 ): command is Extract<CliCommand, { machineOutput?: true }> {
-  return command.kind === "release-create" || command.kind === "release-react";
+  return (
+    command.kind === "binary-register" ||
+    command.kind === "binary-remove" ||
+    command.kind === "release-create" ||
+    command.kind === "release-react"
+  );
 }
 
 function withJsonNonInteractiveMode(
@@ -1198,6 +1256,27 @@ function problemForJsonOutput(
   return hint === null ? problem : { ...problem, hint };
 }
 
+function inferPlatformFromArtifactOption(
+  argv: string[],
+): "android" | "ios" | undefined {
+  const artifactPath = readOptionValue(argv, "--artifact");
+  if (artifactPath === undefined) {
+    return undefined;
+  }
+
+  const normalized = artifactPath.replace(/[\\/]+$/, "");
+  switch (path.extname(normalized).toLowerCase()) {
+    case ".aab":
+    case ".apk":
+      return "android";
+    case ".ipa":
+    case ".xcarchive":
+      return "ios";
+    default:
+      return undefined;
+  }
+}
+
 function resolveDefaultFlagValues(
   argv: string[],
   env: Record<string, string | undefined>,
@@ -1210,12 +1289,17 @@ function resolveDefaultFlagValues(
   }
 
   const defaults: CommandDefaultFlagValues = {};
+  const explicitPlatform = readOptionValue(argv, "--platform");
   const context = resolveEffectiveContext(
     env,
     userConfig,
-    projectConfig,
+    policy.platformScopedApp === true && explicitPlatform !== undefined
+      ? { ...projectConfig, app: undefined, appId: undefined, deployment: undefined }
+      : projectConfig,
     resolveProjectRoot(argv),
-    { platform: readOptionValue(argv, "--platform") },
+    {
+      platform: explicitPlatform ?? inferPlatformFromArtifactOption(argv),
+    },
   );
   const serverUrl = context.serverUrl?.value;
   if (

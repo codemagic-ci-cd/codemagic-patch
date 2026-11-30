@@ -1,16 +1,12 @@
 // Adapted from codemagic-ci-cd/codemagic-patch@f22294f7c2599b79979b8620e5cb6db4bf3bdf0a
-// client/ios/CodemagicPatchPackageInstaller.swift (Apache-2.0). One deliberate
-// divergence from upstream, documented in specs/UPSTREAM-DIVERGENCE.md: upstream's
-// InstallContext carries a deploymentKey resolved by the caller from native config
-// resources. This package's InstallUpdateRequest (src/definitions.ts) has no such
-// field, and capacitor.config.ts reading (ADR-0003) is not implemented yet — that is
-// Phase 4's job, once downloadUpdate() actually needs a deployment key to know what to
-// fetch. Until then, the deployment key travels with the download record itself
-// (downloads/{hash}/download.json's own "deployment_key" field, written by whatever
-// created that record) and this installer simply relays it into update.json, rather
-// than requiring a config lookup it has no way to perform correctly yet. Uses this
-// package's own vendored bridge (CodemagicPatchBundleOps/CodemagicPatchHashing,
+// client/ios/CodemagicPatchPackageInstaller.swift (Apache-2.0), including the check of
+// the installUpdate request's key against download.json's "deployment_key" before it is
+// relayed into update.json. Uses this package's own vendored bridge (CodemagicPatchBundleOps/CodemagicPatchHashing,
 // native/libs/UPSTREAM.md) in place of upstream's identically-named RN bridge classes.
+//
+// Storing the download record's release time as `update.json.released_at_ms` is ported
+// from client/ios/CodemagicPatchClient/CodemagicPatchPackageInstaller.swift at the
+// internal monorepo's commit a91334717c3e925095746946c6ce768bf36bb34a (CMP-176).
 import Foundation
 // SPM builds CodemagicPatchHashing/CodemagicPatchBundleOps into their own module
 // (CodemagicPatchObjCBridge — see Package.swift's 3-target split, specs/UPSTREAM-
@@ -22,17 +18,25 @@ import Foundation
 import CodemagicPatchObjCBridge
 #endif
 
+/// The download record names another key: a later download of the same hash replaced it.
+struct CodemagicPatchDownloadSupersededError: LocalizedError {
+    var errorDescription: String? { "download record belongs to another deployment key" }
+}
+
 final class CodemagicPatchPackageInstaller {
     struct InstallContext {
         let packageHash: String
         let binaryVersion: String
+        let deploymentKey: String
         let runningPackageHash: String?
     }
 
     private let storage: CodemagicPatchStorage
+    private let embeddedBundle: CodemagicPatchEmbeddedBundle
 
-    init(storage: CodemagicPatchStorage) {
+    init(storage: CodemagicPatchStorage, embeddedBundle: CodemagicPatchEmbeddedBundle) {
         self.storage = storage
+        self.embeddedBundle = embeddedBundle
     }
 
     /// Fields read from `downloads/{hash}/download.json`, validated once by
@@ -47,6 +51,14 @@ final class CodemagicPatchPackageInstaller {
 
     func install(_ context: InstallContext) throws {
         let record = try loadDownloadRecord(packageHash: context.packageHash)
+        guard !context.deploymentKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw makeError("deploymentKey is required")
+        }
+        guard record.deploymentKey == context.deploymentKey else {
+            throw CodemagicPatchDownloadSupersededError()
+        }
+        // Also after a throw: a failed patch would otherwise leave the staged embedded tree.
+        defer { try? FileManager.default.removeItem(at: storage.url("tmp/\(context.packageHash)")) }
         let tmpContents = try materializeContents(context: context, record: record)
 
         guard CodemagicPatchHashing.packageHash(atPath: tmpContents.path) == context.packageHash else {
@@ -65,7 +77,7 @@ final class CodemagicPatchPackageInstaller {
         guard record["package_hash"] as? String == packageHash else {
             throw makeError("download record package hash mismatch")
         }
-        guard let deploymentKey = record["deployment_key"] as? String, !deploymentKey.isEmpty else {
+        guard let deploymentKey = record["deployment_key"] as? String, !deploymentKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw makeError("download record deployment key is missing")
         }
         guard let artifactType = record["artifact_type"] as? String,
@@ -99,15 +111,10 @@ final class CodemagicPatchPackageInstaller {
             throw makeError("download payload missing")
         }
         if record.artifactType == "patch" {
-            guard let base = record.basePackageHash,
-                  base == context.runningPackageHash,
-                  storage.metadataMatchesBinary(packageHash: base, binaryVersion: context.binaryVersion),
-                  FileManager.default.fileExists(atPath: storage.packageContentsDir(base).path) else {
-                throw makeError("patch base package missing")
-            }
+            let baseDir = try patchBaseDirectory(context: context, record: record, tmpRoot: tmpRoot)
             try runArtifactOperation("patch application failed") {
                 CodemagicPatchBundleOps.applyDirectoryPatch(
-                    withBaseDir: storage.packageContentsDir(base).path,
+                    withBaseDir: baseDir.path,
                     patchPath: payload.path,
                     outDir: tmpContents.path
                 )
@@ -134,6 +141,29 @@ final class CodemagicPatchPackageInstaller {
         return tmpContents
     }
 
+    /// The running package's contents, or, while the embedded bundle runs, a copy of the
+    /// files its build record lists, staged under `tmp/{hash}/embedded/contents`.
+    private func patchBaseDirectory(context: InstallContext, record: DownloadRecord, tmpRoot: URL) throws -> URL {
+        guard let base = record.basePackageHash else {
+            throw makeError("patch base package missing")
+        }
+        if let running = context.runningPackageHash {
+            guard base == running,
+                  storage.metadataMatchesBinary(packageHash: base, binaryVersion: context.binaryVersion),
+                  FileManager.default.fileExists(atPath: storage.packageContentsDir(base).path) else {
+                throw makeError("patch base package missing")
+            }
+            return storage.packageContentsDir(base)
+        }
+        guard let pair = embeddedBundle.pair(), pair.packageHash == base,
+              let sourceDirectory = embeddedBundle.sourceDirectory else {
+            throw makeError("patch base package missing")
+        }
+        let staged = tmpRoot.appendingPathComponent("embedded/contents", isDirectory: true)
+        try CodemagicPatchEmbeddedStaging.stage(files: pair.files, from: sourceDirectory, to: staged)
+        return staged
+    }
+
     /// Promotes the validated `tmp/{hash}/contents` into `packages/{hash}/`, writes
     /// `update.json`, and updates `state.json`'s current/previous/pending pointers.
     private func finalizeInstall(context: InstallContext, record: DownloadRecord, tmpContents: URL) throws {
@@ -141,7 +171,7 @@ final class CodemagicPatchPackageInstaller {
         try promotePackageContents(hash: context.packageHash, tmpContents: tmpContents, packageRoot: packageRoot)
         try? FileManager.default.removeItem(at: tmpContents.deletingLastPathComponent())
 
-        try storage.writeJson("packages/\(context.packageHash)/update.json", [
+        var updateJson: [String: Any] = [
             "package_hash": context.packageHash,
             "binary_version": context.binaryVersion,
             "deployment_key": record.deploymentKey,
@@ -151,7 +181,11 @@ final class CodemagicPatchPackageInstaller {
             "installed_at": CodemagicPatchUtil.currentIsoTimestamp(),
             "source": record.artifactType,
             "signature_verified": record.metadata["signatureVerified"] as? Bool ?? false
-        ])
+        ]
+        if let releasedAt = CodemagicPatchUtil.positiveMillis(record.metadata["releasedAt"]) {
+            updateJson["released_at_ms"] = NSNumber(value: releasedAt)
+        }
+        try storage.writeJson("packages/\(context.packageHash)/update.json", updateJson)
         let current = storage.readState().current?.packageHash
         try storage.mutateState { state in
             if let current = current, current != context.packageHash {
@@ -187,6 +221,30 @@ final class CodemagicPatchPackageInstaller {
                 state.pending = nil
                 state.clearPendingLaunchTracking()
             }
+        }
+    }
+
+    /// Moves an installed package to the deployment whose manifest now names it, so its
+    /// metrics go there: `Active` is due again under the new key.
+    func setPackageDeploymentKey(packageHash: String, deploymentKey: String) throws {
+        let path = "packages/\(packageHash)/update.json"
+        guard var metadata = storage.packageMetadata(packageHash), metadata["package_hash"] as? String == packageHash else {
+            throw makeError("package metadata missing")
+        }
+        metadata["deployment_key"] = deploymentKey
+        metadata.removeValue(forKey: "last_active_reported_at")
+        try storage.writeJson(path, metadata)
+    }
+
+    /// Drops `pending` (and its launch counters) when it is still `packageHash`, then
+    /// reclaims the package unless it is the one running.
+    func discardPending(packageHash: String, runningPackageHash: String?) throws {
+        var discarded = false
+        try storage.mutateState { state in
+            discarded = state.discardPending(packageHash)
+        }
+        if discarded {
+            garbageCollectSupersededPackages(runningPackageHash: runningPackageHash)
         }
     }
 

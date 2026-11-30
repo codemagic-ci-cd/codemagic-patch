@@ -12,8 +12,12 @@ export function releaseCreationIdempotencyFingerprint(
     deploymentId: input.deploymentId,
     disabled: input.disabled,
     fingerprint: input.fingerprint,
+    ...(input.fingerprintEngine != null
+      ? { fingerprintEngine: input.fingerprintEngine }
+      : {}),
     isMandatory: input.isMandatory,
     noDuplicateReleaseError: input.noDuplicateReleaseError,
+    ...(input.platform != null ? { platform: input.platform } : {}),
     releaseNotes: input.releaseNotes,
     rolloutPercentage: input.rolloutPercentage,
     ...(input.safetyPolicy.fingerprintMismatch === "block"
@@ -48,6 +52,7 @@ export function deploymentRollbackIdempotencyFingerprint(
   return {
     createdBy: input.createdBy,
     deploymentId: input.deploymentId,
+    ...(input.expectedTargetReleaseId === undefined ? {} : { expectedTargetReleaseId: input.expectedTargetReleaseId }),
     targetReleaseLabel: input.targetReleaseLabel,
   };
 }
