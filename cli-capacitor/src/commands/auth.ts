@@ -15,12 +15,13 @@ import {
   readFormat,
   readInteger,
   readString,
+  readValidatedInputs,
   requireString,
   YES_FLAG,
   type CommandDefinition,
 } from "../command";
 import type { CliDeps } from "../deps";
-import { UsageError } from "../errors";
+import { MissingFlagError, UsageError } from "../errors";
 import { executeLogin, executeLogout } from "../login";
 import { assertConsentPossible, enforceMutationSafety } from "../mutation";
 import { isRecord } from "../output";
@@ -65,6 +66,7 @@ const login: CommandDefinition = {
     await executeLogin(
       {
         noBrowser: readBoolean(values, "no-browser"),
+        nonInteractive: readBoolean(values, "non-interactive"),
         ...(serverUrl !== undefined ? { serverUrl } : {}),
         ...(timeoutSeconds !== undefined ? { timeoutSeconds } : {}),
         ...(token !== undefined ? { token } : {}),
@@ -103,16 +105,30 @@ const whoami: CommandDefinition = {
       { method: "GET" },
     );
 
+    const userRecord = isRecord(result) && isRecord(result.user) ? result.user : null;
+    const displayRecord =
+      userRecord !== null && "owner_team_id" in userRecord
+        ? {
+            ...userRecord,
+            account_type:
+              typeof userRecord.owner_team_id === "string" &&
+              userRecord.owner_team_id.length > 0
+                ? `service account (${userRecord.owner_team_id})`
+                : "personal",
+          }
+        : (userRecord ?? result);
+
     return {
       fields: [
         ["email", "email"],
         ["id", "id"],
         ["name", "display_name"],
+        ["account type", "account_type"],
         ["status", "status"],
       ],
       json: result,
       kind: "record",
-      record: isRecord(result) ? result.user : result,
+      record: displayRecord,
     };
   },
   summary: "Show the account the next command would run as",
@@ -137,14 +153,18 @@ const tokenCreate: CommandDefinition = {
   ],
   path: ["token", "create"],
   run: async (values, deps) => {
-    const name = requireString(values, "name");
-    const expiresInDays = readInteger(values, "expires-in-days", {
-      max: MAX_TOKEN_EXPIRATION_DAYS,
-      min: 1,
+    const { expiresInDays, name, target } = readValidatedInputs({
+      name: () => requireString(values, "name"),
+      expiresInDays: () =>
+        readInteger(values, "expires-in-days", {
+          max: MAX_TOKEN_EXPIRATION_DAYS,
+          min: 1,
+        }),
+      target: () => readApiTarget(values, deps),
     });
     const result = await authenticatedRequest(
       deps,
-      readApiTarget(values, deps),
+      target,
       "/v1/auth/tokens",
       {
         body: JSON.stringify({
@@ -212,13 +232,27 @@ const tokenRevoke: CommandDefinition = {
   notes: ["Anything still signing in with the token, such as a CI pipeline, stops working."],
   path: ["token", "revoke"],
   run: async (values, deps) => {
-    const tokenId = readString(values, "token-id");
-    const name = readString(values, "name");
-    if ((tokenId === undefined) === (name === undefined)) {
-      throw new UsageError("Pass either --token-id <id> or --name <name>.");
-    }
-    const target = readApiTarget(values, deps);
-    const consent = { commandName: "token revoke", format: readFormat(values), yes: readBoolean(values, "yes") };
+    const { selector, target } = readValidatedInputs({
+      selector: () => {
+        const tokenId = readString(values, "token-id");
+        const name = readString(values, "name");
+        if (tokenId !== undefined && name !== undefined) {
+          throw new UsageError("Pass either --token-id <id> or --name <name>.");
+        }
+        if (tokenId === undefined && name === undefined) {
+          throw new MissingFlagError("token-id", "Pass either --token-id <id> or --name <name>.");
+        }
+        return { name, tokenId };
+      },
+      target: () => readApiTarget(values, deps),
+    });
+    const { name, tokenId } = selector;
+    const consent = {
+      commandName: "token revoke",
+      format: readFormat(values),
+      nonInteractive: readBoolean(values, "non-interactive"),
+      yes: readBoolean(values, "yes"),
+    };
     // A --name run lists the tokens first; a missing --yes fails before that request.
     assertConsentPossible(deps, consent);
     const id = tokenId ?? (await resolveTokenIdByName(deps, target, name!));

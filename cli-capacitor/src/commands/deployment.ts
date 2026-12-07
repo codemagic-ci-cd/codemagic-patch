@@ -21,6 +21,7 @@ import {
   readDeploymentSelector,
   readFormat,
   readPagination,
+  readValidatedInputs,
   requireString,
   YES_FLAG,
   type CommandDefinition,
@@ -55,11 +56,14 @@ const deploymentCreate: CommandDefinition = {
     ...CONNECTION_FLAGS,
     FORMAT_FLAG,
   ],
+  mutatesWithoutConfirm: true,
   path: ["deployment", "create"],
   run: async (values, deps) => {
-    const name = requireString(values, "name");
-    const selector = readAppSelector(values);
-    const target = readApiTarget(values, deps);
+    const { name, selector, target } = readValidatedInputs({
+      name: () => requireString(values, "name"),
+      selector: () => readAppSelector(values),
+      target: () => readApiTarget(values, deps),
+    });
     const appId = await resolveAppId(deps, target, selector);
 
     return deploymentRecord(
@@ -90,8 +94,10 @@ const deploymentList: CommandDefinition = {
   ],
   path: ["deployment", "list"],
   run: async (values, deps) => {
-    const selector = readAppSelector(values);
-    const target = readApiTarget(values, deps);
+    const { selector, target } = readValidatedInputs({
+      selector: () => readAppSelector(values),
+      target: () => readApiTarget(values, deps),
+    });
     const appId = await resolveAppId(deps, target, selector);
     const result = await authenticatedRequest(
       deps,
@@ -104,6 +110,7 @@ const deploymentList: CommandDefinition = {
       columns: [
         { header: "NAME", path: "name" },
         { header: "ID", path: "id" },
+        { header: "PROTECTION", path: "protection" },
         { header: "DEPLOYMENT KEY", path: "deployment_key" },
       ],
       empty: "This app has no deployments.",
@@ -111,13 +118,29 @@ const deploymentList: CommandDefinition = {
       kind: "list",
       rows:
         isRecord(result) && Array.isArray(result.deployments)
-          ? result.deployments.filter(isRecord)
+          ? result.deployments
+              .filter(isRecord)
+              .map((deployment) => ({
+                ...deployment,
+                protection: formatDeploymentProtection(deployment),
+              }))
           : [],
     };
   },
   summary: "List an app's deployments and their deployment keys",
   usage: `${APP_USAGE} [flags]`,
 };
+
+function formatDeploymentProtection(deployment: Record<string, unknown>): string {
+  const gates: string[] = [];
+  if (deployment.require_promotion === true) {
+    gates.push("promotion");
+  }
+  if (deployment.require_service_account === true) {
+    gates.push("service account");
+  }
+  return gates.join(", ");
+}
 
 const deploymentRename: CommandDefinition = {
   flags: [
@@ -126,12 +149,15 @@ const deploymentRename: CommandDefinition = {
     ...CONNECTION_FLAGS,
     FORMAT_FLAG,
   ],
+  mutatesWithoutConfirm: true,
   notes: ["The deployment key does not change, so installed apps are unaffected."],
   path: ["deployment", "rename"],
   run: async (values, deps) => {
-    const name = requireString(values, "new-name");
-    const selector = readDeploymentSelector(values);
-    const target = readApiTarget(values, deps);
+    const { name, selector, target } = readValidatedInputs({
+      name: () => requireString(values, "new-name"),
+      selector: () => readDeploymentSelector(values),
+      target: () => readApiTarget(values, deps),
+    });
     const deploymentId = await resolveDeploymentId(deps, target, selector);
 
     return deploymentRecord(
@@ -159,11 +185,14 @@ const deploymentRemove: CommandDefinition = {
   ],
   path: ["deployment", "remove"],
   run: async (values, deps) => {
-    const selector = readDeploymentSelector(values);
-    const target = readApiTarget(values, deps);
+    const { selector, target } = readValidatedInputs({
+      selector: () => readDeploymentSelector(values),
+      target: () => readApiTarget(values, deps),
+    });
     const consent = {
       commandName: "deployment remove",
       format: readFormat(values),
+      nonInteractive: readBoolean(values, "non-interactive"),
       yes: readBoolean(values, "yes"),
     };
     // As in `app remove`: fail fast on a missing --yes, but ask about the resolved id.
@@ -199,8 +228,10 @@ const deploymentClear: CommandDefinition = {
   ],
   path: ["deployment", "clear"],
   run: async (values, deps) => {
-    const selector = readDeploymentSelector(values);
-    const target = readApiTarget(values, deps);
+    const { selector, target } = readValidatedInputs({
+      selector: () => readDeploymentSelector(values),
+      target: () => readApiTarget(values, deps),
+    });
     const deploymentId = await resolveDeploymentId(deps, target, selector);
     await enforceMutationSafety(deps, {
       commandName: "deployment clear",
@@ -210,6 +241,7 @@ const deploymentClear: CommandDefinition = {
         ["removes", "release history, registered binary versions and their embedded bundles"],
       ],
       format: readFormat(values),
+      nonInteractive: readBoolean(values, "non-interactive"),
       yes: readBoolean(values, "yes"),
     });
     const result = await authenticatedRequest(
@@ -233,9 +265,11 @@ const deploymentMetrics: CommandDefinition = {
   flags: [...DEPLOYMENT_SELECTOR_FLAGS, ...PAGINATION_FLAGS, ...CONNECTION_FLAGS, FORMAT_FLAG],
   path: ["deployment", "metrics"],
   run: async (values, deps) => {
-    const selector = readDeploymentSelector(values);
-    const pagination = readPagination(values);
-    const target = readApiTarget(values, deps);
+    const { pagination, selector, target } = readValidatedInputs({
+      selector: () => readDeploymentSelector(values),
+      pagination: () => readPagination(values),
+      target: () => readApiTarget(values, deps),
+    });
     const deploymentId = await resolveDeploymentId(deps, target, selector);
     const result = await authenticatedRequest(
       deps,

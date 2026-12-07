@@ -1,5 +1,7 @@
 ---
-title: Security and access
+title: 'OTA security, RBAC & code signing'
+sidebar_label: Security and access
+pagination_label: Security and access
 description: >-
   How Patch handles authentication, team access, API tokens, and optional code
   signing.
@@ -26,7 +28,7 @@ The [installer](/docs/install) walks you through creating the OAuth app.
 <SdkTabs>
   <TabItem value="react-native" label="React Native">
 
-Developers sign in through the browser — `cmpatch login` opens the dashboard and completes over a localhost redirect (pass `--token` to sign in with a personal access token instead):
+On an interactive terminal, `cmpatch login` lets you choose between browser sign-in (localhost redirect) and pasting a personal access token; in non-interactive runs it defaults to browser sign-in unless `--token` is passed:
 
 ```bash
 cmpatch login --server-url https://updates.example.com
@@ -38,7 +40,7 @@ In a project set up with `cmpatch init`, the server URL is already known and
   </TabItem>
   <TabItem value="capacitor" label="Capacitor">
 
-`cmpatch-capacitor login` opens the dashboard in a browser and completes sign-in through a localhost redirect. To sign in with a personal access token, pass `--token`:
+On an interactive terminal, `cmpatch-capacitor login` lets you choose between browser sign-in (localhost redirect) and pasting a personal access token; in non-interactive runs it defaults to browser sign-in unless `--token` is passed:
 
 ```bash
 cmpatch-capacitor login --server-url https://updates.example.com
@@ -51,7 +53,13 @@ If `CODEMAGIC_PATCH_SERVER_URL` or a default server (`cmpatch-capacitor config s
 
 ### API tokens (CI and automation)
 
-For CI and scripting, create personal access tokens:
+For CI pipelines, provision a **team service account** from a browser sign-in (`cmpatch login`). Service-account tokens stay owned by the team (they do not break when a teammate leaves or uses **Sign out everywhere**) and satisfy the `require_service_account` [release gate](/docs/using-patch/release-gates):
+
+```bash
+cmpatch member provision --email ci-bot@example.com --role developer
+```
+
+For personal scripting (not accepted on deployments with `require_service_account=true`), create a personal access token:
 
 <SdkTabs>
   <TabItem value="react-native" label="React Native">

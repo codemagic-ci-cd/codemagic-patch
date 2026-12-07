@@ -35,8 +35,10 @@ export type ProblemTypeSuffix =
   | "invalid-status-transition"
   | "not-found"
   | "platform-mismatch"
+  | "promotion-required"
   | "release-conflict"
   | "role-binding-exists"
+  | "service-account-required"
   | "role-not-supported"
   | "service-account-conflict"
   | "slack-app-in-use"
@@ -175,8 +177,16 @@ function problemTitleForType(
     return "Platform mismatch";
   }
 
+  if (typeSuffix === "promotion-required") {
+    return "Promotion required";
+  }
+
   if (typeSuffix === "release-conflict") {
     return "Active rollout blocks new release";
+  }
+
+  if (typeSuffix === "service-account-required") {
+    return "Service account required";
   }
 
   if (typeSuffix === "role-binding-exists") {

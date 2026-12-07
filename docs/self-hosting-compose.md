@@ -17,11 +17,13 @@
 > and for setups the wizard does not cover: several OAuth providers at once
 > and plain HTTP.
 
-This is the supported deployment path for Codemagic Patch — and in the initial
-open-source release, the only one. It runs the Codemagic Patch server as a single
-process in `MODE=all` on one Docker host with Caddy for HTTPS. By default the
-stack bundles PostgreSQL and Silo; either can instead be a service you
-operate — your own PostgreSQL, and object storage on S3 or GCS — see
+This is the Docker Compose self-hosting path for Codemagic Patch (for managed
+single-command hosting on Fly.io instead, use `cmpatch selfhost install --fly`;
+see the [Install guide](https://patch.codemagic.io/docs/install#fly)). It runs
+the Codemagic Patch server as a single process in `MODE=all` on one Docker host
+with Caddy for HTTPS. By default the stack bundles PostgreSQL and Silo; either
+can instead be a service you operate — your own PostgreSQL, and object storage
+on R2, S3, or GCS — see
 [External database and external storage](#external-database-and-external-storage).
 Split deployments with separate API and worker services are a work in
 progress.
@@ -1804,8 +1806,8 @@ the CloudFront service principal; use
 which explicitly denies that prefix.
 
 The complete console settings, pre-cutover commands, adoption flow, IAM policy,
-and rotation checklist live in
-[`docs-site/docs/reference/cdn.mdx`](../docs-site/docs/reference/cdn.mdx).
+and rotation checklist live in the
+[CDN settings reference](https://patch.codemagic.io/docs/reference/cdn).
 
 ### DNS setup in the CLI wizard
 

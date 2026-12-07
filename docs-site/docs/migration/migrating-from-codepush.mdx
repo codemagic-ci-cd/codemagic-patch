@@ -1,5 +1,7 @@
 ---
-title: Migrating from CodePush
+title: 'Migrate from CodePush to self-hosted React Native OTA'
+sidebar_label: Migrating from CodePush
+pagination_label: Migrating from CodePush
 description: >-
   Move from a CodePush-compatible fork or hosted successor to Codemagic Patch.
 llmsDescription: >-
@@ -65,7 +67,7 @@ Install modes (`ON_NEXT_RESTART`, `IMMEDIATE`, etc.) and `mandatoryInstallMode` 
 | CodePush fork (typical) | Codemagic Patch (Capacitor) |
 | --- | --- |
 | Hosted or self-hosted CodePush-compatible server | Your Patch stack ([self-host](/docs/install) or [Codemagic-hosted](/docs/introduction/pricing#hosted-by-codemagic)) |
-| App access key / service token | GitHub OAuth (dashboard) + `cm_pat_…` API tokens (CLI/CI) |
+| App access key / service token | OAuth sign-in (CLI/dashboard) + `cm_pat_…` API tokens (CI/automation) |
 | Deployment key in native config | `deploymentKey` in `capacitor.config.ts` (`plugins.CodemagicPatch.{ios,android}`) |
 | `Staging` / `Production` deployments | Same channel names by default |
 | HOC wrapper / automatic sync on start and resume | [`start({ checkFrequency })`](/docs/setup/checking-for-updates) from `@codemagic/capacitor-patch` |
@@ -256,26 +258,26 @@ There is no wrapper component. `start()` marks the running bundle as healthy whe
 <SdkTabs>
   <TabItem value="react-native" label="React Native">
 
-Install and authenticate the Patch CLI:
+Install and authenticate the Patch CLI, then provision a team service account for CI (recommended — survives offboarding and works with [Release gates](/docs/using-patch/release-gates)):
 
 ```bash
 npm install -g @codemagic/patch-cli
-cmpatch token create --name ci   # store cm_pat_… as a CI secret
+cmpatch member provision --email ci-bot@example.com --role developer   # store cm_pat_… as a CI secret
 ```
 
-Commit the `codemagic-patch.config.json` that `cmpatch init` wrote, and CI
+For personal scripting where release gates are off, `cmpatch token create --name ci` also issues a personal `cm_pat_…` token. Commit the `codemagic-patch.config.json` that `cmpatch init` wrote, and CI
 needs only the token; without it, set `CODEMAGIC_PATCH_SERVER_URL`.
 
   </TabItem>
   <TabItem value="capacitor" label="Capacitor">
 
-Create a CI token and store the `cm_pat_…` value as a secret:
+For CI pipelines, provision a team service account (`cmpatch member provision --email ci-bot@example.com --role developer` or the dashboard's **Members** page) so the token works with [Release gates](/docs/using-patch/release-gates). For personal scripting without release gates, you can also create a personal token:
 
 ```bash
 cmpatch-capacitor token create --name ci --expires-in-days 365
 ```
 
-Set `CODEMAGIC_PATCH_TOKEN` and `CODEMAGIC_PATCH_SERVER_URL` in the pipeline. There is no project config file to commit.
+Store the `cm_pat_…` value as a secret, and set `CODEMAGIC_PATCH_TOKEN` and `CODEMAGIC_PATCH_SERVER_URL` in the pipeline. There is no project config file to commit.
 
   </TabItem>
 </SdkTabs>

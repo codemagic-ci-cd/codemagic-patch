@@ -19,6 +19,7 @@ import {
   readInteger,
   readReleaseSelector,
   readString,
+  readValidatedInputs,
   RELEASE_SELECTOR_FLAGS,
   RELEASE_USAGE,
   type CommandDefinition,
@@ -27,7 +28,7 @@ import {
   type FlagValues,
 } from "../command";
 import type { CliDeps } from "../deps";
-import { UsageError } from "../errors";
+import { MissingFlagError, UsageError } from "../errors";
 import { isRecord } from "../output";
 import { renderTable } from "../render";
 import { pathWithQuery, resolveDeploymentId, resolveReleaseId } from "../resolveNames";
@@ -59,13 +60,16 @@ const deploymentTimeseries: CommandDefinition = {
   ],
   path: ["deployment", "timeseries"],
   run: async (values, deps) => {
-    const query = {
-      ...readTimeseriesRange(values, deps.now()),
-      ...readBinaryVersionFilter(values),
-      series_limit: readInteger(values, "series-limit", { min: 1 }),
-    };
-    const target = readApiTarget(values, deps);
-    const deploymentId = await resolveDeploymentId(deps, target, readDeploymentSelector(values));
+    const { query, selector, target } = readValidatedInputs({
+      query: () => ({
+        ...readTimeseriesRange(values, deps.now()),
+        ...readBinaryVersionFilter(values),
+        series_limit: readInteger(values, "series-limit", { min: 1 }),
+      }),
+      selector: () => readDeploymentSelector(values),
+      target: () => readApiTarget(values, deps),
+    });
+    const deploymentId = await resolveDeploymentId(deps, target, selector);
     const result = await withUnavailableFeatureMessage(
       authenticatedRequest(
         deps,
@@ -216,20 +220,31 @@ function readFailureBucket(values: FlagValues, scope: Scope): { bucket?: { code?
   const reason = readString(values, "reason");
   const code = readString(values, "code");
   const noCode = readBoolean(values, "no-code");
+  if (code !== undefined && noCode) throw new UsageError("--code cannot be combined with --no-code.");
   if (reason === undefined) {
-    throw new UsageError(
+    throw new MissingFlagError(
+      "reason",
       `Missing required flag --reason. Take one from failure_reasons in \`${scope} metrics --format json\`.`,
     );
   }
-  if (code !== undefined && noCode) throw new UsageError("--code cannot be combined with --no-code.");
 
   return { ...(code !== undefined ? { bucket: { code } } : noCode ? { bucket: {} } : {}), reason };
 }
 
-async function resolveScopePath(values: FlagValues, deps: CliDeps, target: ApiTarget, scope: Scope): Promise<string> {
+function readScopeSelector(values: FlagValues, scope: Scope) {
   return scope === "deployment"
-    ? `deployments/${encodeURIComponent(await resolveDeploymentId(deps, target, readDeploymentSelector(values)))}`
-    : `releases/${encodeURIComponent(await resolveReleaseId(deps, target, readReleaseSelector(values)))}`;
+    ? { kind: "deployment" as const, selector: readDeploymentSelector(values) }
+    : { kind: "release" as const, selector: readReleaseSelector(values) };
+}
+
+async function resolveScopePath(
+  scopeSelector: ReturnType<typeof readScopeSelector>,
+  deps: CliDeps,
+  target: ApiTarget,
+): Promise<string> {
+  return scopeSelector.kind === "deployment"
+    ? `deployments/${encodeURIComponent(await resolveDeploymentId(deps, target, scopeSelector.selector))}`
+    : `releases/${encodeURIComponent(await resolveReleaseId(deps, target, scopeSelector.selector))}`;
 }
 
 function failures(scope: Scope): CommandDefinition {
@@ -241,14 +256,18 @@ function failures(scope: Scope): CommandDefinition {
     ],
     path: [scope, "failures"],
     run: async (values, deps) => {
-      const { bucket, reason } = readFailureBucket(values, scope);
-      const target = readApiTarget(values, deps);
+      const { failure, scopeSelector, target } = readValidatedInputs({
+        scopeSelector: () => readScopeSelector(values, scope),
+        failure: () => readFailureBucket(values, scope),
+        target: () => readApiTarget(values, deps),
+      });
+      const { bucket, reason } = failure;
       const level = bucket === undefined ? "failures" : "failures/distribution";
       const result = await withUnavailableFeatureMessage(
         authenticatedRequest(
           deps,
           target,
-          pathWithQuery(`/v1/metrics/${await resolveScopePath(values, deps, target, scope)}/${level}`, {
+          pathWithQuery(`/v1/metrics/${await resolveScopePath(scopeSelector, deps, target)}/${level}`, {
             code: bucket?.code,
             reason,
           }),
@@ -318,18 +337,27 @@ function failureEvents(scope: Scope): CommandDefinition {
     ],
     path: [scope, "failure-events"],
     run: async (values, deps) => {
-      const { bucket, reason } = readFailureBucket(values, scope);
-      if (bucket === undefined) throw new UsageError("Missing required flag --code or --no-code.");
-      // Opaque, and passed as it is; readString refuses a blank one, which would restart
-      // the feed at the newest event.
-      const cursor = readString(values, "cursor");
-      const limit = readInteger(values, "limit", { max: 100, min: 1 });
-      const target = readApiTarget(values, deps);
+      const { cursor, failure, limit, scopeSelector, target } = readValidatedInputs({
+        scopeSelector: () => readScopeSelector(values, scope),
+        failure: () => {
+          const parsed = readFailureBucket(values, scope);
+          if (parsed.bucket === undefined) {
+            throw new MissingFlagError("code", "Missing required flag --code or --no-code.");
+          }
+          return { bucket: parsed.bucket, reason: parsed.reason };
+        },
+        // Opaque, and passed as it is; readString refuses a blank one, which would restart
+        // the feed at the newest event.
+        cursor: () => readString(values, "cursor"),
+        limit: () => readInteger(values, "limit", { max: 100, min: 1 }),
+        target: () => readApiTarget(values, deps),
+      });
+      const { bucket, reason } = failure;
       const result = await withUnavailableFeatureMessage(
         authenticatedRequest(
           deps,
           target,
-          pathWithQuery(`/v1/metrics/${await resolveScopePath(values, deps, target, scope)}/failures/events`, {
+          pathWithQuery(`/v1/metrics/${await resolveScopePath(scopeSelector, deps, target)}/failures/events`, {
             code: bucket.code,
             cursor,
             limit,

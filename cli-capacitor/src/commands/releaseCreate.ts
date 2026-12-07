@@ -2,6 +2,8 @@
 // was spelled before the CLI had any other release subcommand. The behaviour is in
 // ../release.ts.
 
+import { resolveServerUrl } from "../api";
+import { assertExplicitBinaryVersion } from "../binaryVersion";
 import {
   CONNECTION_FLAGS,
   DEPLOYMENT_SELECTOR_FLAGS,
@@ -13,6 +15,7 @@ import {
   readInteger,
   readReleaseNotes,
   readString,
+  readValidatedInputs,
   requireString,
   YES_FLAG,
   type CommandDefinition,
@@ -31,6 +34,7 @@ export const releaseCreate: CommandDefinition = {
       help: "Exact native app version the release is for, e.g. 1.4.0. Only installs of that version receive it",
       name: "target-binary-version",
       type: "string",
+      validate: assertExplicitBinaryVersion,
       value: "version",
     },
     ...DEPLOYMENT_SELECTOR_FLAGS,
@@ -42,7 +46,7 @@ export const releaseCreate: CommandDefinition = {
     },
     { help: "Mark the release as mandatory", name: "mandatory", type: "boolean" },
     { help: "Upload the release without making it available", name: "disabled", type: "boolean" },
-    { help: "Notes stored with the release", name: "release-notes", type: "string", value: "text" },
+    { allowEmpty: true, help: "Notes stored with the release", name: "release-notes", type: "string", value: "text" },
     {
       help: "RSA private key (PEM) to sign the release with; required by apps that enforce code signing",
       name: "private-key-path",
@@ -54,7 +58,11 @@ export const releaseCreate: CommandDefinition = {
       name: "no-duplicate-release-error",
       type: "boolean",
     },
-    { help: "Validate, archive and hash the bundle without uploading", name: "dry-run", type: "boolean" },
+    {
+      help: "Run the full release pipeline (archive, hash, sign, server check) without uploading",
+      name: "dry-run",
+      type: "boolean",
+    },
     YES_FLAG,
     ...CONNECTION_FLAGS,
     FORMAT_FLAG,
@@ -69,29 +77,46 @@ export const releaseCreate: CommandDefinition = {
   ],
   path: ["release", "create"],
   run: async (values, deps) => {
-    // Required flags first, so their absence is reported before anything else.
-    const bundlePath = requireString(values, "bundle-path");
-    const targetBinaryVersion = requireString(values, "target-binary-version");
-    const privateKeyPath = readString(values, "private-key-path");
-    const serverUrl = readString(values, "server-url");
-    const token = readString(values, "token");
-    const releaseNotes = readReleaseNotes(values);
+    const dryRun = readBoolean(values, "dry-run");
+    const {
+      bundlePath,
+      deployment,
+      privateKeyPath,
+      releaseNotes,
+      rolloutPercentage,
+      serverUrl,
+      targetBinaryVersion,
+      token,
+    } = readValidatedInputs({
+      bundlePath: () => requireString(values, "bundle-path"),
+      targetBinaryVersion: () => {
+        const version = requireString(values, "target-binary-version");
+        assertExplicitBinaryVersion(version);
+        return version;
+      },
+      deployment: () => readDeploymentSelector(values),
+      rolloutPercentage: () => readInteger(values, "rollout-percentage", { max: 100, min: 1 }),
+      privateKeyPath: () => readString(values, "private-key-path"),
+      serverUrl: () => resolveServerUrl(readString(values, "server-url"), deps.env),
+      token: () => readString(values, "token"),
+      releaseNotes: () => readReleaseNotes(values),
+    });
 
     return executeRelease(
       {
         bundlePath,
-        deployment: readDeploymentSelector(values),
+        deployment,
         disabled: readBoolean(values, "disabled"),
-        dryRun: readBoolean(values, "dry-run"),
+        dryRun,
         format: readFormat(values),
         mandatory: readBoolean(values, "mandatory"),
         noDuplicateReleaseError: readBoolean(values, "no-duplicate-release-error"),
+        nonInteractive: readBoolean(values, "non-interactive"),
         ...(privateKeyPath !== undefined ? { privateKeyPath } : {}),
         // No artifact defaults to inherit here, so clearing ("") is the same
         // as omitting the flag: the release has no notes.
         ...(typeof releaseNotes === "string" ? { releaseNotes } : {}),
-        rolloutPercentage:
-          readInteger(values, "rollout-percentage", { max: 100, min: 1 }) ?? 100,
+        ...(rolloutPercentage !== undefined ? { rolloutPercentage } : {}),
         ...(serverUrl !== undefined ? { serverUrl } : {}),
         targetBinaryVersion,
         ...(token !== undefined ? { token } : {}),

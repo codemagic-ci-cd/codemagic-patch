@@ -36,6 +36,7 @@ import { NotFoundPage } from "./pages/NotFoundPage";
 import { ProfilePage } from "./pages/ProfilePage";
 import { ReleaseDetailPage } from "./pages/ReleaseDetailPage";
 import { ServerStatusPage } from "./pages/ServerStatusPage";
+import { TeamMauPage } from "./pages/TeamMauPage";
 import { TeamOverviewPage } from "./pages/TeamOverviewPage";
 import { TokensPage } from "./pages/TokensPage";
 
@@ -124,6 +125,7 @@ export const router = createBrowserRouter([
           },
           { path: "account/tokens", element: <TokensPage /> },
           { path: "account/profile", element: <ProfilePage /> },
+          { path: "account/team-usage", element: <TeamMauPage /> },
           { path: "account/server", element: <ServerStatusPage /> },
           { path: "*", element: <NotFoundPage /> },
         ],

@@ -15,6 +15,7 @@ import {
   FORMAT_FLAG,
   readApiTarget,
   readDeploymentSelector,
+  readValidatedInputs,
   type CommandDefinition,
 } from "../command";
 import { isRecord } from "../output";
@@ -35,8 +36,11 @@ export const deploymentMonthlyActiveDevices: CommandDefinition = {
   ],
   path: ["deployment", "monthly-active-devices"],
   run: async (values, deps) => {
-    const target = readApiTarget(values, deps);
-    const deploymentId = await resolveDeploymentId(deps, target, readDeploymentSelector(values));
+    const { selector, target } = readValidatedInputs({
+      selector: () => readDeploymentSelector(values),
+      target: () => readApiTarget(values, deps),
+    });
+    const deploymentId = await resolveDeploymentId(deps, target, selector);
     // The route's own deployment-not-found is a problem record and passes through.
     const result = await withRequiredServerRoute(
       withUnavailableFeatureMessage(

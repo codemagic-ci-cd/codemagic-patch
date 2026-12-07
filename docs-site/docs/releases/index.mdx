@@ -23,10 +23,10 @@ For planned work, see the [Roadmap](/docs/roadmap).
 | Surface | Notes | Latest | Upgrade |
 | --- | --- | --- | --- |
 | React Native SDK | [React Native](/docs/releases/react-native) | 0.9.0 | `npm install @codemagic/react-native-patch@latest` |
-| CLI (`cmpatch`) | [CLI](/docs/releases/cli) | 0.12.0 | `npm install -g @codemagic/patch-cli@latest` |
-| Server and dashboard | [Server](/docs/releases/server) | 0.12.0 | [`cmpatch selfhost upgrade`](/docs/reference/cli-reference#self-hosting) |
+| CLI (`cmpatch`) | [CLI](/docs/releases/cli) | 0.13.0 | `npm install -g @codemagic/patch-cli@latest` |
+| Server and dashboard | [Server](/docs/releases/server) | 0.13.0 | [`cmpatch selfhost upgrade`](/docs/reference/cli-reference#self-hosting) |
 | Capacitor SDK | [Capacitor SDK](/docs/releases/capacitor-sdk) | 0.2.0 | `npm install @codemagic/capacitor-patch@latest` |
-| CLI for Capacitor (`cmpatch-capacitor`) | [CLI for Capacitor](/docs/releases/capacitor-cli) | 0.5.0 | `npm install -g @codemagic/capacitor-patch-cli@latest` |
+| CLI for Capacitor (`cmpatch-capacitor`) | [CLI for Capacitor](/docs/releases/capacitor-cli) | 0.6.0 | `npm install -g @codemagic/capacitor-patch-cli@latest` |
 
 ## Compatibility {#upgrade-order-and-compatibility}
 
@@ -34,6 +34,36 @@ A newer server works with older SDKs and CLIs, so apps on an older SDK keep
 working after you upgrade the server. The reverse is not guaranteed.
 
 ## What shipped
+
+### 7th December 2026
+
+- **Server [0.13.0](/docs/releases/server#v0-13-0)**
+  - Adds per-deployment release gates (`require_promotion` and
+    `require_service_account`) to require releases to arrive via `promote` and
+    restrict creates and promotes to team service accounts, configured with
+    `cmpatch deployment setting` or `deployment create`
+  - Adds `POST /v1/deployments/:deploymentId/release-preview`, a lock-free
+    endpoint (`release.view`) that checks release eligibility, release gates,
+    active rollouts, signing, duplicate hashes, and three-state native
+    compatibility without uploading a bundle
+- **CLI [0.13.0](/docs/releases/cli#v0-13-0)**
+  - Adds `cmpatch release check` (including `--native-only` for CI routing
+    between OTA updates and native store builds) and runs `release-preview`
+    before bundling on `release-react` and `release create`. Requires server
+    0.13.0
+  - Breaking: when credentials are available, `release-react --dry-run` and
+    `release create --dry-run` now contact the server, fail on network or
+    server errors, and exit `1` when blocked (adding `serverCheck` to
+    `--format json`)
+- **CLI for Capacitor [0.6.0](/docs/releases/capacitor-cli#v0-6-0)**
+  - Adds `cmpatch-capacitor release check` and runs `release-preview` before
+    archiving on `release create`. Requires server 0.13.0
+  - Breaking: when credentials are available, `release create --dry-run` now
+    contacts the server, fails on network or server errors, and exits `1` when
+    blocked (adding `serverCheck` to `--format json`)
+  - Adds interactive pickers, missing-flag and rollout prompts, `Using:`
+    replay, interactive `login` and 401 sign-in prompts, and
+    `--non-interactive`, matching `cmpatch`
 
 ### 30th November 2026
 

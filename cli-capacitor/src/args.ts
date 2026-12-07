@@ -138,8 +138,6 @@ const NO_FINGERPRINT =
 const UNSUPPORTED_FLAG_HINTS: Readonly<Record<string, string>> = {
   "--allow-fingerprint-mismatch": NO_FINGERPRINT,
   "--fingerprint": NO_FINGERPRINT,
-  "--non-interactive":
-    "This CLI only ever asks on a terminal; pass --yes to answer in advance (--format json never asks either).",
   "--platform":
     "Only `app create`, `app list`, `app setting` and `doctor` take --platform. Everywhere else the app (--app, or the deployment id) says which app the command is for, whether or not it has a platform recorded; `binary register` reads the platform from --artifact.",
   "--project-root":

@@ -1,5 +1,6 @@
 import { WEBHOOK_CLAIM_BATCH_SIZE, type WebhookDeliverer } from "../webhooks/deliver";
 import type { RuntimeLogger } from "./logger";
+import { createRecurringTask } from "./recurringTask";
 
 export const WEBHOOK_DELIVERY_INTERVAL_MS = 5_000;
 export const WEBHOOK_EVENT_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
@@ -17,9 +18,10 @@ export interface WebhookDeliveryTimer {
 /**
  * Drives webhook delivery (`server/specs/webhooks-tech-spec.md`, Delivery →
  * The delivery loop): a run on start, one every `intervalMs`, and one on
- * `poke()`. A run drains the queue batch by batch. A run that is still going
- * when the next tick or poke arrives is left alone and asked to go round once
- * more. The retention sweep rides on the same loop, at most once an hour.
+ * `poke()`. A run drains the queue batch by batch. A tick that arrives while a
+ * run is still going is dropped; a poke is not: the run goes round once more,
+ * since the poke may announce a delivery it had already looked past. The
+ * retention sweep rides on the same loop, at most once an hour.
  * `intervalMs <= 0` disables the timer.
  */
 export function createWebhookDeliveryTimer(options: {
@@ -30,79 +32,36 @@ export function createWebhookDeliveryTimer(options: {
   now?: () => Date;
 }): WebhookDeliveryTimer {
   const { deliverer, logger } = options;
-  const intervalMs = options.intervalMs ?? WEBHOOK_DELIVERY_INTERVAL_MS;
   const now = options.now ?? (() => new Date());
-  let timer: ReturnType<typeof setInterval> | undefined;
-  let inflightRun: Promise<void> | null = null;
-  let runAgain = false;
-  let started = false;
-  let stopping = false;
   let lastRetentionSweepAt = 0;
 
-  const drain = async (): Promise<void> => {
-    while (!stopping && (await deliverer.runOnce()) >= WEBHOOK_CLAIM_BATCH_SIZE) {
-      // A full batch means more may be due; go again without waiting.
-    }
-
-    const at = now().getTime();
-    if (!stopping && at - lastRetentionSweepAt >= RETENTION_SWEEP_INTERVAL_MS) {
-      lastRetentionSweepAt = at;
-      const deleted = await options.deleteExpiredEvents(new Date(at - WEBHOOK_EVENT_RETENTION_MS));
-      if (deleted > 0) {
-        logger.info(
-          { deleted, event: "webhook.events_expired" },
-          "deleted webhook events past retention",
-        );
+  return createRecurringTask({
+    intervalMs: options.intervalMs ?? WEBHOOK_DELIVERY_INTERVAL_MS,
+    logger,
+    name: "webhook_delivery",
+    onError(error) {
+      logger.error(
+        { err: error, event: "webhook.delivery_run_failed" },
+        "webhook delivery run failed; the next run retries",
+      );
+    },
+    async run(signal) {
+      while (!signal.aborted && (await deliverer.runOnce()) >= WEBHOOK_CLAIM_BATCH_SIZE) {
+        // A full batch means more may be due; go again without waiting.
       }
-    }
-  };
 
-  const run = (): void => {
-    if (stopping || !started) {
-      return;
-    }
-    if (inflightRun) {
-      runAgain = true;
-      return;
-    }
-
-    inflightRun = drain()
-      .catch((error: unknown) => {
-        logger.error(
-          { err: error, event: "webhook.delivery_run_failed" },
-          "webhook delivery run failed; the next run retries",
-        );
-      })
-      .finally(() => {
-        inflightRun = null;
-        // A tick or poke that arrived mid-run may have queued work this run
-        // had already looked past.
-        if (runAgain) {
-          runAgain = false;
-          run();
+      const at = now().getTime();
+      if (!signal.aborted && at - lastRetentionSweepAt >= RETENTION_SWEEP_INTERVAL_MS) {
+        lastRetentionSweepAt = at;
+        const deleted = await options.deleteExpiredEvents(new Date(at - WEBHOOK_EVENT_RETENTION_MS));
+        if (deleted > 0) {
+          logger.info(
+            { deleted, event: "webhook.events_expired" },
+            "deleted webhook events past retention",
+          );
         }
-      });
-  };
-
-  return {
-    poke: run,
-
-    start() {
-      if (intervalMs <= 0 || started) {
-        return;
       }
-
-      started = true;
-      run();
-      timer = setInterval(run, intervalMs);
-      timer.unref();
     },
-
-    async stop() {
-      stopping = true;
-      clearInterval(timer);
-      timer = undefined;
-      await inflightRun;
-    },
-  };
+    runOnStart: true,
+  });
 }

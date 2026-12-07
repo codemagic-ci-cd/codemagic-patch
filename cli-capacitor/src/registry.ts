@@ -1,4 +1,4 @@
-import type { CommandDefinition } from "./command";
+import { NON_INTERACTIVE_FLAG, type CommandDefinition } from "./command";
 import { appCommands } from "./commands/app";
 import { authCommands } from "./commands/auth";
 import { binaryCommands } from "./commands/binary";
@@ -7,6 +7,7 @@ import { deploymentCommands } from "./commands/deployment";
 import { doctorCommand } from "./commands/doctor";
 import { deploymentMetricsDrillDown, releaseMetricsDrillDown } from "./commands/metricsDrillDown";
 import { deploymentMonthlyActiveDevices } from "./commands/monthlyActiveDevices";
+import { releaseCheck } from "./commands/releaseCheck";
 import { releaseCreate } from "./commands/releaseCreate";
 import { releaseManageCommands } from "./commands/releaseManage";
 import { teamCommands } from "./commands/team";
@@ -21,11 +22,15 @@ export const COMMANDS: readonly CommandDefinition[] = [
   ...deploymentMetricsDrillDown,
   deploymentMonthlyActiveDevices,
   ...binaryCommands,
+  releaseCheck,
   releaseCreate,
   ...releaseManageCommands,
   ...releaseMetricsDrillDown,
   doctorCommand,
-];
+].map((definition) => ({
+  ...definition,
+  flags: [...definition.flags, NON_INTERACTIVE_FLAG],
+}));
 
 export function commandName(definition: CommandDefinition): string {
   return definition.path.join(" ");

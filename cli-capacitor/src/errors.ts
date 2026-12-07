@@ -20,6 +20,58 @@ export class UsageError extends Error {
   }
 }
 
+export type PromptableFlag =
+  | "app"
+  | "artifact"
+  | "bundle-path"
+  | "code"
+  | "deployment"
+  | "dest-deployment"
+  | "label"
+  | "name"
+  | "new-name"
+  | "no-code"
+  | "reason"
+  | "rollout-percentage"
+  | "server-url"
+  | "source-deployment"
+  | "target-binary-version"
+  | "team"
+  | "token-id";
+
+/**
+ * A required flag (or interactive rollout prompt) that was absent. In an
+ * interactive run `runCli` catches this, asks the user, stores the answer in
+ * `FlagValues`, and retries; in a non-interactive run it exits 2 as a
+ * `UsageError`.
+ */
+export class MissingFlagError extends UsageError {
+  readonly flag: PromptableFlag;
+  readonly teams?: ReadonlyArray<{ id: string; name: string }>;
+
+  constructor(
+    flag: PromptableFlag,
+    message: string,
+    options?: { teams?: ReadonlyArray<{ id: string; name: string }> },
+  ) {
+    super(message);
+    this.name = "MissingFlagError";
+    this.flag = flag;
+    this.teams = options?.teams;
+  }
+}
+
+/** No explicit token, env token, or stored sign-in for `serverUrl`. Exit code 2. */
+export class NotSignedInError extends UsageError {
+  readonly serverUrl: string;
+
+  constructor(serverUrl: string, message: string) {
+    super(message);
+    this.name = "NotSignedInError";
+    this.serverUrl = serverUrl;
+  }
+}
+
 /** Claims a usage error for `command`, unless a more specific thrower already did. */
 export function attributeUsageError(error: unknown, command: string): void {
   if (error instanceof UsageError && error.command === undefined) {

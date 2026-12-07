@@ -1,6 +1,3 @@
-import { promises as fs } from "node:fs";
-import path from "node:path";
-
 import {
   releaseFormFromParts,
   releaseFormPoliciesFromUploadPolicy,
@@ -10,6 +7,7 @@ import { resolveServerUrl } from "./api";
 import {
   assertCanAuthenticate,
   authenticatedRequest,
+  hasCredentials,
   type ApiTarget,
 } from "./authenticatedRequest";
 import { assertExplicitBinaryVersion } from "./binaryVersion";
@@ -18,15 +16,29 @@ import { inspectBundle, readBundleZip } from "./bundle";
 import type { CommandOutput } from "./command";
 import { EMBEDDED_BUNDLE_PATCH_SDK } from "./commands/binary";
 import type { CliDeps } from "./deps";
-import { UsageError } from "./errors";
+import { MissingFlagError } from "./errors";
 import { binaryVersionFingerprint } from "./fingerprint";
 import { enforceMutationSafety } from "./mutation";
 import { formatBytes, isRecord, writeLine, type OutputFormat } from "./output";
-import { getProblemTypeSuffix, HttpProblemError } from "./problem-details";
+import { getProblemTypeSuffix, HttpProblemError, type ProblemDetails } from "./problem-details";
 import { releaseActionOutput } from "./releaseOutput";
-import { resolveDeploymentId, type DeploymentSelector } from "./resolveNames";
 import {
-  loadRsaPrivateKey,
+  buildHttpProblemFromReleasePreview,
+  formatActiveJobWarning,
+  isPreviewBlockedForDeploy,
+  isServerCheckPreview,
+  requestReleasePreviewOptional,
+  type ServerCheckResult,
+} from "./releasePreview";
+import {
+  extractDeploymentGateSnapshot,
+  resolveDeploymentTarget,
+  type DeploymentGateSnapshot,
+  type DeploymentSelector,
+} from "./resolveNames";
+import { withServerProblemHint } from "./serverProblemHints";
+import {
+  readRsaPrivateKeyFile,
   signContentHashJwt,
   SIGNATURE_HASH_ALGORITHM,
 } from "./signing";
@@ -39,9 +51,10 @@ export interface ReleaseCommand {
   format: OutputFormat;
   mandatory: boolean;
   noDuplicateReleaseError: boolean;
+  nonInteractive?: boolean;
   privateKeyPath?: string;
   releaseNotes?: string;
-  rolloutPercentage: number;
+  rolloutPercentage?: number;
   serverUrl?: string;
   targetBinaryVersion: string;
   token?: string;
@@ -61,6 +74,7 @@ type ReleaseDryRunResult = {
     duplicateRelease: "allow" | "block";
     fingerprintMismatch: "allow" | "block";
   };
+  serverCheck?: ServerCheckResult;
   serverUrl: string;
   signing: {
     enabled: boolean;
@@ -75,6 +89,11 @@ type ReleaseDryRunResult = {
     rolloutPercentage: number;
   };
   uploadSkipped: true;
+  warnings?: Array<{
+    code: "promotion-required" | "service-account-required";
+    detail: string;
+    hint?: string;
+  }>;
   zipBytes: number;
 };
 
@@ -90,28 +109,40 @@ export async function executeRelease(
   const privateKeyPem =
     command.privateKeyPath === undefined
       ? undefined
-      : await readPrivateKey(command.privateKeyPath);
+      : await readRsaPrivateKeyFile(command.privateKeyPath);
 
-  // A dry run aimed at a deployment id never talks to the server, so it needs
-  // nothing to authenticate with; every other run does, and must learn that it
-  // has nothing before it sends or asks anything.
+  // A dry run aimed at a deployment id without credentials stays offline (no
+  // network call); when credentials are available, it runs server release-preview.
   const apiTarget: ApiTarget = {
     serverUrl,
     ...(command.token !== undefined ? { token: command.token } : {}),
   };
   let target: ApiTarget | null = null;
   let deploymentId: string;
+  let gateSnapshot: DeploymentGateSnapshot | null = null;
   if ("deploymentId" in command.deployment) {
     deploymentId = command.deployment.deploymentId;
     if (!command.dryRun) {
       await assertCanAuthenticate(deps, apiTarget);
       target = apiTarget;
+    } else if (await hasCredentials(deps, apiTarget)) {
+      target = apiTarget;
     }
   } else {
     await assertCanAuthenticate(deps, apiTarget);
     target = apiTarget;
-    deploymentId = await resolveDeploymentId(deps, target, command.deployment);
+    const resolved = await resolveDeploymentTarget(deps, target, command.deployment);
+    deploymentId = resolved.deploymentId;
+    gateSnapshot = resolved.gateSnapshot;
   }
+
+  // Asked interactively after local validation, auth, and deployment resolution
+  // so invalid bundles or missing sign-in fail before prompting for rollout
+  // (R4 ordering; this means local inspection re-runs on retry, which is fast).
+  if (command.rolloutPercentage === undefined && !command.dryRun && deps.prompt !== undefined) {
+    throw new MissingFlagError("rollout-percentage", "Missing required flag --rollout-percentage");
+  }
+  const rolloutPercentage = command.rolloutPercentage ?? 100;
 
   // Asked before the archive is built: a declined confirmation (or a missing
   // --yes) should not cost a full compression pass.
@@ -123,14 +154,51 @@ export async function executeRelease(
       ["deploymentId", deploymentId],
       ["targetBinaryVersion", command.targetBinaryVersion],
       ["bundle", `${bundle.resolvedPath} (${bundle.payloadPaths.length} files)`],
-      ["rollout", String(command.rolloutPercentage)],
+      ["rollout", String(rolloutPercentage)],
       ["mandatory", String(command.mandatory)],
       ["disabled", String(command.disabled)],
       ["signed", String(privateKeyPem !== undefined)],
     ],
     format: command.format,
+    nonInteractive: command.nonInteractive === true,
     yes: command.yes,
   });
+
+  // Live runs preview before archiving so blockers fail fast before spending
+  // compression time; older servers fall back to client-side gate preflight,
+  // and transient 5xx/network errors degrade to a warning so upload can proceed.
+  if (!command.dryRun && target !== null) {
+    const previewAttempt = await requestReleasePreviewOptional(deps, target, {
+      degradeOnTransientError: true,
+      deploymentId,
+      noDuplicateReleaseError: command.noDuplicateReleaseError,
+      signed: privateKeyPem !== undefined,
+      targetBinaryVersion: command.targetBinaryVersion,
+    });
+    if (previewAttempt.kind === "ok") {
+      const { preview } = previewAttempt;
+      const activeJobWarning = formatActiveJobWarning(preview);
+      if (activeJobWarning !== null) {
+        writeLine(deps.stderr, `Warning: ${activeJobWarning}`);
+      }
+      if (isPreviewBlockedForDeploy(preview)) {
+        throw buildHttpProblemFromReleasePreview(preview, serverUrl);
+      }
+    } else {
+      await checkReleaseGatePreflight(deps, target, {
+        command,
+        deployment: gateSnapshot,
+        deploymentId,
+        fetchDeploymentById: previewAttempt.kind === "unsupported",
+      });
+      if (previewAttempt.kind === "degraded") {
+        writeLine(
+          deps.stderr,
+          `Warning: pre-upload release preview failed (${previewAttempt.message}); continuing with upload.`,
+        );
+      }
+    }
+  }
 
   reportProgress(command, deps, `Archiving ${bundle.resolvedPath}`);
   const { packageHash, zipBytes: bundleZip } = await readBundleZip(bundle);
@@ -150,30 +218,76 @@ export async function executeRelease(
       isMandatory: command.mandatory,
       noDuplicateReleaseError: command.noDuplicateReleaseError,
       releaseNotes: command.releaseNotes,
-      rolloutPercentage: command.rolloutPercentage,
+      rolloutPercentage,
     },
     "allow",
   );
 
   if (command.dryRun || target === null) {
-    return dryRunOutput({
-      bundlePath: bundle.resolvedPath,
-      deploymentId,
-      dryRun: true,
-      fileCount: bundle.payloadPaths.length,
-      fingerprint,
-      packageHash,
-      publicationSafety: safetyPolicy,
-      serverUrl,
-      signing:
-        signature === undefined
-          ? { enabled: false }
-          : { enabled: true, hashAlgorithm: SIGNATURE_HASH_ALGORITHM },
-      targetBinaryVersion: command.targetBinaryVersion,
-      uploadSettings,
-      uploadSkipped: true,
-      zipBytes: bundleZip.byteLength,
-    });
+    let serverCheck: ServerCheckResult;
+    let dryRunGateWarnings: NonNullable<ReleaseDryRunResult["warnings"]> = [];
+
+    if (target === null) {
+      serverCheck = {
+        reason: "no_credentials",
+        status: "skipped",
+      };
+    } else {
+      const previewAttempt = await requestReleasePreviewOptional(deps, target, {
+        deploymentId,
+        noDuplicateReleaseError: command.noDuplicateReleaseError,
+        packageHash,
+        signed: signature !== undefined,
+        targetBinaryVersion: command.targetBinaryVersion,
+      });
+      if (previewAttempt.kind === "ok") {
+        serverCheck = previewAttempt.preview;
+        const activeJobWarning = formatActiveJobWarning(previewAttempt.preview);
+        if (activeJobWarning !== null) {
+          writeLine(deps.stderr, `Warning: ${activeJobWarning}`);
+        }
+      } else {
+        serverCheck = {
+          reason: "unsupported_server",
+          status: "skipped",
+        };
+        dryRunGateWarnings = await checkReleaseGatePreflight(deps, target, {
+          command,
+          deployment: gateSnapshot,
+          deploymentId,
+          fetchDeploymentById: true,
+        });
+      }
+    }
+
+    const blocked =
+      (isServerCheckPreview(serverCheck) &&
+        isPreviewBlockedForDeploy(serverCheck)) ||
+      dryRunGateWarnings.length > 0;
+
+    return dryRunOutput(
+      {
+        bundlePath: bundle.resolvedPath,
+        deploymentId,
+        dryRun: true,
+        fileCount: bundle.payloadPaths.length,
+        fingerprint,
+        packageHash,
+        publicationSafety: safetyPolicy,
+        serverCheck,
+        serverUrl,
+        signing:
+          signature === undefined
+            ? { enabled: false }
+            : { enabled: true, hashAlgorithm: SIGNATURE_HASH_ALGORITHM },
+        targetBinaryVersion: command.targetBinaryVersion,
+        uploadSettings,
+        uploadSkipped: true,
+        ...(dryRunGateWarnings.length > 0 ? { warnings: dryRunGateWarnings } : {}),
+        zipBytes: bundleZip.byteLength,
+      },
+      blocked,
+    );
   }
 
   reportProgress(
@@ -216,25 +330,6 @@ export async function executeRelease(
       `next:         \`${CLI_NAME} release inspect --release-id ${id} --wait\` reports when it is published`,
     ],
   );
-}
-
-async function readPrivateKey(privateKeyPath: string): Promise<Buffer> {
-  const resolvedPath = path.resolve(privateKeyPath);
-
-  let privateKeyPem: Buffer;
-  try {
-    privateKeyPem = await fs.readFile(resolvedPath);
-  } catch (error) {
-    throw new UsageError(
-      `private key file could not be read: ${resolvedPath}${
-        error instanceof Error ? ` (${error.message})` : ""
-      }`,
-    );
-  }
-
-  // Parsed now, only to reject a bad key before the confirmation prompt.
-  loadRsaPrivateKey(privateKeyPem);
-  return privateKeyPem;
 }
 
 async function uploadRelease(
@@ -350,8 +445,32 @@ function reportProgress(
   }
 }
 
-function dryRunOutput(result: ReleaseDryRunResult): CommandOutput {
+function dryRunOutput(
+  result: ReleaseDryRunResult,
+  blocked: boolean,
+): CommandOutput {
+  const { serverCheck, warnings, ...recordFields } = result;
+  const serverCheckSummary = isServerCheckPreview(serverCheck)
+    ? !serverCheck.can_deploy
+      ? `blocked (${serverCheck.deploy_blocker_reason ?? "cannot deploy"})`
+      : serverCheck.eligible
+        ? `eligible (${serverCheck.summary_reason})`
+        : `blocked (${serverCheck.summary_reason})`
+    : serverCheck !== undefined
+      ? `skipped (${serverCheck.reason})`
+      : undefined;
+  const displayRecord = {
+    ...recordFields,
+    ...(serverCheckSummary !== undefined
+      ? { serverCheckStatus: serverCheckSummary }
+      : {}),
+    ...(warnings && warnings.length > 0
+      ? { warning: warnings.map((warning) => warning.detail).join(" | ") }
+      : {}),
+  };
+
   return {
+    ...(blocked ? { exitCode: 1 } : {}),
     fields: [
       ["server", "serverUrl"],
       ["deployment id", "deploymentId"],
@@ -370,12 +489,171 @@ function dryRunOutput(result: ReleaseDryRunResult): CommandOutput {
       // Not a fingerprint of anything — see fingerprint.ts. Shown because it is sent.
       ["fingerprint field", "fingerprint"],
       ["fingerprint mismatch", "publicationSafety.fingerprintMismatch"],
+      ["server check", "serverCheckStatus"],
       ["dry run", "dryRun"],
       ["upload skipped", "uploadSkipped"],
+      ["warning", "warning"],
     ],
     json: result,
     kind: "record",
-    record: result,
-    title: "Dry run — nothing was uploaded.",
+    record: displayRecord,
+    title: blocked
+      ? "Dry run blocked — nothing was uploaded."
+      : "Dry run — nothing was uploaded.",
   };
+}
+
+async function checkReleaseGatePreflight(
+  deps: CliDeps,
+  target: ApiTarget,
+  input: {
+    command: ReleaseCommand;
+    deployment: DeploymentGateSnapshot | null;
+    deploymentId: string;
+    fetchDeploymentById?: boolean;
+  },
+): Promise<NonNullable<ReleaseDryRunResult["warnings"]>> {
+  const snapshot =
+    input.deployment ??
+    (input.fetchDeploymentById === true
+      ? await loadDeploymentGateSnapshotBestEffort(deps, target, input.deploymentId)
+      : null);
+  if (snapshot === null) {
+    return [];
+  }
+
+  if (snapshot.requirePromotion === true) {
+    const label = snapshot.name ? `deployment "${snapshot.name}"` : "this deployment";
+    return handlePreflightViolation(
+      {
+        deployment_id: snapshot.id,
+        ...(snapshot.name !== undefined ? { deployment_name: snapshot.name } : {}),
+        detail: `${label} requires promotion; publish to another deployment first and promote it here`,
+        reason: "promotion_required",
+        status: 403,
+        title: "Promotion required",
+        type: "https://codemagic.io/patch/errors/promotion-required",
+      },
+      "promotion-required",
+      input.command,
+      deps,
+      target.serverUrl,
+    );
+  }
+
+  if (snapshot.requireServiceAccount === true && snapshot.teamId !== undefined) {
+    const ownerTeamId = await loadCallerOwnerTeamIdBestEffort(deps, target);
+    if (ownerTeamId.known && ownerTeamId.value !== snapshot.teamId) {
+      const label = snapshot.name ? `deployment "${snapshot.name}"` : "this deployment";
+      return handlePreflightViolation(
+        {
+          deployment_id: snapshot.id,
+          ...(snapshot.name !== undefined ? { deployment_name: snapshot.name } : {}),
+          detail: `${label} only accepts releases from a team service account; personal sessions and personal API tokens are refused`,
+          reason: "service_account_required",
+          status: 403,
+          title: "Service account required",
+          type: "https://codemagic.io/patch/errors/service-account-required",
+        },
+        "service-account-required",
+        input.command,
+        deps,
+        target.serverUrl,
+      );
+    }
+  }
+
+  return [];
+}
+
+function handlePreflightViolation(
+  problem: ProblemDetails,
+  code: "promotion-required" | "service-account-required",
+  command: ReleaseCommand,
+  deps: CliDeps,
+  serverUrl: string,
+): NonNullable<ReleaseDryRunResult["warnings"]> {
+  if (!command.dryRun) {
+    throw new HttpProblemError(problem, 403, serverUrl);
+  }
+
+  const enriched = withServerProblemHint(problem);
+  const hint = typeof enriched.hint === "string" ? enriched.hint : undefined;
+  const rawDetail = (problem.detail ?? code).replace(/\.$/, "");
+  const baseDetail = `A live upload would be refused: ${rawDetail}.`;
+  const detail = hint ? `${baseDetail} ${hint}` : baseDetail;
+  reportProgress(command, deps, `Warning: ${detail}`);
+
+  return [
+    {
+      code,
+      detail,
+      ...(hint !== undefined ? { hint } : {}),
+    },
+  ];
+}
+
+async function loadDeploymentGateSnapshotBestEffort(
+  deps: CliDeps,
+  target: ApiTarget,
+  deploymentId: string,
+): Promise<DeploymentGateSnapshot | null> {
+  try {
+    const response = await authenticatedRequest(
+      deps,
+      target,
+      `/v1/deployments/${encodeURIComponent(deploymentId)}`,
+      { method: "GET" },
+    );
+    if (!isRecord(response)) {
+      return null;
+    }
+    return extractDeploymentGateSnapshot(response.deployment);
+  } catch (error) {
+    if (error instanceof HttpProblemError) {
+      const suffix = getProblemTypeSuffix(error.problem.type);
+      if (
+        error.responseStatus === 401 ||
+        suffix === "authentication-required" ||
+        suffix === "account-disabled"
+      ) {
+        throw error;
+      }
+    }
+    return null;
+  }
+}
+
+async function loadCallerOwnerTeamIdBestEffort(
+  deps: CliDeps,
+  target: ApiTarget,
+): Promise<{ known: false } | { known: true; value: string | null }> {
+  try {
+    const response = await authenticatedRequest(deps, target, "/v1/users/me", {
+      method: "GET",
+    });
+    if (!isRecord(response) || !isRecord(response.user)) {
+      return { known: false };
+    }
+    const user = response.user;
+    if (!("owner_team_id" in user)) {
+      return { known: false };
+    }
+    if (user.owner_team_id === null || typeof user.owner_team_id === "string") {
+      return { known: true, value: user.owner_team_id };
+    }
+    return { known: false };
+  } catch (error) {
+    if (error instanceof HttpProblemError) {
+      const suffix = getProblemTypeSuffix(error.problem.type);
+      if (
+        error.responseStatus === 401 ||
+        suffix === "authentication-required" ||
+        suffix === "account-disabled"
+      ) {
+        throw error;
+      }
+    }
+    return { known: false };
+  }
 }

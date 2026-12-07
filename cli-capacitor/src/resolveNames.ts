@@ -14,7 +14,7 @@ import {
   type AuthenticatedRequestDeps,
 } from "./authenticatedRequest";
 import { CLI_NAME } from "./branding";
-import { UsageError } from "./errors";
+import { MissingFlagError, UsageError } from "./errors";
 import { isRecord } from "./output";
 
 export type AppSelector = { appId: string } | { app: string; team?: string };
@@ -87,12 +87,61 @@ async function resolveApp(
   return app;
 }
 
+export type DeploymentGateSnapshot = {
+  id: string;
+  name?: string;
+  requirePromotion?: boolean;
+  requireServiceAccount?: boolean;
+  teamId?: string;
+};
+
+export function extractDeploymentGateSnapshot(
+  record: unknown,
+): DeploymentGateSnapshot | null {
+  if (!isRecord(record) || typeof record.id !== "string" || record.id.length === 0) {
+    return null;
+  }
+
+  return {
+    id: record.id,
+    ...(typeof record.name === "string" && record.name.length > 0
+      ? { name: record.name }
+      : {}),
+    ...(typeof record.require_promotion === "boolean"
+      ? { requirePromotion: record.require_promotion }
+      : {}),
+    ...(typeof record.require_service_account === "boolean"
+      ? { requireServiceAccount: record.require_service_account }
+      : {}),
+    ...(typeof record.team_id === "string" && record.team_id.length > 0
+      ? { teamId: record.team_id }
+      : {}),
+  };
+}
+
 export async function resolveDeploymentId(
   deps: AuthenticatedRequestDeps,
   target: ApiTarget,
   selector: DeploymentSelector,
 ): Promise<string> {
   return (await resolveDeploymentAndApp(deps, target, selector, { appById: false })).deploymentId;
+}
+
+export async function resolveDeploymentTarget(
+  deps: AuthenticatedRequestDeps,
+  target: ApiTarget,
+  selector: DeploymentSelector,
+): Promise<{
+  deploymentId: string;
+  gateSnapshot: DeploymentGateSnapshot | null;
+}> {
+  const resolved = await resolveDeploymentAndApp(deps, target, selector, {
+    appById: false,
+  });
+  return {
+    deploymentId: resolved.deploymentId,
+    gateSnapshot: resolved.gateSnapshot,
+  };
 }
 
 /**
@@ -105,21 +154,26 @@ export async function resolveDeploymentAndApp(
   target: ApiTarget,
   selector: DeploymentSelector,
   options: { appById: boolean } = { appById: true },
-): Promise<{ app: SelectedApp | null; deploymentId: string }> {
+): Promise<{
+  app: SelectedApp | null;
+  deploymentId: string;
+  gateSnapshot: DeploymentGateSnapshot | null;
+}> {
   if ("deploymentId" in selector) {
-    return { app: null, deploymentId: selector.deploymentId };
+    return { app: null, deploymentId: selector.deploymentId, gateSnapshot: null };
   }
 
   const app =
     options.appById && "appId" in selector.app
       ? await readApp(deps, target, selector.app.appId)
       : await resolveApp(deps, target, selector.app);
-  const deployments = await requestNamedResources(
+  const response = await authenticatedRequest(
     deps,
     target,
     `/v1/apps/${encodeURIComponent(app.id)}/deployments`,
-    "deployments",
+    { method: "GET" },
   );
+  const deployments = parseNamedResources(response, "deployments");
   const deployment = matchNamedResource(
     deployments,
     selector.deployment,
@@ -137,9 +191,18 @@ export async function resolveDeploymentAndApp(
     );
   }
 
+  const rawDeployments =
+    isRecord(response) && Array.isArray(response.deployments)
+      ? response.deployments
+      : [];
+  const rawMatch = rawDeployments.find(
+    (entry) => isRecord(entry) && entry.id === deployment.id,
+  );
+
   return {
     app: { id: app.id, name: app.name, platform: readPlatform(app) },
     deploymentId: deployment.id,
+    gateSnapshot: extractDeploymentGateSnapshot(rawMatch),
   };
 }
 
@@ -274,12 +337,14 @@ async function resolveTeam(
     );
   }
 
-  throw new UsageError(
+  throw new MissingFlagError(
+    "team",
     [
       `The server has ${teams.length} teams and no team was selected.`,
       `Available teams: ${formatNamedResources(teams)}`,
       `Next: pass --team <name or id> (\`${CLI_NAME} team list\` shows them), or select the resource directly by id.`,
     ].join("\n"),
+    { teams },
   );
 }
 
@@ -293,6 +358,13 @@ async function requestNamedResources(
     method: "GET",
   });
 
+  return parseNamedResources(response, wrapperKey);
+}
+
+function parseNamedResources(
+  response: unknown,
+  wrapperKey: "apps" | "deployments" | "teams",
+): NamedResource[] {
   if (!isRecord(response) || !Array.isArray(response[wrapperKey])) {
     throw new Error(
       `Malformed ${wrapperKey} response: expected { "${wrapperKey}": [{ "id": string, "name": string }] }`,

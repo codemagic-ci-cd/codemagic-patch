@@ -15,11 +15,22 @@ export function releaseInspectWaitCommand(releaseId: string): string {
  * `--format json` carries it as `error.hint`.
  */
 export function deriveProblemHint(problem: ProblemDetails): string | null {
+  if (problem.reason === "promotion_required") {
+    return promotionRequiredHint(problem);
+  }
+  if (problem.reason === "service_account_required") {
+    return serviceAccountRequiredHint(problem);
+  }
+
   switch (getProblemTypeSuffix(problem.type)) {
     case "active-release-job":
       return activeReleaseJobHint(problem);
     case "release-conflict":
       return ACTIVE_ROLLOUT_HINT;
+    case "promotion-required":
+      return promotionRequiredHint(problem);
+    case "service-account-required":
+      return serviceAccountRequiredHint(problem);
     case "binary-version-conflict":
       return problem.reason === "platform_differs" ? otherPlatformHint(problem) : null;
     case "last-owner":
@@ -35,6 +46,26 @@ const ACTIVE_ROLLOUT_HINT = [
   "or stop it with `cmpatch release disable --release-id <release-id>`, then retry this command.",
   "`cmpatch release list` for this deployment shows which release is rolling out.",
 ].join(" ");
+
+function promotionRequiredHint(problem: ProblemDetails): string {
+  const deploymentName = readString(problem, "deployment_name");
+  const target = deploymentName ?? "<deployment>";
+  return [
+    `Team policy protects ${deploymentName ? `"${deploymentName}"` : "this deployment"} (require_promotion=true): direct uploads are disabled.`,
+    `Publish to another deployment first (for example Staging), then promote it with \`cmpatch release promote --source-deployment Staging --dest-deployment ${target}\`.`,
+    `Inspect policy with \`cmpatch deployment setting --deployment ${target}\`.`,
+  ].join(" ");
+}
+
+function serviceAccountRequiredHint(problem: ProblemDetails): string {
+  const deploymentName = readString(problem, "deployment_name");
+  const target = deploymentName ?? "<deployment>";
+  return [
+    `Team policy protects ${deploymentName ? `"${deploymentName}"` : "this deployment"} (require_service_account=true): only a team service account may publish or promote here.`,
+    "Run this release from CI using your team's service-account token, or ask a team admin to review the deployment policy.",
+    `Check your active identity with \`cmpatch whoami\` and policy with \`cmpatch deployment setting --deployment ${target}\`.`,
+  ].join(" ");
+}
 
 /** The deployment holds a registered build of the other platform; `--force` does not lift that. */
 function otherPlatformHint(problem: ProblemDetails): string {

@@ -1,5 +1,7 @@
 ---
-title: Migrating from Expo Updates
+title: 'Migrate from Expo Updates (EAS) to self-hosted OTA'
+sidebar_label: Migrating from Expo Updates
+pagination_label: Migrating from Expo Updates
 description: Move from Expo Updates or EAS Update to Codemagic Patch.
 llmsDescription: >-
   Expo Updates/EAS to Patch: local eval PoC on your app, then SDK swap and
@@ -10,7 +12,7 @@ sidebar_custom_props:
 
 # Migrating from Expo Updates
 
-This guide covers moving from [Expo Updates](https://docs.expo.dev/versions/latest/sdk/updates/) / EAS Update to Codemagic Patch. You can keep EAS Build for native binaries if you want; only the update delivery layer changes. Start against the [local evaluation stack](/docs/) with your own app before provisioning domains. For trade-offs, see [How Patch compares](/docs/introduction/comparison#vs-expo-updates).
+This guide covers moving from [Expo Updates](https://docs.expo.dev/versions/latest/sdk/updates/) / EAS Update to Codemagic Patch. You can keep EAS Build for native binaries if you want; only the update delivery layer changes. Start against the [local evaluation stack](/docs/local-quickstart) with your own app before provisioning domains. For trade-offs, see [How Patch compares](/docs/introduction/comparison#vs-expo-updates).
 
 Patch is designed to be simple to self-host, but if you would prefer us to host it then email [sales@codemagic.io](mailto:sales@codemagic.io).
 
@@ -162,12 +164,12 @@ cmpatch release-react \
 
 Confirm the update on the binary you built in step 2 (check / relaunch, same loop as the [on-device demo](/docs/local-quickstart#3-watch-an-update-apply-on-device-demo)). That is enough to decide whether a production install is worth it.
 
-When you cut over for real, install the CLI against your production API and create a CI token:
+When you cut over for real, install the CLI against your production API and provision a team service account for CI (or create a personal token with `cmpatch token create --name ci` if [release gates](/docs/using-patch/release-gates) are not enabled):
 
 ```bash
 npm install -g @codemagic/patch-cli
 cmpatch init      # re-run in the project to point it at the production server
-cmpatch token create --name ci
+cmpatch member provision --email ci-bot@example.com --role developer
 ```
 
 Replace `eas update` (or EAS Update workflow steps) with the same `release-react` command, pointed at your production server URL. `release-react` bundles JS, resolves a target binary version, and uploads in one step, similar in role to `eas update` plus local bundling. See [CI integration](/docs/using-patch/ci-integration).

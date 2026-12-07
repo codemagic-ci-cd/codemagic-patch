@@ -4,6 +4,7 @@ import type {
 } from "../app/telemetryReport";
 import { formatUtcDay } from "../domain";
 import type { RuntimeLogger } from "./logger";
+import { createRecurringTask } from "./recurringTask";
 
 export interface TelemetryReportTimer {
   start(): void;
@@ -47,26 +48,9 @@ export function createTelemetryReportTimer(
   const { logger, reporter } = options;
   const now = options.now ?? Date.now;
   const random = options.random ?? Math.random;
-  const tickMs = options.tickMs ?? DEFAULT_TICK_MS;
-  const initialDelayMs =
-    options.initialDelayMs ??
-    MIN_INITIAL_DELAY_MS +
-      Math.floor(random() * (MAX_INITIAL_DELAY_MS - MIN_INITIAL_DELAY_MS));
-
-  let initialTimer: ReturnType<typeof setTimeout> | undefined;
-  let intervalTimer: ReturnType<typeof setInterval> | undefined;
-  let inflight: Promise<void> | null = null;
   let lastSentDay: string | null = null;
   let notBefore = 0;
   let disabled = false;
-  let stopping = false;
-
-  const clearTimers = (): void => {
-    clearTimeout(initialTimer);
-    clearInterval(intervalTimer);
-    initialTimer = undefined;
-    intervalTimer = undefined;
-  };
 
   const settle = (today: string, result: TelemetryReportResult): void => {
     switch (result.outcome) {
@@ -79,7 +63,6 @@ export function createTelemetryReportTimer(
         break;
       case "gone":
         disabled = true;
-        clearTimers();
         break;
       case "failed":
         // Nothing to remember: the next tick simply tries again.
@@ -87,51 +70,30 @@ export function createTelemetryReportTimer(
     }
   };
 
-  const tick = (): void => {
-    if (inflight || stopping || disabled) {
-      return;
-    }
-    const startedAt = now();
-    const today = formatUtcDay(new Date(startedAt));
-    if (lastSentDay === today || startedAt < notBefore) {
-      return;
-    }
-
-    inflight = reporter
-      .report()
-      .then(
-        (result) => {
-          settle(today, result);
-        },
-        (error: unknown) => {
-          // The reporter resolves every failure into an outcome; a rejection
-          // here is a bug, and it still must not take the timer down.
-          logger.warn(
-            { err: error, event: "telemetry.report_failed", outcome: "failed", reason: "unexpected" },
-            "usage report attempt threw; the next tick retries",
-          );
-        },
-      )
-      .finally(() => {
-        inflight = null;
-      });
-  };
-
-  return {
-    start() {
-      if (initialTimer || intervalTimer || stopping || disabled) {
+  return createRecurringTask({
+    initialDelayMs:
+      options.initialDelayMs ??
+      MIN_INITIAL_DELAY_MS +
+        Math.floor(random() * (MAX_INITIAL_DELAY_MS - MIN_INITIAL_DELAY_MS)),
+    intervalMs: options.tickMs ?? DEFAULT_TICK_MS,
+    logger,
+    name: "telemetry",
+    onError(error) {
+      // The reporter resolves every failure into an outcome; a rejection
+      // here is a bug, and it still must not take the timer down.
+      logger.warn(
+        { err: error, event: "telemetry.report_failed", outcome: "failed", reason: "unexpected" },
+        "usage report attempt threw; the next tick retries",
+      );
+    },
+    async run() {
+      const startedAt = now();
+      const today = formatUtcDay(new Date(startedAt));
+      if (disabled || lastSentDay === today || startedAt < notBefore) {
         return;
       }
-      initialTimer = setTimeout(tick, initialDelayMs);
-      initialTimer.unref();
-      intervalTimer = setInterval(tick, tickMs);
-      intervalTimer.unref();
-    },
 
-    async stop() {
-      stopping = true;
-      clearTimers();
-      await inflight;
+      settle(today, await reporter.report());
     },
-  };
+  });
 }

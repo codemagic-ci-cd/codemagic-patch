@@ -265,6 +265,10 @@ export interface Deployment {
   deploymentKey: string;
   /** Opt-in crash-rollback-rate policy; defaults fill omitted fields. */
   autoDisable: AutoDisablePolicy;
+  /** When true, direct release creation is refused; releases must arrive via promote. */
+  requirePromotion: boolean;
+  /** When true, create and promote require a service account owned by this deployment's team. */
+  requireServiceAccount: boolean;
   createdAt: Date;
   updatedAt: Date;
 }

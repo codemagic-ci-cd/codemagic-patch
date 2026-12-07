@@ -769,3 +769,183 @@ export function parsePaginationQuery(query: PaginationQuery):
 function isReleasePatchBody(value: unknown): value is ReleasePatchBody {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
+
+export interface ParsedReleasePreviewInput {
+  blockOnFingerprintMismatch: boolean;
+  fingerprint: string | null;
+  fingerprintEngine: string | null;
+  noDuplicateReleaseError: boolean;
+  packageHash: string | null;
+  platform: AppPlatform | null;
+  signed: boolean;
+  targetBinaryVersion: string | null;
+}
+
+export function parseReleasePreviewInput(body: unknown):
+  | {
+      kind: "error";
+      problem: ProblemDetails;
+    }
+  | {
+      kind: "success";
+      value: ParsedReleasePreviewInput;
+    } {
+  if (body !== undefined && !isJsonObject(body)) {
+    return {
+      kind: "error",
+      problem: validationProblem("release preview request body must be a JSON object", [
+        fieldError("body", "invalid_type", "body must be a JSON object"),
+      ]),
+    };
+  }
+
+  const record = body ?? {};
+
+  let targetBinaryVersion: string | null = null;
+  if (
+    record.target_binary_version !== undefined &&
+    record.target_binary_version !== null
+  ) {
+    if (typeof record.target_binary_version !== "string") {
+      return {
+        kind: "error",
+        problem: singleFieldValidationProblem(
+          INVALID_BINARY_VERSION_ERROR,
+          "target_binary_version",
+          "invalid_type",
+        ),
+      };
+    }
+    if (!isValidBinaryVersion(record.target_binary_version)) {
+      return {
+        kind: "error",
+        problem: singleFieldValidationProblem(
+          INVALID_BINARY_VERSION_ERROR,
+          "target_binary_version",
+          "invalid_format",
+        ),
+      };
+    }
+    targetBinaryVersion = record.target_binary_version;
+  }
+
+  const platform = parseOptionalAppPlatform(record.platform, "platform");
+  if (platform.kind === "error") {
+    return platform;
+  }
+
+  let fingerprint: string | null = null;
+  if (record.fingerprint !== undefined && record.fingerprint !== null) {
+    if (
+      typeof record.fingerprint !== "string" ||
+      record.fingerprint.trim().length === 0
+    ) {
+      return {
+        kind: "error",
+        problem: singleFieldValidationProblem(
+          "fingerprint must be a non-empty string or null",
+          "fingerprint",
+          typeof record.fingerprint === "string" ? "invalid_value" : "invalid_type",
+        ),
+      };
+    }
+    fingerprint = record.fingerprint.trim();
+  }
+
+  let fingerprintEngine: string | null = null;
+  if (
+    record.fingerprint_engine !== undefined &&
+    record.fingerprint_engine !== null
+  ) {
+    if (
+      typeof record.fingerprint_engine !== "string" ||
+      record.fingerprint_engine.trim().length === 0
+    ) {
+      return {
+        kind: "error",
+        problem: singleFieldValidationProblem(
+          "fingerprint_engine must be a non-empty string or null",
+          "fingerprint_engine",
+          typeof record.fingerprint_engine === "string"
+            ? "invalid_value"
+            : "invalid_type",
+        ),
+      };
+    }
+    fingerprintEngine = record.fingerprint_engine.trim();
+  }
+
+  if (record.signed !== undefined && typeof record.signed !== "boolean") {
+    return {
+      kind: "error",
+      problem: singleFieldValidationProblem(
+        "signed must be a boolean",
+        "signed",
+        "invalid_type",
+      ),
+    };
+  }
+
+  if (
+    record.block_on_fingerprint_mismatch !== undefined &&
+    typeof record.block_on_fingerprint_mismatch !== "boolean"
+  ) {
+    return {
+      kind: "error",
+      problem: singleFieldValidationProblem(
+        INVALID_RELEASE_BLOCK_ON_FINGERPRINT_MISMATCH_ERROR,
+        "block_on_fingerprint_mismatch",
+        "invalid_type",
+      ),
+    };
+  }
+
+  if (
+    record.no_duplicate_release_error !== undefined &&
+    typeof record.no_duplicate_release_error !== "boolean"
+  ) {
+    return {
+      kind: "error",
+      problem: singleFieldValidationProblem(
+        "no_duplicate_release_error must be a boolean",
+        "no_duplicate_release_error",
+        "invalid_type",
+      ),
+    };
+  }
+
+  let packageHash: string | null = null;
+  if (record.package_hash !== undefined && record.package_hash !== null) {
+    if (
+      typeof record.package_hash !== "string" ||
+      record.package_hash.trim().length === 0
+    ) {
+      return {
+        kind: "error",
+        problem: singleFieldValidationProblem(
+          "package_hash must be a non-empty string or null",
+          "package_hash",
+          typeof record.package_hash === "string"
+            ? "invalid_value"
+            : "invalid_type",
+        ),
+      };
+    }
+    packageHash = record.package_hash.trim();
+  }
+
+  return {
+    kind: "success",
+    value: {
+      blockOnFingerprintMismatch:
+        record.block_on_fingerprint_mismatch ?? false,
+      fingerprint,
+      fingerprintEngine,
+      noDuplicateReleaseError: record.no_duplicate_release_error ?? false,
+      packageHash,
+      platform: platform.value,
+      signed: record.signed ?? false,
+      targetBinaryVersion,
+    },
+  };
+}

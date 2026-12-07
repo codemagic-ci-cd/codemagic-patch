@@ -267,6 +267,8 @@ export type DeploymentSettingCommand = {
   autoDisableWarningThreshold?: number | null;
   deployment: DeploymentSelector;
   kind: "deployment-setting";
+  requirePromotion?: boolean;
+  requireServiceAccount?: boolean;
   serverUrl: string;
   token?: string;
 };
@@ -862,6 +864,8 @@ export type DeploymentCreateCommand = {
   app: AppSelector;
   kind: "deployment-create";
   name: string;
+  requirePromotion?: boolean;
+  requireServiceAccount?: boolean;
   serverUrl: string;
   token?: string;
 };
@@ -989,6 +993,27 @@ export type ReleasePromoteCommand = {
   yes?: true;
 };
 
+export type ReleaseCheckCommand = {
+  allowFingerprintMismatch?: true;
+  buildConfigurationName?: string;
+  deployment: DeploymentSelector;
+  gradleFile?: string;
+  kind: "release-check";
+  machineOutput?: true;
+  nativeOnly?: true;
+  platform?: "android" | "ios";
+  platformSource?: "config" | "flag";
+  plistFile?: string;
+  plistFilePrefix?: string;
+  privateKeyPath?: string;
+  projectRoot?: string;
+  serverUrl: string;
+  targetBinaryVersion?: string;
+  token?: string;
+  xcodeProjectFile?: string;
+  xcodeTargetName?: string;
+};
+
 export type ReleaseRollbackCommand = {
   expectedTargetReleaseId?: string;
   dryRun?: true;
@@ -1091,7 +1116,6 @@ export type CliCommand =
   | AppListCommand
   | AppRenameCommand
   | AppSettingCommand
-  | DeploymentSettingCommand
   | AppShowCommand
   | AppRemoveCommand
   | AppTransferCommand
@@ -1111,6 +1135,7 @@ export type CliCommand =
   | DeploymentFailureEventsCommand
   | DeploymentRenameCommand
   | DeploymentRemoveCommand
+  | DeploymentSettingCommand
   | DebugCommand
   | DemoCommand
   | DoctorCommand
@@ -1134,6 +1159,7 @@ export type CliCommand =
   | ReleaseFailureEventsCommand
   | ReleasePatchCommand
   | ReleasePromoteCommand
+  | ReleaseCheckCommand
   | ReleaseRollbackCommand
   | ReleaseShowCommand
   | TokenCreateCommand
@@ -1179,20 +1205,29 @@ export type PromptableFlag =
   | "app"
   | "bundlePath"
   | "bundler"
+  | "code"
+  | "deliveryId"
   | "deployment"
   | "destDeployment"
   | "email"
   | "fromRole"
   | "githubHandle"
+  | "invitationId"
   | "label"
   | "name"
   | "newName"
+  | "noCode"
   | "platform"
+  | "reason"
   | "role"
   | "rolloutPercentage"
   | "serverUrl"
   | "sourceDeployment"
-  | "team";
+  | "targetBinaryVersion"
+  | "team"
+  | "tokenId"
+  | "url"
+  | "webhookId";
 
 export type ParseCliResult =
   | { command: CliCommand; ok: true }

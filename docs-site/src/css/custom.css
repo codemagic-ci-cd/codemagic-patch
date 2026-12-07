@@ -491,6 +491,14 @@ html.docs-doc-id-roadmap [class*="sidebarViewport"] {
   color: var(--cm-blue);
 }
 
+/* Screenshots on white pages need an edge */
+.theme-doc-markdown .docs-screenshot {
+  display: block;
+  max-width: 100%;
+  border: 1px solid var(--cm-grey-l);
+  border-radius: var(--cm-docs-radius);
+}
+
 /* Inline code */
 .markdown code {
   border: 1px solid var(--cm-grey-l);

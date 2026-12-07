@@ -792,6 +792,40 @@ export function registerManagementRoutes(
     },
   );
 
+  controlPlane.get<{ Params: DeploymentParams }>(
+    "/deployments/:deploymentId",
+    async (request, reply) => {
+      if (!options.deploymentReadHandler) {
+        return sendProblem(reply, createManagementNotEnabledProblem());
+      }
+
+      const authorization = await authorizeResourceAccess(
+        options.authorizationService,
+        request.controlPlanePrincipal,
+        "app.read",
+        () =>
+          options.authorizationService!.resolveDeploymentScope(
+            request.params.deploymentId,
+          ),
+        createDeploymentNotFoundProblem(),
+      );
+      if (authorization.kind === "error") {
+        return sendProblem(reply, authorization.problem);
+      }
+
+      const result = await options.deploymentReadHandler(
+        request.params.deploymentId,
+      );
+      if (result.outcome === "found") {
+        return {
+          deployment: toDeploymentWire(result.deployment),
+        };
+      }
+
+      return sendProblem(reply, createDeploymentNotFoundProblem());
+    },
+  );
+
   controlPlane.patch<{
     Body: DeploymentUpdateBody;
     Params: DeploymentParams;

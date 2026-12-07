@@ -1,21 +1,35 @@
+import { TOKEN_ENV } from "./api";
 import { parseCliArgs } from "./args";
 import { CLI_NAME } from "./branding";
 import {
   type CommandDefinition,
   type FlagValues,
   FORMAT_FLAG,
+  readBoolean,
   readRequestedFormat,
+  validateDeclaredStringFlags,
 } from "./command";
+import { canPrompt } from "./confirm";
 import { createDefaultDeps, type CliDeps } from "./deps";
 import {
   attributeUsageError,
   DeclinedError,
+  MissingFlagError,
+  NotSignedInError,
   PromptAbortError,
   StoredAuthenticationError,
   UsageError,
   ValidationError,
+  type PromptableFlag,
 } from "./errors";
 import { renderHelp } from "./help";
+import {
+  formatUsingLine,
+  resolveMissingFlag,
+  stripTokenOption,
+  type ResolvedAnswers,
+} from "./interactiveFlags";
+import { executeLogin } from "./login";
 import {
   type OutputFormat,
   renderProblemDetails,
@@ -25,6 +39,7 @@ import {
 import {
   BinaryVersionConflictError,
   exitCodeForProblemDetails,
+  getProblemTypeSuffix,
   HttpProblemError,
   METRICS_READ_TIMEOUT_MESSAGE,
   METRICS_READ_TIMEOUT_REASON,
@@ -33,6 +48,7 @@ import {
 import { commandName } from "./registry";
 import { renderOutput } from "./render";
 import { withServerProblemHint } from "./serverProblemHints";
+import { writeGitHubStarNotice } from "./starNotice";
 import { writeUpdateNotice } from "./updateNotice";
 import { getCliVersion } from "./version";
 
@@ -76,7 +92,8 @@ async function runCommandLine(argv: string[], deps: CliDeps): Promise<number> {
         let format: OutputFormat = "text";
         try {
           format = resolveOutputFormat(parsed.definition, parsed.values, deps);
-          return await runCommand(parsed.definition, parsed.values, format, deps);
+          validateDeclaredStringFlags(parsed.definition, parsed.values);
+          return await runCommand(argv, parsed.definition, parsed.values, format, deps);
         } catch (error) {
           // A usage error the command itself raised (a flag it reads, a bundle
           // it rejects) is as much its own as a flag the parser rejected.
@@ -104,17 +121,226 @@ function resolveOutputFormat(
     : "text";
 }
 
+function isMachineOutputRun(
+  definition: CommandDefinition,
+  format: OutputFormat,
+  deps: CliDeps,
+): boolean {
+  if (format === "json") {
+    return true;
+  }
+
+  // Commands without `--format` (login, logout) still suppress interactive flag
+  // resolution when stdout is piped, matching cmpatch's machine-output rule.
+  return !definition.flags.includes(FORMAT_FLAG) && deps.stdout.isTTY !== true;
+}
+
 async function runCommand(
+  argv: string[],
   definition: CommandDefinition,
   values: FlagValues,
   format: OutputFormat,
   deps: CliDeps,
 ): Promise<number> {
-  const output = await definition.run(values, deps);
-  if (output !== undefined) {
-    deps.stdout.write(renderOutput(output, format));
+  const cmd = commandName(definition);
+  const nonInteractive = readBoolean(values, "non-interactive");
+  const declinesInteraction = nonInteractive || readBoolean(values, "yes");
+  const machineOutput = isMachineOutputRun(definition, format, deps);
+  const canResolve =
+    !declinesInteraction &&
+    !machineOutput &&
+    canPrompt(deps, false) &&
+    deps.prompt !== undefined;
+  const canOfferLogin =
+    canResolve && cmd !== "login" && cmd !== "logout";
+
+  let currentValues: FlagValues = { ...values };
+  let replayArgv: string[] = [...argv];
+  const resolvedAnswers: ResolvedAnswers = {};
+  const asked = new Set<PromptableFlag>();
+  let announced = false;
+  let signedIn = false;
+
+  const announceResolvedFlags = (): void => {
+    if (announced) {
+      return;
+    }
+    const line = formatUsingLine(replayArgv, resolvedAnswers);
+    if (line !== null) {
+      writeLine(deps.stderr, line);
+    }
+    announced = true;
+  };
+
+  // Withdraw `prompt` from execution whenever resolution is disallowed so
+  // optional interactive prompts (such as `--rollout-percentage`) fall back to
+  // their deterministic defaults instead of throwing MissingFlagError. `login`
+  // keeps its own prompt when interactive.
+  const runDeps: CliDeps = {
+    ...deps,
+    announceResolvedFlags,
+    prompt:
+      cmd === "login"
+        ? !machineOutput && canPrompt(deps, nonInteractive)
+          ? deps.prompt
+          : undefined
+        : canResolve
+          ? deps.prompt
+          : undefined,
+  };
+
+  for (;;) {
+    try {
+      const output = await definition.run(currentValues, runDeps);
+      announceResolvedFlags();
+      if (output !== undefined) {
+        deps.stdout.write(renderOutput(output, format));
+      }
+      const exitCode =
+        output !== undefined && (output.kind === "report" || output.kind === "record")
+          ? (output.exitCode ?? 0)
+          : 0;
+      if (
+        exitCode === 0 &&
+        cmd === "release create" &&
+        !readBoolean(currentValues, "dry-run")
+      ) {
+        writeGitHubStarNotice(deps, format === "json");
+      }
+      return exitCode;
+    } catch (error) {
+      if (
+        error instanceof MissingFlagError &&
+        canResolve &&
+        !asked.has(error.flag)
+      ) {
+        asked.add(error.flag);
+        try {
+          const round = await resolveMissingFlag({
+            definition,
+            deps: runDeps,
+            error,
+            values: currentValues,
+          });
+          if (Object.keys(round).length === 0) {
+            announceResolvedFlags();
+            throw error;
+          }
+          Object.assign(resolvedAnswers, round);
+          Object.assign(currentValues, round);
+          continue;
+        } catch (resolutionError) {
+          if (!signedIn && canOfferLogin) {
+            const authServerUrl = extractOfferableAuthServerUrl(resolutionError);
+            if (authServerUrl !== null) {
+              const outcome = await offerInteractiveLogin(
+                resolutionError,
+                authServerUrl,
+                cmd,
+                deps,
+                format,
+              );
+              if (outcome === "signed-in") {
+                signedIn = true;
+                delete currentValues.token;
+                replayArgv = stripTokenOption(replayArgv);
+                asked.delete(error.flag);
+                continue;
+              }
+              return outcome;
+            }
+          }
+          announceResolvedFlags();
+          throw resolutionError;
+        }
+      }
+
+      if (!signedIn && canOfferLogin) {
+        const authServerUrl = extractOfferableAuthServerUrl(error);
+        if (authServerUrl !== null) {
+          const outcome = await offerInteractiveLogin(
+            error,
+            authServerUrl,
+            cmd,
+            deps,
+            format,
+          );
+          if (outcome === "signed-in") {
+            signedIn = true;
+            delete currentValues.token;
+            replayArgv = stripTokenOption(replayArgv);
+            continue;
+          }
+          return outcome;
+        }
+      }
+
+      announceResolvedFlags();
+      throw error;
+    }
   }
-  return output !== undefined && (output.kind === "report" || output.kind === "record") ? (output.exitCode ?? 0) : 0;
+}
+
+function extractOfferableAuthServerUrl(error: unknown): string | null {
+  if (error instanceof NotSignedInError || error instanceof StoredAuthenticationError) {
+    return error.serverUrl;
+  }
+
+  if (
+    error instanceof HttpProblemError &&
+    error.serverUrl !== undefined &&
+    getProblemTypeSuffix(error.problem.type) === "authentication-required"
+  ) {
+    return error.serverUrl;
+  }
+
+  return null;
+}
+
+async function offerInteractiveLogin(
+  error: unknown,
+  serverUrl: string,
+  cmd: string,
+  deps: CliDeps,
+  format: OutputFormat,
+): Promise<"signed-in" | number> {
+  attributeUsageError(error, cmd);
+  const exitCode = reportError(error, deps, format);
+
+  if ((deps.env[TOKEN_ENV] ?? "").trim().length > 0) {
+    writeLine(
+      deps.stderr,
+      `Note: ${TOKEN_ENV} is set and takes precedence over stored credentials. Update or unset it, then re-run.`,
+    );
+    return exitCode;
+  }
+
+  let confirmed: boolean;
+  try {
+    confirmed = await deps.confirm(`Sign in to ${serverUrl} now?`, {
+      initial: true,
+    });
+  } catch (confirmError) {
+    if (confirmError instanceof PromptAbortError) {
+      writeLine(deps.stderr, confirmError.message);
+      return 130;
+    }
+    throw confirmError;
+  }
+
+  if (!confirmed) {
+    return exitCode;
+  }
+
+  try {
+    await executeLogin(
+      { noBrowser: false, nonInteractive: false, serverUrl },
+      deps,
+    );
+    return "signed-in";
+  } catch (loginError) {
+    return reportError(loginError, deps, format);
+  }
 }
 
 // Exit codes are `cmpatch`'s (cli/README.md › Exit codes), so CI logic written

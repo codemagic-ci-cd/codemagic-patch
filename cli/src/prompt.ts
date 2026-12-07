@@ -70,6 +70,41 @@ function unwrap<Value>(answer: Value | symbol): Value {
   return answer as Value;
 }
 
+/**
+ * Routes Ctrl-D / stream EOF through clack's AbortSignal cancellation path.
+ * Without this, readline closes on Ctrl-D without resolving clack's prompt
+ * promise, allowing Node to exit 0 with an empty event loop instead of
+ * aborting with exit 130.
+ */
+async function runWithEofAbort<Value>(
+  input: typeof process.stdin,
+  invoke: (signal: AbortSignal) => Promise<Value | symbol>,
+): Promise<Value> {
+  const controller = new AbortController();
+  const onKeypress = (_chunk: string, key?: { ctrl?: boolean; name?: string }) => {
+    if (key?.ctrl === true && key.name === "d") {
+      controller.abort();
+    }
+  };
+  const onEof = () => {
+    controller.abort();
+  };
+  if (typeof input.on === "function") {
+    input.on("keypress", onKeypress);
+    input.once("end", onEof);
+    input.once("close", onEof);
+  }
+  try {
+    return unwrap(await invoke(controller.signal));
+  } finally {
+    if (typeof input.off === "function") {
+      input.off("keypress", onKeypress);
+      input.off("end", onEof);
+      input.off("close", onEof);
+    }
+  }
+}
+
 function requireNonEmpty(value: string | undefined): string | undefined {
   return typeof value === "string" && value.trim().length > 0
     ? undefined
@@ -88,11 +123,12 @@ export function createInteractivePrompt(
   return async (request) => {
     switch (request.type) {
       case "text": {
-        const answer = unwrap(
-          await clackText({
+        const answer = await runWithEofAbort(stdin, (signal) =>
+          clackText({
             ...streams,
             initialValue: request.initial,
             message: request.message,
+            signal,
             ...(request.optional === true ? {} : { validate: requireNonEmpty }),
           }),
         );
@@ -101,16 +137,17 @@ export function createInteractivePrompt(
         return typeof answer === "string" ? answer : "";
       }
       case "password":
-        return unwrap(
-          await clackPassword({
+        return runWithEofAbort(stdin, (signal) =>
+          clackPassword({
             ...streams,
             message: request.message,
+            signal,
             validate: requireNonEmpty,
           }),
         );
       case "select":
-        return unwrap(
-          await clackSelect({
+        return runWithEofAbort(stdin, (signal) =>
+          clackSelect({
             ...streams,
             initialValue: request.choices[request.initial ?? 0]?.value,
             message: request.message,
@@ -119,11 +156,12 @@ export function createInteractivePrompt(
               label: choice.title,
               value: choice.value,
             })),
+            signal,
           }),
         );
       case "multiselect":
-        return unwrap(
-          await clackMultiselect({
+        return runWithEofAbort(stdin, (signal) =>
+          clackMultiselect({
             ...streams,
             initialValues: request.choices
               .filter((choice) => choice.selected === true)
@@ -134,6 +172,7 @@ export function createInteractivePrompt(
               value: choice.value,
             })),
             required: (request.min ?? 0) > 0,
+            signal,
           }),
         );
     }
@@ -145,14 +184,15 @@ export function createInteractiveConfirm(
   stderr: typeof process.stderr,
 ): ConfirmFn {
   return async ({ active, inactive, initial, message }) =>
-    unwrap(
-      await clackConfirm({
+    runWithEofAbort(stdin, (signal) =>
+      clackConfirm({
         active,
         inactive,
         initialValue: initial ?? false,
         input: stdin,
         message,
         output: stderr,
+        signal,
       }),
     );
 }

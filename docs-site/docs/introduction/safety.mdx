@@ -1,0 +1,138 @@
+---
+title: 'How to ship OTA releases with minimal crash risk'
+sidebar_label: Safety
+pagination_label: Safety
+description: >-
+  How Codemagic Patch reduces OTA crash risk with native fingerprints, tests on the store binary,
+  auto-disables releases with crash rollbacks, and reports from Slack.
+llmsDescription: >-
+  Patch OTA safety: native fingerprint mismatch blocking, deployment key
+  switching for store-build tests, opt-in crash-rollback auto-disable and
+  webhooks, Slack /patch digest.
+slug: /safety
+hide_send_to_ai: true
+---
+
+# How to ship OTA releases with minimal crash risk
+
+Over-the-air updates let you ship JavaScript changes or fixes for React Native without waiting on store review.
+Because the native binary does not change, releasing JavaScript that disagrees with the native code on users' devices can crash the app.
+
+This guide covers four controls in Codemagic Patch for reducing OTA crash risk:
+
+- Block accidental native changes with fingerprinting
+- Test releases on your store build with per-call deployment keys
+- Auto-disable a release based on crash-rollback thresholds
+- Check release metrics from Slack
+
+This page covers what each one checks, the failure it targets, and how to turn it on.
+
+## What causes OTA crashes
+
+An OTA update replaces the JavaScript bundle in a React Native app without changing the native code. That means the app could crash if the new JavaScript calls native code that the installed binary does not have, or has with a different signature.
+
+That crash can happen at launch or on a screen the user opens later.
+
+If a crash happens at launch before `notifyAppReady()` runs and the bundle exhausts its launch-attempt budget (2 consecutive unconfirmed launches by default, configurable via `CodemagicPatchMaxLaunchAttempts`), the SDK rolls back to the previous bundle and records a crash rollback.
+
+## Native fingerprint check
+
+With CodePush-style tools, you have to determine yourself whether your branch contains native code changes. If you miss a native change,
+the JavaScript you ship may not match the binaries on devices.
+
+Fingerprinting is a deterministic way to detect those native changes. It is a hash computed from the native project, so you can compare your current hash to that of your store release.
+
+`cmpatch` computes a native fingerprint at release time from the `ios` and `android` directories, the autolinked native dependencies in `node_modules`, and related inputs.
+Running `cmpatch binary register` in your CI/CD flow stores the value read from the binary.
+
+```bash
+cmpatch binary register --app MyApp-iOS --deployment Production \
+  --artifact build/MyApp.ipa --yes
+```
+
+Every release targeting that binary version in that deployment is compared with its registered fingerprint. If the fingerprints differ, the release is stopped unless you override it.
+
+The fingerprint check works alongside binary version targeting, so you can still target specific releases.
+
+The fingerprint hashes native source inputs, not the compiled binary. There are edge cases it can miss, hence the other steps below.
+
+## Testing with store builds by switching deployment keys
+
+A dev or staging build does not necessarily exactly match your store build. A change in the build environment, such as a different Xcode or Gradle version, a different compiler setting, or a different environment variable, can change the compiled code.
+
+An OTA update that works on your dev build might still crash store builds, even if the fingerprints matched. So, it's important to test the actual combination.
+
+Patch uses deployments such as Staging and Production. Each deployment has a key you store in the app, which sets the deployment that build pulls updates from.
+
+A call can also pass a different key, so users your app flags as testers load updates from Staging on the same binary:
+
+```tsx
+import { sync } from "@codemagic/react-native-patch";
+
+void sync({ deploymentKey: STAGING_DEPLOYMENT_KEY });
+```
+
+Passing a key lets testers run the release on their store build before you promote it to Production.
+
+## Auto-disable on crash rollback rate
+
+A crash rollback is recorded when a new bundle fails to confirm ready within its launch-attempt budget (default 2) and the SDK reverts to the previous bundle. Patch collects these as part of the release metrics, available in the dashboard or via the CLI.
+
+<img
+  className="docs-screenshot"
+  src="https://codemagic.io/media/landing/patch/patch-hero-dashboard--light.png"
+  alt="Codemagic Patch dashboard showing release metrics for a deployment"
+/>
+
+With other OTA tools, you have to manually refresh these metrics, or keep an eye on your support tickets to see if a release is causing issues.
+
+The auto-disable feature disables a release automatically when its crash-rollback rate goes above a percentage threshold you set. Devices then receive the previous enabled release for that binary version, or the embedded bundle if none remains.
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| Warning threshold | Off | Sends `release.health_alert` to subscribed webhooks, once per release |
+| Disable threshold | 50% | Disables the release |
+| Minimum reports | 100 | Applied and crash-rollback reports needed before a rate is judged |
+| Minimum age | 0 minutes | Time since publish or re-enable before a rate is judged |
+
+Auto-disable is off by default but can be set up per deployment via the dashboard or CLI. The check runs about every five minutes against daily totals, and can also be set to trigger a webhook alert at a lower threshold.
+
+```bash
+cmpatch deployment setting --app MyApp-iOS --deployment Production \
+  --auto-disable=true \
+  --auto-disable-warning-threshold=0.15 \
+  --auto-disable-disable-threshold=0.5 \
+  --auto-disable-min-reports=200
+```
+You can also generate a source map when you publish an update, and upload it to a crash tool such as Sentry or Datadog so they can tie any crashes to the OTA release, not just the binary version. [Analytics and metrics](/docs/using-patch/analytics#monitoring-such-as-datadog-or-sentry) has the commands.
+
+## Slack digest
+
+Patch includes a Slack bot that you can set up for your team. Once configured, using `/patch` in Slack will return your team's latest
+releases and corresponding metrics.
+
+The reply lists each deployment that released in the last 48 hours.
+
+> **Patch bot**\
+> **Latest release in the last 48 hours**\
+> • **AcmeApp-ios** / Production · v42\
+> &ensp;&ensp;◦ rollout **25%** · applied 1,204 · failed **12**\
+> • **AcmeApp-android** / Production · v17\
+> &ensp;&ensp;◦ rollout 100% · applied 860 · failed 0\
+> • **AcmeApp-ios** / Staging · v9\
+> &ensp;&ensp;◦ rollout 100% · applied 0 · failed 0\
+> 9 deployments had no release in this window.
+
+An Admin or Owner connects the workspace once with `cmpatch slack connect`. You'll then be able to keep an eye on releases without going into the dashboard or using the CLI.
+
+This is separate from Patch sending alerts, which is set up via a webhook to your chosen destination.
+
+## Where to go next
+
+To try these controls on your own app, start with the [local quickstart](/docs/local-quickstart). It runs the whole stack on your machine, so you can publish a release and check it on a device before you set up a server.
+
+When you are ready for production, [install Patch](/docs/install) on your own server. If you are still choosing between Patch and another OTA tool, [How Patch compares](/docs/introduction/comparison) covers the trade-offs.
+
+Questions about any of this are welcome. See [Support](/docs/introduction/support) for the Discord channel and GitHub issues.
+
+Thanks for reading.

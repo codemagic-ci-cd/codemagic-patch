@@ -1,3 +1,4 @@
+import { deploymentGateUpdateWarnings } from "../../app/deploymentReleaseGates";
 import {
   createProblem,
   createValidationProblem,
@@ -346,9 +347,11 @@ export function prepareDeploymentUpdateResponse(
   result: Awaited<ReturnType<DeploymentUpdateRouteHandler>>,
 ): PreparedJsonResponse {
   if (result.outcome === "updated") {
+    const warnings = deploymentGateUpdateWarnings(result.before, result.deployment);
     return {
       body: {
         deployment: toDeploymentWire(result.deployment),
+        ...(warnings.length > 0 ? { warnings } : {}),
       },
       status: 200,
     };
@@ -753,6 +756,8 @@ export function parseDeploymentCreateInput(
       value: {
         appId: string;
         name: string;
+        requirePromotion?: boolean;
+        requireServiceAccount?: boolean;
       };
     } {
   if (!isJsonObject(body)) {
@@ -778,11 +783,17 @@ export function parseDeploymentCreateInput(
     };
   }
 
+  const gates = parseDeploymentGateFields(body);
+  if (gates.kind === "error") {
+    return gates;
+  }
+
   return {
     kind: "success",
     value: {
       appId,
       name,
+      ...gates.value,
     },
   };
 }
@@ -801,6 +812,8 @@ export function parseDeploymentUpdateInput(
         autoDisable?: AutoDisablePolicyPatch;
         deploymentId: string;
         name?: string;
+        requirePromotion?: boolean;
+        requireServiceAccount?: boolean;
       };
     } {
   if (!isJsonObject(body)) {
@@ -816,11 +829,21 @@ export function parseDeploymentUpdateInput(
 
   const hasName = body.name !== undefined;
   const hasAutoDisable = body.auto_disable !== undefined;
-  if (!hasName && !hasAutoDisable) {
+  const hasRequirePromotion = body.require_promotion !== undefined;
+  const hasRequireServiceAccount = body.require_service_account !== undefined;
+
+  if (
+    !hasName &&
+    !hasAutoDisable &&
+    !hasRequirePromotion &&
+    !hasRequireServiceAccount
+  ) {
     return {
       kind: "error",
-      problem: createValidationProblem(
-        "deployment update body must include name or auto_disable",
+      problem: singleFieldValidationProblem(
+        "deployment update body must include name, auto_disable, require_promotion or require_service_account",
+        "body",
+        "required",
       ),
     };
   }
@@ -829,9 +852,9 @@ export function parseDeploymentUpdateInput(
     autoDisable?: AutoDisablePolicyPatch;
     deploymentId: string;
     name?: string;
-  } = {
-    deploymentId,
-  };
+    requirePromotion?: boolean;
+    requireServiceAccount?: boolean;
+  } = { deploymentId };
 
   if (hasName) {
     const name = parseRequiredTrimmedString(body.name);
@@ -863,8 +886,62 @@ export function parseDeploymentUpdateInput(
     value.autoDisable = parsed.value;
   }
 
+  const gates = parseDeploymentGateFields(body);
+  if (gates.kind === "error") {
+    return gates;
+  }
+  Object.assign(value, gates.value);
+
   return {
     kind: "success",
     value,
   };
+}
+
+function parseDeploymentGateFields(body: Record<string, unknown>):
+  | {
+      kind: "error";
+      problem: ProblemDetails;
+    }
+  | {
+      kind: "success";
+      value: {
+        requirePromotion?: boolean;
+        requireServiceAccount?: boolean;
+      };
+    } {
+  const value: {
+    requirePromotion?: boolean;
+    requireServiceAccount?: boolean;
+  } = {};
+
+  if (body.require_promotion !== undefined) {
+    if (typeof body.require_promotion !== "boolean") {
+      return {
+        kind: "error",
+        problem: singleFieldValidationProblem(
+          "require_promotion must be a boolean",
+          "require_promotion",
+          "invalid_type",
+        ),
+      };
+    }
+    value.requirePromotion = body.require_promotion;
+  }
+
+  if (body.require_service_account !== undefined) {
+    if (typeof body.require_service_account !== "boolean") {
+      return {
+        kind: "error",
+        problem: singleFieldValidationProblem(
+          "require_service_account must be a boolean",
+          "require_service_account",
+          "invalid_type",
+        ),
+      };
+    }
+    value.requireServiceAccount = body.require_service_account;
+  }
+
+  return { kind: "success", value };
 }

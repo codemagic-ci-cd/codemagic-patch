@@ -1,23 +1,27 @@
-import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
 
-import { PromptAbortError } from "./errors";
 import type { WritableStream } from "./output";
+import { createInteractiveConfirm, type ConfirmFn } from "./prompt";
 
-export type ConfirmFn = (message: string) => Promise<boolean>;
+export type { ConfirmFn };
 
 /**
- * May this run stop and ask? Same gate as `cmpatch`: a real terminal on both
- * ends of the question (it is drawn on stderr, so `2>file` must not block on a
- * prompt nobody can see), and not a CI job — plenty of runners allocate a tty,
- * and a job that stops to ask hangs until it times out.
+ * May this run stop and ask? Same gate as `cmpatch`: not opted out via
+ * `--non-interactive`, a real terminal on both ends of the question (it is
+ * drawn on stderr, so `2>file` must not block on a prompt nobody can see), and
+ * not a CI job — plenty of runners allocate a tty, and a job that stops to ask
+ * hangs until it times out.
  */
-export function canPrompt(input: {
-  env: Record<string, string | undefined>;
-  stderr: WritableStream;
-  stdin: { isTTY?: boolean };
-}): boolean {
+export function canPrompt(
+  input: {
+    env: Record<string, string | undefined>;
+    stderr: WritableStream;
+    stdin: { isTTY?: boolean };
+  },
+  nonInteractive = false,
+): boolean {
   return (
+    !nonInteractive &&
     !isContinuousIntegration(input.env) &&
     input.stdin.isTTY === true &&
     input.stderr.isTTY === true
@@ -37,29 +41,10 @@ function isContinuousIntegration(
   );
 }
 
-/** A y/N question on the process's own terminal. Anything but y/yes is a "no". */
+/** Interactive confirmation rendered via `@clack/prompts` on stderr. */
 export function createTerminalConfirm(
   input: Readable = process.stdin,
   output: Writable = process.stderr,
 ): ConfirmFn {
-  return (message) =>
-    new Promise<boolean>((resolve, reject) => {
-      const prompt = createInterface({ input, output });
-      let answered = false;
-
-      // readline swallows Ctrl-C on a tty unless someone listens for it; closing
-      // turns it (and a closed stdin) into the abort below instead of a hang.
-      prompt.on("SIGINT", () => prompt.close());
-      prompt.on("close", () => {
-        if (!answered) {
-          reject(new PromptAbortError());
-        }
-      });
-
-      prompt.question(`${message} (y/N) `, (answer) => {
-        answered = true;
-        prompt.close();
-        resolve(/^y(es)?$/i.test(answer.trim()));
-      });
-    });
+  return createInteractiveConfirm(input, output);
 }

@@ -42,6 +42,12 @@ export type ReleasePlatform = {
 };
 
 export type ReleasePlatformInput = {
+  /**
+   * When true, do not reject a platform that disagrees with the app's recorded
+   * platform locally; return the requested platform so read-only diagnostics
+   * (`release check`) can let the server report the mismatch in its verdict.
+   */
+  allowMismatch?: boolean;
   deployment: DeploymentSelector;
   /** Under JSON output the hint line is left out. */
   machineOutput: boolean;
@@ -77,6 +83,9 @@ export async function resolveReleasePlatform(
 
   if (app?.platform !== undefined && app.platform !== null) {
     if (input.platform !== undefined && input.platform !== app.platform) {
+      if (input.allowMismatch === true) {
+        return { app, deployment, platform: input.platform };
+      }
       throw platformMismatchError(app, input.platform, input.platformSource);
     }
     return { app, deployment, platform: app.platform };

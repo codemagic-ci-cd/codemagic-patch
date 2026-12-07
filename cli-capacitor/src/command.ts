@@ -7,7 +7,7 @@
 import { resolveServerUrl } from "./api";
 import type { ApiTarget } from "./authenticatedRequest";
 import type { CliDeps } from "./deps";
-import { UsageError } from "./errors";
+import { MissingFlagError, UsageError, type PromptableFlag } from "./errors";
 import type { OutputFormat } from "./output";
 import type {
   AppSelector,
@@ -16,10 +16,18 @@ import type {
 } from "./resolveNames";
 
 export interface FlagSpec {
+  /** True for string flags where `""` is meaningful (e.g. clearing a field). */
+  allowEmpty?: true;
   help: string;
   name: string;
   short?: string;
   type: "boolean" | "string";
+  /**
+   * Optional format validator for a supplied string value. Runs before the
+   * interactive retry loop so invalid flag values (bad URLs, wildcard binary
+   * versions) fail fast before prompting for missing flags or selectors.
+   */
+  validate?: (value: string) => void;
   /** Placeholder shown in help for a string flag: `--name <value>`. */
   value?: string;
 }
@@ -72,6 +80,11 @@ export type CommandOutput =
 
 export interface CommandDefinition {
   flags: readonly FlagSpec[];
+  /**
+   * True for mutating commands that have no `--yes` confirm step: single-entry
+   * server pickers still ask so the prompt is where the target is shown.
+   */
+  mutatesWithoutConfirm?: true;
   /** Longer explanation printed under the usage line of `<command> --help`. */
   notes?: readonly string[];
   path: readonly string[];
@@ -116,6 +129,12 @@ export const YES_FLAG: FlagSpec = {
   help: "Skip the confirmation prompt (required when not on a terminal)",
   name: "yes",
   short: "y",
+  type: "boolean",
+};
+
+export const NON_INTERACTIVE_FLAG: FlagSpec = {
+  help: "Never prompt; fail when input or confirmation would be needed",
+  name: "non-interactive",
   type: "boolean",
 };
 
@@ -204,6 +223,59 @@ export function readString(values: FlagValues, name: string): string | undefined
 }
 
 /**
+ * Rejects blank values (unless `allowEmpty: true`) and runs any per-flag
+ * `validate` hook on every supplied string flag. Called before the interactive
+ * retry loop so invalid flags never trigger prompts or network requests.
+ */
+export function validateDeclaredStringFlags(
+  definition: CommandDefinition,
+  values: FlagValues,
+): void {
+  for (const flag of definition.flags) {
+    if (flag.type !== "string") {
+      continue;
+    }
+    const raw = values[flag.name];
+    if (typeof raw !== "string") {
+      continue;
+    }
+    const value = flag.allowEmpty === true ? raw : readString(values, flag.name);
+    if (value !== undefined && flag.validate !== undefined) {
+      flag.validate(value);
+    }
+  }
+}
+
+/**
+ * Evaluates every flag reader in a command before letting any
+ * `MissingFlagError` trigger interactive prompting. Any `UsageError` (flag
+ * conflict, invalid integer, enum, binary version, or format) wins immediately
+ * even if an earlier flag was missing, so invalid invocations never prompt or
+ * make network requests (R5a).
+ */
+export function readValidatedInputs<T extends Record<string, () => unknown>>(
+  readers: T,
+): { [K in keyof T]: ReturnType<T[K]> } {
+  const out: Record<string, unknown> = {};
+  let firstMissing: MissingFlagError | undefined;
+  for (const [key, read] of Object.entries(readers)) {
+    try {
+      out[key] = read();
+    } catch (err) {
+      if (err instanceof MissingFlagError) {
+        firstMissing ??= err;
+        continue;
+      }
+      throw err;
+    }
+  }
+  if (firstMissing !== undefined) {
+    throw firstMissing;
+  }
+  return out as { [K in keyof T]: ReturnType<T[K]> };
+}
+
+/**
  * `--release-notes`: unlike other string flags, an empty or whitespace-only value
  * is allowed and means "clear the notes" (`null`), as an emptied notes field does
  * in the dashboard. Absent (`undefined`) leaves them to whatever applies: the
@@ -218,13 +290,50 @@ export function readReleaseNotes(values: FlagValues): string | null | undefined 
   return value.trim().length === 0 ? null : value;
 }
 
+const PROMPTABLE_STRING_FLAGS = new Set<PromptableFlag>([
+  "artifact",
+  "bundle-path",
+  "name",
+  "new-name",
+  "server-url",
+  "target-binary-version",
+]);
+
 export function requireString(values: FlagValues, name: string): string {
   const value = readString(values, name);
   if (value === undefined) {
+    if (PROMPTABLE_STRING_FLAGS.has(name as PromptableFlag)) {
+      throw new MissingFlagError(name as PromptableFlag, `Missing required flag --${name}`);
+    }
     throw new UsageError(`Missing required flag --${name}`);
   }
 
   return value;
+}
+
+/**
+ * Rollout percentage (1-100). Optional with default 100 in non-interactive runs
+ * and under `--dry-run`, but asked interactively on publishing/promoting runs
+ * when `deps.prompt` is present so operators consciously choose rollout %.
+ */
+export function readRolloutPercentage(
+  values: FlagValues,
+  deps: Pick<CliDeps, "prompt">,
+  dryRun = false,
+): number {
+  const rollout = readInteger(values, "rollout-percentage", { max: 100, min: 1 });
+  if (rollout !== undefined) {
+    return rollout;
+  }
+
+  if (deps.prompt !== undefined && !dryRun) {
+    throw new MissingFlagError(
+      "rollout-percentage",
+      "Missing required flag --rollout-percentage",
+    );
+  }
+
+  return 100;
 }
 
 /** The server's `binary_version` / `binary_version_prefix` query pair, as cmpatch sends it. */
@@ -362,7 +471,7 @@ export function readAppSelector(values: FlagValues): AppSelector {
   }
 
   if (app === undefined) {
-    throw new UsageError("Missing the app. Pass --app <name> or --app-id <id>.");
+    throw new MissingFlagError("app", "Missing the app. Pass --app <name> or --app-id <id>.");
   }
 
   return { app, ...(team !== undefined ? { team } : {}) };
@@ -393,16 +502,22 @@ export function readDeploymentSelector(
   }
 
   const deployment = readString(values, flags.deployment);
-  if (
-    deployment === undefined ||
-    (values.app === undefined && values["app-id"] === undefined)
-  ) {
-    throw new UsageError(
-      `Missing the deployment. Pass --app <name> (or --app-id <id>) with --${flags.deployment} <name>, or --${flags.deploymentId} <id>.`,
-    );
+  const missingMessage = `Missing the deployment. Pass --app <name> (or --app-id <id>) with --${flags.deployment} <name>, or --${flags.deploymentId} <id>.`;
+  let app: AppSelector;
+  try {
+    // Validate app selector conflicts and blank values before asking for deployment.
+    app = readAppSelector(values);
+  } catch (err) {
+    if (err instanceof MissingFlagError && err.flag === "app") {
+      throw new MissingFlagError("app", missingMessage);
+    }
+    throw err;
+  }
+  if (deployment === undefined) {
+    throw new MissingFlagError(flags.deployment as PromptableFlag, missingMessage);
   }
 
-  return { app: readAppSelector(values), deployment };
+  return { app, deployment };
 }
 
 export function readReleaseSelector(
@@ -429,14 +544,36 @@ export function readReleaseSelector(
     return { releaseId };
   }
 
+  const deploymentFlag = deploymentFlags?.deployment ?? "deployment";
+  const deploymentIdFlag = deploymentFlags?.deploymentId ?? "deployment-id";
   const label = readString(values, "label");
+  const hasDeploymentId = readString(values, deploymentIdFlag) !== undefined;
+  const hasDeployment = readString(values, deploymentFlag) !== undefined;
+  const hasAppId = readString(values, "app-id") !== undefined;
+  const hasApp = readString(values, "app") !== undefined;
+  readString(values, "team");
+  if (
+    label === undefined &&
+    !hasDeploymentId &&
+    !hasDeployment &&
+    !hasAppId &&
+    !hasApp
+  ) {
+    throw new MissingFlagError(
+      "app",
+      `Missing the release. Pass --release-id <id> or --app <name> --${deploymentFlag} <name> --label <label>.`,
+    );
+  }
+
+  const deployment = readDeploymentSelector(values, deploymentFlags);
   if (label === undefined) {
-    throw new UsageError(
+    throw new MissingFlagError(
+      "label",
       "Missing the release. Pass --label <label> with its deployment, or --release-id <id>.",
     );
   }
 
-  return { deployment: readDeploymentSelector(values, deploymentFlags), label };
+  return { deployment, label };
 }
 
 /** How a selector is shown in a confirmation summary, before it has been resolved. */

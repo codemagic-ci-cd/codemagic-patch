@@ -20,7 +20,7 @@ import {
   assertHttpUrl,
   buildApiUrl,
   buildApiUrlWithQuery,
-  canPromptInteractively,
+  canPromptOnStderr,
   normalizeBearerToken,
   ValidationError,
   type CommandDeps,
@@ -216,7 +216,7 @@ function resolveInteractivePrompt(
   command: LoginCommand,
   deps: CommandDeps,
 ): PromptFn | undefined {
-  if (!canPromptInteractively(deps, command.nonInteractive === true)) {
+  if (!canPromptOnStderr(deps, command.nonInteractive === true)) {
     return undefined;
   }
 

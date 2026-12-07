@@ -1,11 +1,12 @@
 ---
-title: Migrating from Appflow
+title: 'Migrate from Ionic Appflow Live Updates to Capacitor OTA'
 description: >-
   Move from Ionic Appflow Live Updates to Codemagic Patch.
 llmsDescription: >-
   Appflow Live Updates to Patch: SDK swap, per-platform deployment keys, start(),
   cmpatch-capacitor CLI mapping. Self-host by default; Codemagic can host.
 sidebar_label: Migrating from Appflow
+pagination_label: Migrating from Appflow
 sidebar_custom_props:
   sdk: capacitor
 ---
@@ -134,7 +135,7 @@ Patch does not build your app. Build the web assets in your existing CI and publ
 
 ```bash
 export CODEMAGIC_PATCH_SERVER_URL=https://updates.example.com
-export CODEMAGIC_PATCH_TOKEN=<access token>   # from cmpatch-capacitor token create --name ci
+export CODEMAGIC_PATCH_TOKEN=<access token>   # team service account (cmpatch member provision) or personal token (cmpatch-capacitor token create --name ci)
 
 cmpatch-capacitor release create \
   --bundle-path www \

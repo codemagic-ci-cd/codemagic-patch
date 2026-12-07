@@ -1,5 +1,7 @@
 ---
-title: Verify a test release
+title: 'Verify a test OTA release on device or simulator'
+sidebar_label: Verify a test release
+pagination_label: Verify a test release
 description: Confirm a published update reaches a device or simulator before moving on.
 llmsDescription: 'Device OTA verification loop — native build, publish, confirm SDK pickup.'
 ---
@@ -26,14 +28,14 @@ A successful `cmpatch-capacitor release create` only confirms that the server ac
   <TabItem value="react-native" label="React Native">
 
 :::tip Demo app available
-The repo includes a ready-made [on-device demo](https://github.com/codemagic-ci-cd/codemagic-patch/tree/main/examples/on-device-demo) wired to the [local evaluation stack](/docs/). If you would like to try an OTA before integrating your own app, run `cmpatch selfhost local-eval`, then the optional `cmpatch demo` walkthrough. The demo handles sign-in, setup, and publishing the fix after your confirmation. Come back here when verifying a Staging build of your product.
+The repo includes a ready-made [on-device demo](https://github.com/codemagic-ci-cd/codemagic-patch/tree/main/examples/on-device-demo) wired to the [local evaluation stack](/docs/local-quickstart). If you would like to try an OTA before integrating your own app, run `cmpatch selfhost local-eval`, then the optional `cmpatch demo` walkthrough. The demo handles sign-in, setup, and publishing the fix after your confirmation. Come back here when verifying a Staging build of your product.
 :::
 
   </TabItem>
   <TabItem value="capacitor" label="Capacitor">
 
 :::tip Example app available
-The repository includes an Ionic + Angular [example app](https://github.com/codemagic-ci-cd/codemagic-patch/tree/main/client-capacitor/example-app) that uses the SDK. Its README walks through checking, downloading, installing, restarting, and crash rollback against the [local evaluation stack](/docs/). Use this page to verify a Staging build of your own app.
+The repository includes an Ionic + Angular [example app](https://github.com/codemagic-ci-cd/codemagic-patch/tree/main/client-capacitor/example-app) that uses the SDK. Its README walks through checking, downloading, installing, restarting, and crash rollback against the [local evaluation stack](/docs/local-quickstart). Use this page to verify a Staging build of your own app.
 :::
 
   </TabItem>

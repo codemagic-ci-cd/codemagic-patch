@@ -1,7 +1,8 @@
 import type { FastifyInstance } from "fastify";
 
-import { createProblem, sendProblem } from "../../app/problemDetails";
-import { parsePaginationQuery } from "./releaseInput";
+import { createProblem, sendProblem, type ProblemDetails } from "../../app/problemDetails";
+import type { DeploymentId, TeamId } from "../../domain";
+import { parsePaginationQuery, parseReleasePreviewInput } from "./releaseInput";
 import { singleFieldValidationProblem } from "./routeValidation";
 import {
   cleanupReleaseUploadArtifacts,
@@ -15,6 +16,7 @@ import {
   parseReleasePromoteInput,
   prepareReleaseCreationResponse,
   prepareReleaseLifecycleCreateResponse,
+  problemForReleasePreview,
   releaseCreationIdempotencyFingerprint,
   releasePatchAuditAction,
   releasePatchInvalidProblem,
@@ -23,6 +25,7 @@ import {
 import {
   authorizeResourceAccess,
   completeIdempotentRequestIfStarted,
+  createAuthorizationProblem,
   createDeploymentNotFoundProblem,
   createReleaseNotFoundProblem,
   createRequestBodyHash,
@@ -48,6 +51,7 @@ import {
   toReleaseCreationWarningWire,
   toReleaseJobWire,
   toReleaseMetricsWire,
+  toReleasePreviewWire,
   toReleaseTargetWire,
   toReleaseWire,
 } from "./wireSerializers";
@@ -56,6 +60,97 @@ export function registerReleaseRoutes(
   controlPlane: FastifyInstance,
   options: ApiRoutesOptions,
 ): void {
+  controlPlane.post<{
+    Body: unknown;
+    Params: DeploymentParams;
+  }>(
+    "/deployments/:deploymentId/release-preview",
+    { config: { allowApiToken: true } },
+    async (request, reply) => {
+      if (!options.releasePreviewHandler) {
+        return sendProblem(
+          reply,
+          createProblem({
+            status: 501,
+            detail: "Release preview is unavailable.",
+          }),
+        );
+      }
+
+      const { deploymentId } = request.params;
+      const authorization = await authorizeResourceAccess(
+        options.authorizationService,
+        request.controlPlanePrincipal,
+        "release.view",
+        () => options.authorizationService!.resolveDeploymentScope(deploymentId),
+        createDeploymentNotFoundProblem(),
+      );
+      if (authorization.kind === "error") {
+        return sendProblem(reply, authorization.problem);
+      }
+
+      const parsed = parseReleasePreviewInput(request.body);
+      if (parsed.kind === "error") {
+        return sendProblem(reply, parsed.problem);
+      }
+
+      const principal = request.controlPlanePrincipal;
+      const result = await options.releasePreviewHandler({
+        actorUserId: principal?.userId ?? null,
+        blockOnFingerprintMismatch: parsed.value.blockOnFingerprintMismatch,
+        deploymentId,
+        fingerprint: parsed.value.fingerprint,
+        fingerprintEngine: parsed.value.fingerprintEngine,
+        noDuplicateReleaseError: parsed.value.noDuplicateReleaseError,
+        packageHash: parsed.value.packageHash,
+        platform: parsed.value.platform,
+        signed: parsed.value.signed,
+        targetBinaryVersion: parsed.value.targetBinaryVersion,
+      });
+      if (result.outcome === "not_found") {
+        return sendProblem(reply, createDeploymentNotFoundProblem());
+      }
+
+      let { canDeploy, deployBlockerReason } = result.preview;
+      let deployAuthProblem: ProblemDetails | null = null;
+      if (options.authorizationService && principal) {
+        const deployAuth = await options.authorizationService.authorize(
+          principal,
+          "release.deploy",
+          {
+            deploymentId: result.preview.deployment.id as DeploymentId,
+            teamId: result.preview.deployment.teamId as TeamId,
+            type: "deployment",
+          },
+        );
+        if (deployAuth.outcome !== "authorized") {
+          canDeploy = false;
+          deployBlockerReason = "permission_denied";
+          deployAuthProblem = createAuthorizationProblem(
+            deployAuth,
+            createDeploymentNotFoundProblem(),
+          );
+        }
+      }
+
+      const finalPreview = {
+        ...result.preview,
+        canDeploy,
+        deployBlockerReason,
+      };
+      const problem = problemForReleasePreview({
+        deployAuthProblem,
+        fingerprint: parsed.value.fingerprint,
+        fingerprintEngine: parsed.value.fingerprintEngine,
+        packageHash: parsed.value.packageHash,
+        preview: finalPreview,
+        targetBinaryVersion: parsed.value.targetBinaryVersion,
+      });
+
+      return toReleasePreviewWire(finalPreview, problem);
+    },
+  );
+
   controlPlane.get<{
     Params: DeploymentParams;
     Querystring: PaginationQuery & { target_release_label?: unknown };
@@ -212,6 +307,40 @@ export function registerReleaseRoutes(
       );
       if (authorization.kind === "error") {
         return sendProblem(reply, authorization.problem);
+      }
+
+      if (options.releaseGateCheckHandler) {
+        const userId = requireControlPlanePrincipal(request).userId;
+        const gate = await options.releaseGateCheckHandler({
+          deploymentId: request.params.deploymentId,
+          mutation: "create",
+          userId,
+        });
+        if (gate.outcome === "denied") {
+          request.log.warn(
+            {
+              deploymentId: request.params.deploymentId,
+              event: "release_gate.refused",
+              mutation: "create",
+              reason: gate.problem.reason,
+              userId,
+            },
+            "release creation refused by deployment guardrail",
+          );
+          return sendProblem(reply, gate.problem);
+        }
+        if (gate.outcome === "not_found") {
+          return sendProblem(
+            reply,
+            gate.reason === "deployment_not_found"
+              ? createDeploymentNotFoundProblem()
+              : createProblem({
+                  detail: "user was not found",
+                  status: 404,
+                  typeSuffix: "not-found",
+                }),
+          );
+        }
       }
 
       const hasRuntimeBackedUploadPath =
@@ -505,6 +634,40 @@ export function registerReleaseRoutes(
     );
     if (destinationAuthorization.kind === "error") {
       return sendProblem(reply, destinationAuthorization.problem);
+    }
+
+    if (options.releaseGateCheckHandler) {
+      const userId = requireControlPlanePrincipal(request).userId;
+      const gate = await options.releaseGateCheckHandler({
+        deploymentId: input.value.destinationDeploymentId,
+        mutation: "promote",
+        userId,
+      });
+      if (gate.outcome === "denied") {
+        request.log.warn(
+          {
+            deploymentId: input.value.destinationDeploymentId,
+            event: "release_gate.refused",
+            mutation: "promote",
+            reason: gate.problem.reason,
+            userId,
+          },
+          "release promotion refused by deployment guardrail",
+        );
+        return sendProblem(reply, gate.problem);
+      }
+      if (gate.outcome === "not_found") {
+        return sendProblem(
+          reply,
+          gate.reason === "deployment_not_found"
+            ? createDeploymentNotFoundProblem()
+            : createProblem({
+                detail: "user was not found",
+                status: 404,
+                typeSuffix: "not-found",
+              }),
+        );
+      }
     }
 
     const idempotency = await startIdempotentRequestIfPresent(

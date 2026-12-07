@@ -1,5 +1,7 @@
 ---
-title: CLI command reference
+title: 'OTA CLI reference: cmpatch & cmpatch-capacitor'
+sidebar_label: CLI command reference
+pagination_label: CLI command reference
 description: 'Reference for cmpatch and cmpatch-capacitor commands, flags, and release workflows.'
 llmsDescription: 'cmpatch commands and flags (init, selfhost, demo, release-react, promote, rollback, doctor), plus cmpatch-capacitor for Capacitor apps.'
 ---
@@ -212,7 +214,7 @@ Replacing storage keys later is a manual edit of `.env.selfhost`. See
 | Command | Description |
 | --- | --- |
 | `cmpatch app create \| list \| show \| rename \| remove \| setting \| transfer` | Manage apps; `app create --platform ios\|android` optionally records a platform; `app list` shows React Native apps (`--platform ios\|android` filters by platform, `--all-frameworks` lists every app in the team); `app setting` shows or updates `--platform ios\|android` (`--platform ""` clears it) and `--require-code-signing=<true\|false>`; move an app to another team with `--dest-team` (confirms unless `--yes`) |
-| `cmpatch deployment create \| list \| rename \| setting \| remove \| clear` | Manage deployments; `deployment setting` shows or updates [auto-disable](/docs/using-patch/production-control#auto-disable-a-bad-release) (`--auto-disable=<true\|false>`, `--auto-disable-warning-threshold=<0-1\|none>`, `--auto-disable-disable-threshold=<0-1\|none>`, `--auto-disable-min-reports=<n>`, `--auto-disable-min-age=<minutes>`) |
+| `cmpatch deployment create \| list \| rename \| setting \| remove \| clear` | Manage deployments; `deployment create` accepts `--require-promotion` and `--require-service-account`; `deployment list` shows active guardrails in `PROTECTION`; `deployment setting` shows or updates [release gates](/docs/using-patch/release-gates) (`--require-promotion=<true\|false>`, `--require-service-account=<true\|false>`) and [auto-disable](/docs/using-patch/production-control#auto-disable-a-bad-release) (`--auto-disable=<true\|false>`, `--auto-disable-warning-threshold=<0-1\|none>`, `--auto-disable-disable-threshold=<0-1\|none>`, `--auto-disable-min-reports=<n>`, `--auto-disable-min-age=<minutes>`) |
 
 An app's recorded platform is optional (`ios`, `android`, or not recorded), can be set, changed, or cleared at any time, and is shown by `app list`, `app show`, and `app setting` (`platform` in `--format json`, `null` when not recorded). When an app records a platform, the server refuses a release upload, binary registration, or promote for the other platform with `409 platform-mismatch`. Linking an existing app in `cmpatch init` never changes its platform: an app with no platform recorded prints an `app setting` hint, and an app recorded for the other platform is refused. Against an older server that does not record platforms, `app create --platform` succeeds with a warning and `app setting --platform` fails saying the server is too old.
 
@@ -222,6 +224,7 @@ An app's recorded platform is optional (`ios`, `android`, or not recorded), can 
 
 | Command | Description |
 | --- | --- |
+| `cmpatch release check` | Check release eligibility and native fingerprint compatibility against the server without building or uploading a bundle (`--native-only` checks native compatibility only for CI routing) |
 | `cmpatch release-react` | Build and publish from a React Native project |
 | `cmpatch bundle` | Build a `.cmpatch` artifact without uploading |
 | `cmpatch release create` | Publish a pre-built bundle / `.cmpatch` |
@@ -244,7 +247,9 @@ With Hermes, `release-react` and `bundle` build the bundle as the store build do
 
 After a release is created, `release-react` and `release create` add the warning `embedded_bundle_not_registered` when the target binary version has no registered store build: devices on it then download their first update as a full bundle. The warning names `binary register --artifact <path>`; it is printed on stderr, kept in `warnings` with `--format json`, and never changes the exit code. It shows on every release of such a version, and stops once a store artifact is registered for the version, also when that artifact has no embedded bundle to give.
 
-`release create --dry-run` with a `.cmpatch` checks the artifact and uploads nothing. Its JSON reports `artifact.bundleSize` (the bundle that is uploaded) next to `artifact.fileSize` (the `.cmpatch` file), the `bundler` and `hermes` the artifact was built with, and `uploadSettings`: the rollout, mandatory, disabled, and notes values the upload would send once the artifact's defaults and your flags are applied.
+`release check` requires only `release.view` permission, never builds or reads a bundle, and exits `1` on deployment eligibility blockers (actor deploy permission and `require_service_account` are reported in `can_deploy` without failing read-only checks; with `--native-only`, it exits `1` when `native_compatibility.status` is `no` or `unsure`, or on a platform mismatch). `release-react --dry-run` checks the server before bundling (skipping the build and exiting `1` if blocked); when clear, `release-react --dry-run` and `release create --dry-run` run the bundle/archive, sign, `package_hash` duplicate check, and server preview without uploading, include `serverCheck` in `--format json`, and exit `1` on eligibility or deploy-actor blockers (`--deployment-id --dry-run` without credentials skips the server check).
+
+`release create --dry-run` with a `.cmpatch` checks the artifact and uploads nothing. Its JSON reports `artifact.bundleSize` (the bundle that is uploaded) next to `artifact.fileSize` (the `.cmpatch` file), the `bundler` and `hermes` the artifact was built with, `uploadSettings` (the rollout, mandatory, disabled, and notes values the upload would send once the artifact's defaults and your flags are applied), and `serverCheck`.
 
 Releases name their author as a user ID, `created_by`. To show a name, look the ID up in `cmpatch member list --format json`, which needs permission to manage the team's members; without it, show the ID, as the dashboard does:
 
@@ -332,6 +337,12 @@ The failure drill-down starts from a failure reason: one listed by `cmpatch rele
 | `cmpatch binary remove (--platform <ios\|android> \| --app <name> --deployment <name>) --target-binary-version <v>` | Remove a binary version entry from the deployment (`--dry-run`, `--yes`) |
 
 List/metrics commands accept `--format table|json`.
+
+### Interactive prompts and confirmation {#cmpatch-prompts}
+
+On an interactive terminal, `cmpatch` resolves omitted required flags and selectors via prompts (echoed back as `Using: cmpatch …`), offers browser or personal access token sign-in on `login` (and offers to sign in and retry on an unauthenticated `401`), and asks for `--rollout-percentage` on live `release-react`, `release create`, and `release promote` when omitted. Destructive and release-changing commands also show a summary and ask for confirmation.
+
+In CI (when `CI` is set to any non-empty value other than `0` or `false`), when stdin or stderr is not a terminal, with `--non-interactive`, or with `--format json`, prompts do not run: missing flags exit `2` and guarded commands require `--yes`. Piped stdout and `--yes` also disable missing-flag and rollout prompts.
 
 ### Errors in JSON output {#json-errors}
 
@@ -433,7 +444,8 @@ CLI for Capacitor and Ionic apps. Install it with `npm install -g @codemagic/cap
 | `cmpatch-capacitor config list \| set \| unset` | Manage the default server URL |
 | `cmpatch-capacitor app create \| list \| show \| rename \| setting \| remove` | Manage apps (one per platform). `app create --platform ios\|android` optionally records a platform and adds `Staging` and `Production` deployments; `app list --platform ios\|android` filters by platform; `app setting` shows the current settings or updates `--platform ios\|android` (`--platform ""` clears it) and `--require-code-signing` |
 | `cmpatch-capacitor deployment create \| list \| rename \| remove \| clear \| metrics \| history` | Manage deployments and view deployment keys and metrics |
-| `cmpatch-capacitor release create` | Publish built web assets. `release` with no subcommand is the same |
+| `cmpatch-capacitor release check` | Check deployment eligibility (release gates, active rollout, code signing, deploy permission, and registered binary version) without archiving or uploading a bundle |
+| `cmpatch-capacitor release create` | Publish built web assets (`--dry-run` archives, hashes, signs, and checks the server without uploading, exiting `1` on blockers). `release` with no subcommand is the same |
 | `cmpatch-capacitor deployment timeseries` | A deployment's counters per day, as the dashboard's chart shows them |
 | `cmpatch-capacitor deployment monthly-active-devices` | A deployment's estimated active devices per UTC month. Codemagic-hosted Patch only |
 | `cmpatch-capacitor deployment failures \| failure-events`, `release failures \| failure-events` | Break failures down by reason and code, and list single failure events, as the dashboard's failure dialog does |
@@ -452,7 +464,7 @@ CLI for Capacitor and Ionic apps. Install it with `npm install -g @codemagic/cap
 | Binary version | `--target-binary-version` is required and must be exact. No native fingerprint. See [Binary version compatibility](/docs/using-patch/binary-version-capacitor) |
 | App lookup | Names resolve only to Capacitor apps. IDs (`--app-id`, `--deployment-id`, `--release-id`) skip the lookup and are recommended in CI |
 | Output | `--format text` or `--format json` (raw server response); without `--format`, text on a terminal and JSON when output is piped. `table` is not accepted. Errors follow the same format, as [above](#json-errors); `login` and `logout` print text |
-| Not included | Server management (`cmpatch selfhost`, `server status`/`auth`), team and access commands (`member`, `role list`, `team access`, `logout --all`), `webhook`, `slack`, `deployment setting` (auto-disable — use the dashboard or `cmpatch deployment setting --deployment-id <id>`), `app transfer`, `app list --all-frameworks`, and `wire`/`demo`. `doctor` has no `--fix` |
+| Not included | Server management (`cmpatch selfhost`, `server status`/`auth`), team and access commands (`member`, `role list`, `team access`, `logout --all`), `webhook`, `slack`, `deployment setting` (for auto-disable, use the dashboard or `cmpatch deployment setting --deployment-id <id>`; for release gates, which have no dashboard UI yet, use `cmpatch deployment setting --deployment-id <id>` or `PATCH /v1/deployments/:id`), `deployment create` release-gate flags, `app transfer`, `app list --all-frameworks`, and `wire`/`demo`. `doctor` has no `--fix` |
 
 Credentials are resolved in this order: `--token`, `CODEMAGIC_PATCH_TOKEN`, then the stored sign-in in `~/.codemagic-patch/credentials-capacitor.json`.
 
@@ -476,17 +488,19 @@ cmpatch-capacitor doctor --platform ios --app MyApp-iOS --deployment Production 
 
 A device on a registered store build made with `@codemagic/capacitor-patch` 0.2.0 or newer gets its first update as a patch from that bundle. `release create` adds the warning `embedded_bundle_not_registered` when the target binary version has no registered store build; in text it is a `warning:` line of the result, with `--format json` it is in `warnings`, and it never changes the exit code.
 
-### Confirmation
+### Interactive prompts and confirmation
 
-Commands that change what devices receive or delete data (`release create`, `patch`, `disable`, `enable`, `promote`, `rollback`, `app remove`, `deployment remove`, `deployment clear`, `binary register`, `binary remove`, `token revoke`) show a summary and ask for confirmation. The prompt appears only in an interactive terminal. In CI (when `CI` is set), when stdin or stderr is not a terminal, or with `--format json`, these commands fail unless you pass `-y` / `--yes`. There is no `--non-interactive` flag.
+On an interactive terminal, missing required flags and selectors are resolved via pickers or prompts (echoed back as `Using: cmpatch-capacitor …`), `login` offers browser or personal access token sign-in, and `release create` (non-`--dry-run`) and `release promote` ask for `--rollout-percentage` when omitted. Commands that change what devices receive or delete data (`release create`, `patch`, `disable`, `enable`, `promote`, `rollback`, `app remove`, `deployment remove`, `deployment clear`, `binary register`, `binary remove`, `token revoke`) also show a summary and ask for confirmation.
+
+In CI (when `CI` is set to any non-empty value other than `0` or `false`), when stdin or stderr is not a terminal, with `--non-interactive`, or with `--format json`, prompts never run: missing flags exit `2` and guarded commands require `-y` / `--yes`. Piped stdout and `--yes` also disable missing-flag and rollout prompts.
 
 ### Exit codes
 
 | Code | Meaning |
 | --- | --- |
 | 0 | Success |
-| 1 | Server or runtime error (not found, duplicate release, network failure, …), confirmation declined, or a `doctor` check failed |
+| 1 | Server or runtime error (not found, duplicate release, network failure, …), blocked `release check` or `release create --dry-run`, confirmation declined, or a `doctor` check failed |
 | 2 | Usage error, missing `--yes`, not signed in, or token rejected by the server |
 | 3 | Validation error, release processing failed or timed out (`inspect --wait`), stored sign-in expired or revoked, or browser sign-in denied or timed out |
 | 4 | Account disabled |
-| 130 | Confirmation prompt interrupted (Ctrl-C) |
+| 130 | Prompt interrupted (Ctrl-C) |

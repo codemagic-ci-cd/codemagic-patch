@@ -17,6 +17,7 @@ export interface MutationSafetyInput {
   /** What is about to change. Undefined values are shown as "-". */
   fields: ReadonlyArray<readonly [label: string, value: string | undefined]>;
   format: OutputFormat;
+  nonInteractive?: boolean;
   yes: boolean;
 }
 
@@ -28,14 +29,14 @@ export interface MutationSafetyInput {
  */
 export function assertConsentPossible(
   deps: CliDeps,
-  input: Pick<MutationSafetyInput, "commandName" | "dryRun" | "format" | "yes">,
+  input: Pick<MutationSafetyInput, "commandName" | "dryRun" | "format" | "nonInteractive" | "yes">,
 ): void {
   if (input.dryRun === true || input.yes) {
     return;
   }
 
-  // JSON output promises a run that never stops to ask.
-  if (input.format === "json" || !canPrompt(deps)) {
+  // JSON output or --non-interactive promises a run that never stops to ask.
+  if (input.format === "json" || !canPrompt(deps, input.nonInteractive === true)) {
     const dryRunHint =
       input.dryRun === undefined
         ? ""
@@ -55,6 +56,7 @@ export async function enforceMutationSafety(
     return;
   }
 
+  deps.announceResolvedFlags?.();
   writeLine(deps.stderr, `${input.commandName} will change ${PRODUCT_NAME} state:`);
   for (const line of renderFields(
     input.fields.map(([label, value]) => [label, value ?? "-"]),

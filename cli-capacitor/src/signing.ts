@@ -5,6 +5,8 @@
 // See cli-capacitor-tech-spec › Provenance.
 
 import { createPrivateKey, createSign, type KeyObject } from "node:crypto";
+import { promises as fs } from "node:fs";
+import path from "node:path";
 import { UsageError } from "./errors";
 
 export const SIGNATURE_HASH_ALGORITHM = "sha256";
@@ -51,6 +53,25 @@ export function loadRsaPrivateKey(privateKeyPem: Buffer | string): KeyObject {
   }
 
   return key;
+}
+
+export async function readRsaPrivateKeyFile(
+  privateKeyPath: string,
+): Promise<Buffer> {
+  const resolvedPath = path.resolve(privateKeyPath);
+  let privateKeyPem: Buffer;
+  try {
+    privateKeyPem = await fs.readFile(resolvedPath);
+  } catch (error) {
+    throw new UsageError(
+      `private key file could not be read: ${resolvedPath}${
+        error instanceof Error ? ` (${error.message})` : ""
+      }`,
+    );
+  }
+
+  loadRsaPrivateKey(privateKeyPem);
+  return privateKeyPem;
 }
 
 function base64UrlJson(value: unknown): string {

@@ -1,21 +1,27 @@
 ---
-title: Install
+title: 'Install self-hosted OTA for React Native & Capacitor'
 description: >-
-  Install Patch with Docker Compose, TLS, and OAuth sign-in on your own
-  infrastructure.
+  Install a self-hosted Patch OTA update server for React Native and Capacitor, with Docker Compose, TLS, and OAuth sign-in.
 llmsDescription: >-
   Production install — cmpatch selfhost install, domains, TLS, OAuth sign-in,
   machine size, first admin.
+sidebar_label: Install
+pagination_label: Install
 slug: /install
 ---
 
 # Install
 
+Install Patch on your own server with two commands:
+
+```bash
+npm install -g @codemagic/patch-cli
+cmpatch selfhost install
+```
+
+The wizard asks for your server, your domains, and a GitHub, Bitbucket Cloud, or GitLab account for sign-in (it walks you through creating the OAuth app). To deploy to Fly.io instead, run `cmpatch selfhost install --fly` (see [Installing on Fly.io](#fly)).
+
 For a quick try on your laptop without domains or TLS, start with the [Local quickstart](/docs/local-quickstart) (`cmpatch selfhost local-eval`). That page also covers reaching a real phone through ngrok before you have a domain.
-
-To deploy Patch for production, you can either use a server and domain you own, or [install on Fly.io](#fly). There is an install wizard for both paths, and each requires minimal input.
-
-For either route, you will need a GitHub, Bitbucket Cloud, or GitLab account for sign-in (the installer walks you through creating its OAuth app).
 
 :::note
 If you would prefer a hosted service, then Codemagic can run the server for you. Email [sales@codemagic.io](mailto:sales@codemagic.io) to discuss your requirements.
@@ -36,7 +42,7 @@ The default Compose install runs Caddy, the API and release worker, Postgres, an
 
 - RAM: 2 GB is enough for typical use.
 - CPU: 1 vCPU is enough for typical use.
-- Disk: tens of GB is fine to start. Postgres uses approximately 2GB per 100k users.
+- Disk: tens of GB is fine to start. Postgres uses approximately 2 GB per 100k daily active users.
 - Ports: Ports 80 and 443 need to be open.
 
 The installer can also set up storage on Cloudflare R2, Amazon S3, or Google Cloud Storage instead if you want them to be separate. The installer can
@@ -53,15 +59,7 @@ choice is fixed at install.
 
 ### Run the installer
 
-Install the CLI on your own machine (Node.js `20.19+` or `22.12+`) and start the installer by running:
-
-```bash
-npm install -g @codemagic/patch-cli
-
-cmpatch selfhost install
-```
-
-The command connects over SSH. A few steps ask for a value. The rest run on their own. An unattended run is possible too. The flags are in [Scripted install](/docs/reference/cli-reference#scripted-install).
+With Node.js `20.19+` or `22.12+` installed on your machine, run `cmpatch selfhost install` (from the two commands above). The command connects over SSH. A few steps ask for a value; the rest run on their own. An unattended run is possible too. The flags are in [Scripted install](/docs/reference/cli-reference#scripted-install).
 
 When running the wizard, it will:
 

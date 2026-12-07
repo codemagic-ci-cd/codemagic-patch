@@ -102,7 +102,7 @@ Primary — OTA-active device, or embedded-bundle device with a usable build rec
 - The hash of a binary's embedded bundle is such a value when the build was registered with its embedded bundle and the binary version has a release that is not older than that build (see [Releases Older Than the Binary](#releases-older-than-the-binary)). The server then pre-generates a manifest at that hash, with patches built from the registered bundle. A build that was not registered has no manifest there.
 - A 404 on this path signals "no pre-generated manifest for this specific hash" and the client retries with the fallback path.
 
-The embedded hash. A device running its embedded bundle uses the primary path at `embeddedPackageHash` when the app's build record (`CodemagicPatchBuild.json`, `specs/build-metadata.md`) holds a usable embedded pair: `embeddedPackageHash` is 64 lowercase hexadecimal characters, and `embeddedFiles` is a non-empty list of relative paths that pass the path test of `specs/build-metadata.md` §8. A record without a usable pair, or no record, gives no embedded hash, and the device uses the fallback path directly. The device never hashes its embedded tree; the hash comes from the record. For the request at the embedded hash only:
+The embedded hash. A device running its embedded bundle uses the primary path at `embeddedPackageHash` when the app's build record (`CodemagicPatchBuild.json`) holds a usable embedded pair: `embeddedPackageHash` is 64 lowercase hexadecimal characters, and `embeddedFiles` is a non-empty list of relative paths where each path is non-empty and contains no leading `/`, no backslash, no NUL byte, no empty segment, and no `.` or `..` segment. A record without a usable pair, or no record, gives no embedded hash, and the device uses the fallback path directly. The device never hashes its embedded tree; the hash comes from the record. For the request at the embedded hash only:
 
 - A `403` is read as a `404`. Object storage that grants anonymous reads without listing (an S3 bucket with `s3:GetObject` and no `s3:ListBucket`) answers `403` for a key that does not exist. A `403` at a running package's hash, or at the fallback path, stays an error.
 - After a `404` or `403` the device remembers what the fallback path answered then: the HTTP status, and for a `2xx` a SHA-256 of the body bytes as received. While the fallback path keeps giving that answer, the device asks the fallback path alone. When the answer changes (a new release, a rollout change), it asks at the embedded hash again. A `2xx` at the embedded hash deletes the memory. If that second request fails (a network error, or a status other than `2xx`, `404` and `403`), the device uses the fallback answer it already read and keeps the memory, so the next check asks at the embedded hash again. The memory is `state/embedded-manifest.json` (see [On-Device Package Layout](#on-device-package-layout)).
@@ -187,8 +187,8 @@ Fallback — device with no known hash, or primary 404:
 ### Releases Older Than the Binary
 
 The binary's build time is the `buildTime` member of `CodemagicPatchBuild.json`,
-the build record the SDK embeds in the app (`specs/build-metadata.md` §2 says
-where: at the app root for React Native, in the web directory for Capacitor):
+the build record the SDK embeds in the app (at the app root for React Native,
+in the web directory for Capacitor):
 a positive integer of Unix milliseconds, set when the SDK wrote the record. A
 record without the member, or with any other value there, has no known build
 time.
@@ -403,7 +403,8 @@ decompression on every client.
 ## Metric Event `Failed` Subtype
 
 A `Failed` metric event's `attributes.reason` names the coarse failure category
-(`client/specs/metrics/Spec.md` §`Failed` Event Reason Values). When a category
+(`network`, `invalid_manifest`, `signature_verification`, `integrity`,
+`install_fail`, or `missing_binary_version`). When a category
 encompasses distinct operational causes, `attributes.failure_subtype` carries a
 machine-readable sub-classification — for example, `crash_rollback` under
 `install_fail` when a bundle exhausts its launch-attempt budget without reaching

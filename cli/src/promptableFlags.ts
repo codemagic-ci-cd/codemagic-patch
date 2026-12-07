@@ -11,6 +11,8 @@ import { hasOption } from "./argv";
 import type { PromptableFlag } from "./commandTypes";
 
 export type PromptableFlagIdentity = {
+  /** Boolean flags replay as a bare `--flag` token rather than `--flag <value>`. */
+  boolean?: true;
   /** The name used in "Missing required flag --<label>". */
   label: string;
   /** Every spelling that supplies this flag, including id-shaped aliases. */
@@ -26,6 +28,7 @@ export const PROMPTABLE_FLAGS: Record<PromptableFlag, PromptableFlagIdentity> = 
   name: { label: "name", options: ["--name"] },
   newName: { label: "new-name", options: ["--new-name"] },
   bundlePath: { label: "bundle-path", options: ["--bundle-path"] },
+  url: { label: "url", options: ["--url"] },
   email: { label: "email", options: ["--email", "--user-id"] },
   githubHandle: { label: "github-handle", options: ["--github-handle"] },
   role: { label: "role", options: ["--role"] },
@@ -50,7 +53,22 @@ export const PROMPTABLE_FLAGS: Record<PromptableFlag, PromptableFlagIdentity> = 
     options: ["--dest-deployment", "--dest-deployment-id"],
   },
   label: { label: "label", options: ["--label"] },
-  // Promote asks for this interactively; it is never inherited from the source.
+  targetBinaryVersion: {
+    label: "target-binary-version",
+    options: ["--target-binary-version"],
+  },
+  tokenId: { label: "token-id", options: ["--token-id", "--name"] },
+  webhookId: { label: "webhook-id", options: ["--webhook-id"] },
+  deliveryId: { label: "delivery-id", options: ["--delivery-id"] },
+  invitationId: { label: "invitation-id", options: ["--invitation-id"] },
+  reason: { label: "reason", options: ["--reason"] },
+  code: { label: "code", options: ["--code", "--no-code"] },
+  noCode: {
+    boolean: true,
+    label: "no-code",
+    options: ["--no-code"],
+  },
+  // Promote, release-react and release create ask for this interactively.
   rolloutPercentage: {
     label: "rollout-percentage",
     options: ["--rollout-percentage"],
@@ -93,15 +111,19 @@ export function primaryOptionFor(flag: PromptableFlag): string {
 }
 
 /**
- * The argv tokens that would supply this flag with this value. Every promptable
- * flag takes a value; a boolean one would need the `--flag=value` spelling,
- * because the parser reads a bare `--flag` as true and rejects a following
- * `false` token as a stray positional.
+ * The argv tokens that would supply this flag with this value. Value flags
+ * replay as `[--flag, value]`; boolean flags (such as `--no-code`) replay as
+ * a single `[--flag]` token because a following `true` would be rejected as a
+ * stray positional.
  */
 export function formatFlagAssignment(
   flag: PromptableFlag,
   value: string,
 ): string[] {
+  if (PROMPTABLE_FLAGS[flag].boolean === true) {
+    return value === "true" ? [primaryOptionFor(flag)] : [];
+  }
+
   return [primaryOptionFor(flag), value];
 }
 

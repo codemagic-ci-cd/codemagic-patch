@@ -1,10 +1,8 @@
-// `login` and `logout`, ported from cli/src/commands/auth.ts (@codemagic/patch-cli
-// 0.4.0): the same browser flow (RFC 8252 loopback redirect + PKCE), the same token
-// login and the same endpoints — but a credential file of this CLI's own, so the two
-// CLIs sign in and out independently. What is not here is `cmpatch`'s interactive layer: no
-// "browser or token?" menu and no hidden token prompt (both come from a prompt
-// library this CLI does not carry), and plain progress lines instead of a spinner.
-// `login` signs in through the browser unless --token is given.
+// `login` and `logout`, ported from cli/src/commands/auth.ts (@codemagic/patch-cli):
+// the same browser flow (RFC 8252 loopback redirect + PKCE), the same interactive
+// browser-or-token menu and masked token entry, and the same endpoints — but a
+// credential file of this CLI's own, so the two CLIs sign in and out independently.
+// Progress still uses plain lines instead of a spinner.
 // See cli-capacitor-tech-spec › Provenance.
 
 import {
@@ -17,6 +15,7 @@ import {
 } from "./api";
 import { CLI_NAME, PRODUCT_NAME } from "./branding";
 import { openBrowser } from "./browserOpen";
+import { canPrompt } from "./confirm";
 import {
   loadStoredCredential,
   removeStoredCredentialOfUser,
@@ -30,6 +29,7 @@ import { generateLoginPkceMaterial } from "./loginPkce";
 import { startLoopbackLoginServer } from "./loopbackLoginServer";
 import { isRecord, writeLine } from "./output";
 import { HttpProblemError } from "./problem-details";
+import type { PromptFn } from "./prompt";
 
 /**
  * Wait budget for the whole browser round-trip (open → sign in → approve →
@@ -39,6 +39,7 @@ const DEFAULT_BROWSER_LOGIN_TIMEOUT_SECONDS = 300;
 
 export interface LoginCommand {
   noBrowser: boolean;
+  nonInteractive?: boolean;
   serverUrl?: string;
   timeoutSeconds?: number;
   token?: string;
@@ -54,10 +55,21 @@ export async function executeLogin(
 ): Promise<void> {
   const serverUrl = resolveServerUrl(command.serverUrl, deps.env);
 
-  const credential =
-    command.token !== undefined
-      ? await executeTokenLogin(serverUrl, command.token, deps)
-      : await executeBrowserLoginOrExplain(serverUrl, command, deps);
+  let credential: StoredCredential;
+  if (command.token !== undefined) {
+    credential = await executeTokenLogin(serverUrl, command.token, deps);
+  } else {
+    const prompt = resolveInteractivePrompt(command, deps);
+    if (prompt !== undefined && !command.noBrowser) {
+      const method = await promptAuthMethod(prompt);
+      credential =
+        method === "token"
+          ? await executeTokenLogin(serverUrl, await promptToken(prompt), deps)
+          : await executeBrowserLoginOrExplain(serverUrl, command, deps, prompt);
+    } else {
+      credential = await executeBrowserLoginOrExplain(serverUrl, command, deps, prompt);
+    }
+  }
 
   writeLine(
     deps.stdout,
@@ -78,6 +90,7 @@ async function executeBrowserLoginOrExplain(
   serverUrl: string,
   command: LoginCommand,
   deps: CliDeps,
+  prompt?: PromptFn,
 ): Promise<StoredCredential> {
   // Only the probe decides "no browser sign-in here". A 404 from the exchange, after a
   // sign-in the server plainly offered, means the code expired or was already used —
@@ -90,12 +103,51 @@ async function executeBrowserLoginOrExplain(
       throw error;
     }
 
+    if (prompt !== undefined) {
+      writeLine(
+        deps.stderr,
+        "This server does not support browser sign-in. Paste a personal access token instead.",
+      );
+      return executeTokenLogin(serverUrl, await promptToken(prompt), deps);
+    }
+
     throw new ValidationError(
       `This server does not support browser sign-in. Re-run with \`${CLI_NAME} login --server-url ${serverUrl} --token <token>\`.`,
     );
   }
 
   return executeBrowserLogin(serverUrl, dashboardOrigin, command, deps);
+}
+
+function resolveInteractivePrompt(
+  command: LoginCommand,
+  deps: CliDeps,
+): PromptFn | undefined {
+  if (!canPrompt(deps, command.nonInteractive === true)) {
+    return undefined;
+  }
+
+  return deps.prompt;
+}
+
+async function promptAuthMethod(prompt: PromptFn): Promise<"browser" | "token"> {
+  const value = await prompt({
+    choices: [
+      { title: "Sign in with your browser", value: "browser" },
+      { title: "Paste a personal access token", value: "token" },
+    ],
+    message: "How would you like to sign in?",
+    type: "select",
+  });
+
+  return value === "token" ? "token" : "browser";
+}
+
+async function promptToken(
+  prompt: PromptFn,
+  message = "Personal access token",
+): Promise<string> {
+  return prompt({ message, type: "password" });
 }
 
 /**

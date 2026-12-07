@@ -23,10 +23,10 @@ target binary versions, mandatory releases, rollout percentages, promote, and
 rollback all exist in Codemagic Patch and mean what you expect. The structural
 differences worth knowing before you start:
 
-- **Two base URLs instead of one server URL.** Devices talk to the API server
-  for manifest routing and download artifacts from static storage / a CDN.
-  Your app configures both (`CodemagicPatchApiUrl` +
-  `CodemagicPatchDownloadBaseUrl`)
+- **Two base URLs instead of one server URL.** Devices fetch manifests and
+  download artifacts directly from static storage / a CDN
+  (`CodemagicPatchDownloadBaseUrl`), and report metrics to the API server
+  (`CodemagicPatchApiUrl`). Your app configures both.
 - **Client configuration lives in native resources.** There is no JavaScript
   API for server URLs or stored configuration. A default deployment key
   remains required in native config, and individual update checks can pass
@@ -291,7 +291,7 @@ does not set a default server URL — store it once with
   carries no fingerprint, and there is no CLI flag to skip it.
   `release-react` always computes the native-project fingerprint (via
   `@expo/fingerprint`) and fails with a validation error when it can't — run
-  from the project root or pass `--project-root`. `release` computes it the
+  from the project root or pass `--project-root`. `release create` computes it the
   same way, or accepts a precomputed value via `--fingerprint`. The
   fingerprint drives compatibility-based delivery across binary versions, a
   concept CodePush did not have.

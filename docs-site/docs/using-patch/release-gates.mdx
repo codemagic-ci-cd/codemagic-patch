@@ -1,0 +1,85 @@
+---
+title: 'OTA release gates: promotion & CI service accounts'
+sidebar_label: Release gates
+pagination_label: Release gates
+description: >-
+  Per-deployment guardrails to require promotion from Staging and restrict
+  Production releases to CI service accounts.
+llmsDescription: 'require_promotion and require_service_account — deployment guardrails, CI service accounts.'
+---
+
+# Release gates
+
+Each deployment has two optional guardrails that run after team permissions (`release.deploy`): one requires releases to arrive through `promote`, and the other requires a team service account instead of a personal login or personal token. Both default to `false` (open). Only team admins and owners (`app.manage`) can change them.
+
+## Choose a workflow
+
+Pick the combination that matches how your team ships to Production:
+
+| Workflow | Production setting | Notes |
+| --- | --- | --- |
+| **CI uploads to Staging, a person promotes to Production** (recommended starting point) | `--require-promotion=true` | Blocks accidental direct uploads to Production while keeping Dashboard and CLI `promote` open to teammates. |
+| **CI uploads directly to Production (no laptop publishes)** | `--require-service-account=true` | Refuses personal sessions and personal API tokens; CI uses a team service-account token. |
+| **CI uploads to Staging and CI promotes to Production** | `--require-promotion=true --require-service-account=true` | Enforces both: every Production release must be promoted by a team service account. Note that human Dashboard and CLI promotes are also refused. |
+
+## The two guardrails
+
+| Setting | Default | What it guards |
+| --- | --- | --- |
+| `require_promotion` | `false` | Refuses direct uploads (`release-react`, `release create`) with `403 promotion-required`. Releases must be published to another deployment first and promoted in. |
+| `require_service_account` | `false` | Refuses `create` and `promote` from personal sessions or personal API tokens with `403 service-account-required`. Only a service account owned by the deployment's team is allowed. |
+
+`cmpatch release-react`, `cmpatch release create`, and `cmpatch-capacitor release create` check these guardrails before bundling or archiving so a blocked live upload fails immediately instead of after a full build. With `--dry-run`, `cmpatch release-react --dry-run` skips bundling and exits `1` when blocked, and `release create --dry-run` on both CLIs checks the server and exits `1` when blocked (reporting the details under `serverCheck` in `--format json`; `warnings` is only emitted on older servers that do not expose `release-preview`). You can also run `cmpatch release check` or `cmpatch-capacitor release check` to check deployment guardrails without building or archiving a bundle.
+
+## What is gated and what stays open
+
+Release gates are operational guardrails on introducing new releases, not per-deployment RBAC:
+
+| Operation | Gated | Why |
+| --- | --- | --- |
+| `release create`, `release-react` | Yes | Introduces a new bundle directly into the deployment |
+| `release promote` | `require_service_account` only | Introduces an already-uploaded bundle into the deployment |
+| `release rollback`, `release disable` | No | Incident response should never be blocked by a release gate |
+| `release patch` (rollout %, mandatory, enable) | No | Manages an existing release |
+| `binary register` / `binary remove` | No | Updates store-binary metadata rather than publishing a release |
+| `deployment clear` | No | Separate deployment-management operation |
+
+## View or update settings
+
+Use `cmpatch deployment setting` (the same read/update pattern as `cmpatch app setting`):
+
+```bash
+# View current guardrails (works with --deployment or --deployment-id)
+cmpatch deployment setting --app MyApp-iOS --deployment Production
+
+# Recommended: block direct Production uploads, allow team promotes
+cmpatch deployment setting --app MyApp-iOS --deployment Production \
+  --require-promotion=true
+
+# Also restrict Production create/promote to team service accounts (CI)
+cmpatch deployment setting --app MyApp-iOS --deployment Production \
+  --require-promotion=true --require-service-account=true
+```
+
+You can also pass `--require-promotion` and `--require-service-account` when creating a deployment:
+
+```bash
+cmpatch deployment create --app MyApp-iOS --name Production \
+  --require-promotion --require-service-account
+```
+
+`cmpatch deployment list` (and `cmpatch-capacitor deployment list`) shows active guardrails in the `PROTECTION` column (`promotion`, `service account`, or blank when unprotected). Viewing or changing release gates is not yet available in the web dashboard or `cmpatch-capacitor` (`deployment setting` and `deployment create` gate flags); use `cmpatch deployment setting` or `PATCH /v1/deployments/:id`.
+
+## Service accounts for CI
+
+:::warning
+Before turning on `--require-service-account=true`, check how your CI authenticates. Personal tokens created with `cmpatch token create` are refused once this guardrail is enabled.
+:::
+
+Provision a team service account from a browser sign-in (`cmpatch login`) and store its token in CI:
+
+```bash
+cmpatch member provision --email ci-bot@example.com --role developer
+```
+
+Store the one-time token as `CODEMAGIC_PATCH_TOKEN` (or pass `--token`). Rotate it with `cmpatch member rotate-token`, and run `cmpatch whoami` (or `cmpatch-capacitor whoami`) to see whether your current credentials belong to a personal account or a team service account. Details: [Security and access](/docs/using-patch/security#api-tokens-ci-and-automation).

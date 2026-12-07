@@ -9,6 +9,8 @@
 
 import { teamAppsPath } from "./appFramework";
 import { hasBooleanOption, readOptionValue } from "./argv";
+import { loadCliConfig, loadProjectConfig } from "./configStore";
+import { resolveEffectiveContext } from "./localContext";
 import {
   CONFIG_DEFAULTED_FLAGS,
   formatFlagAssignment,
@@ -30,11 +32,21 @@ import {
 import {
   noTeamsAvailableError,
   resolveDeploymentId,
+  resolveReleaseId,
 } from "./commands/resolveNames";
 import {
+  CUSTOM_CHOICE_SENTINEL,
+  listBinaryVersionChoices,
+  listFailureCodeChoices,
+  listFailureReasonChoices,
   listNamedResources,
+  listPendingInvitationChoices,
   listReleaseChoices,
   listReleaseLabels,
+  listTokenChoices,
+  listWebhookChoices,
+  listWebhookDeliveryChoices,
+  NO_CODE_CHOICE_SENTINEL,
   promptBundler,
   promptChoice,
   promptName,
@@ -42,7 +54,9 @@ import {
   promptResource,
   promptSelect,
   promptServerUrl,
+  promptTargetBinaryVersion,
   promptValue,
+  promptWebhookUrl,
   TEAM_ROLES,
   type NamedResource,
 } from "./flagPrompts";
@@ -221,6 +235,10 @@ async function askFor(
     answers.bundlePath = await promptValue(prompt, "Path to the bundle");
   }
 
+  if (wanted.has("url")) {
+    answers.url = await promptWebhookUrl(deps, prompt);
+  }
+
   if (wanted.has("email")) {
     answers.email = await promptValue(prompt, "Email address");
   }
@@ -303,19 +321,20 @@ async function askFor(
       readOptionValue(argv, "--server-url");
     const scope =
       commandKind === "release-promote" ? "promote-source" : "deployment";
-    const sourceTeam =
-      scope === "promote-source" && serverUrl !== undefined
-        ? await askForPromoteSourceTeam({
+    const scopedTeam =
+      serverUrl !== undefined
+        ? await askForScopedTeam({
             argv,
             current: { ...current, ...answers },
             deps,
             prompt,
+            scope,
             serverUrl,
           })
         : undefined;
 
-    if (sourceTeam?.answer !== undefined) {
-      answers.team = sourceTeam.answer;
+    if (scopedTeam?.answer !== undefined) {
+      answers.team = scopedTeam.answer;
     }
 
     answers.label = await askForLabel(prompt, {
@@ -324,8 +343,266 @@ async function askFor(
       deps,
       scope,
       serverUrl,
-      teamId: sourceTeam?.teamId,
+      teamId: scopedTeam?.teamId,
     });
+  }
+
+  const effectiveServerUrl =
+    answers.serverUrl ?? current.serverUrl ?? readOptionValue(argv, "--server-url");
+  const effectiveCurrent = { ...current, ...answers };
+  const token = readOptionValue(argv, "--token");
+
+  if (wanted.has("targetBinaryVersion")) {
+    if (commandKind === "binary-remove" && effectiveServerUrl !== undefined) {
+      const scopedTeam = await askForScopedTeam({
+        argv,
+        current: { ...effectiveCurrent, ...answers },
+        deps,
+        prompt,
+        scope: "deployment",
+        serverUrl: effectiveServerUrl,
+      });
+      if (scopedTeam?.answer !== undefined) {
+        answers.team = scopedTeam.answer;
+      }
+      const deploymentId = await resolveScopedDeploymentId(
+        argv,
+        { ...effectiveCurrent, ...answers },
+        deps,
+        effectiveServerUrl,
+        token,
+        scopedTeam?.teamId,
+      );
+      if (deploymentId !== undefined) {
+        const choices = await listBinaryVersionChoices(
+          deps,
+          effectiveServerUrl,
+          deploymentId,
+          token,
+        );
+        if (choices.length === 0) {
+          throw new UsageError(
+            "No binary versions found in this deployment.",
+          );
+        }
+        const [only] = choices;
+        answers.targetBinaryVersion =
+          inferSoleEntry && choices.length === 1 && only !== undefined
+            ? only.value
+            : await promptSelect(prompt, "Select target binary version", choices);
+      } else {
+        answers.targetBinaryVersion = await promptTargetBinaryVersion(
+          deps,
+          prompt,
+        );
+      }
+    } else {
+      answers.targetBinaryVersion = await promptTargetBinaryVersion(deps, prompt);
+    }
+  }
+
+  if (wanted.has("tokenId") && effectiveServerUrl !== undefined) {
+    const choices = await listTokenChoices(deps, effectiveServerUrl, token);
+    if (choices.length === 0) {
+      throw new UsageError("No API tokens found.");
+    }
+    // Always prompt even for a single token: the confirm note prints the
+    // opaque token ID, so the picker is where the user sees the display name.
+    answers.tokenId = await promptSelect(
+      prompt,
+      "Select token to revoke",
+      choices,
+    );
+  }
+
+  if (wanted.has("webhookId") && effectiveServerUrl !== undefined) {
+    const teamId = await resolveTransientTeamId({
+      argv,
+      current: effectiveCurrent,
+      deps,
+      projectRoot,
+      prompt,
+      serverUrl: effectiveServerUrl,
+      token,
+    });
+    const choices = await listWebhookChoices(
+      deps,
+      effectiveServerUrl,
+      teamId,
+      token,
+    );
+    if (choices.length === 0) {
+      throw new UsageError(
+        "No webhooks found for this team. Create one first.",
+      );
+    }
+    const [only] = choices;
+    answers.webhookId =
+      inferSoleEntry && choices.length === 1 && only !== undefined
+        ? only.value
+        : await promptSelect(prompt, "Select webhook", choices);
+  }
+
+  if (wanted.has("deliveryId")) {
+    const webhookId =
+      answers.webhookId ??
+      effectiveCurrent.webhookId ??
+      readOptionValue(argv, "--webhook-id");
+    if (webhookId !== undefined && effectiveServerUrl !== undefined) {
+      const choices = await listWebhookDeliveryChoices(
+        deps,
+        effectiveServerUrl,
+        webhookId,
+        token,
+      );
+      if (choices.length === 0) {
+        throw new UsageError("No deliveries found for this webhook.");
+      }
+      const [only] = choices;
+      answers.deliveryId =
+        inferSoleEntry && choices.length === 1 && only !== undefined
+          ? only.value
+          : await promptSelect(prompt, "Select webhook delivery", choices);
+    } else {
+      answers.deliveryId = await promptValue(prompt, "Delivery ID");
+    }
+  }
+
+  if (wanted.has("invitationId") && effectiveServerUrl !== undefined) {
+    const teamId = await resolveTransientTeamId({
+      argv,
+      current: effectiveCurrent,
+      deps,
+      projectRoot,
+      prompt,
+      serverUrl: effectiveServerUrl,
+      token,
+    });
+    const choices = await listPendingInvitationChoices(
+      deps,
+      effectiveServerUrl,
+      teamId,
+      token,
+    );
+    if (choices.length === 0) {
+      throw new UsageError("No pending invitations found for this team.");
+    }
+    // Always prompt even for a single invitation: the confirm note prints the
+    // opaque invitation ID, so the picker is where the invitee is shown.
+    answers.invitationId = await promptSelect(
+      prompt,
+      "Select pending invitation to revoke",
+      choices,
+    );
+  }
+
+  let cachedFailureScope:
+    | { kind: "deployment"; id: string }
+    | { kind: "release"; id: string }
+    | undefined;
+  let failureScopeResolved = false;
+  const ensureFailureScope = async (): Promise<
+    { kind: "deployment"; id: string } | { kind: "release"; id: string } | undefined
+  > => {
+    if (failureScopeResolved) {
+      return cachedFailureScope;
+    }
+    failureScopeResolved = true;
+    if (effectiveServerUrl === undefined) {
+      return undefined;
+    }
+    const mergedCurrent = { ...effectiveCurrent, ...answers };
+    const isExplicitReleaseId =
+      (commandKind === "release-failures" ||
+        commandKind === "release-failure-events") &&
+      readOptionValue(argv, "--release-id") !== undefined;
+    const scopedTeam = !isExplicitReleaseId
+      ? await askForScopedTeam({
+          argv,
+          current: mergedCurrent,
+          deps,
+          prompt,
+          scope: "deployment",
+          serverUrl: effectiveServerUrl,
+        })
+      : undefined;
+    if (scopedTeam?.answer !== undefined) {
+      answers.team = scopedTeam.answer;
+    }
+    cachedFailureScope = await resolveFailureScope(
+      commandKind,
+      argv,
+      { ...mergedCurrent, ...answers },
+      deps,
+      effectiveServerUrl,
+      token,
+      scopedTeam?.teamId,
+    );
+    return cachedFailureScope;
+  };
+
+  if (wanted.has("reason")) {
+    const failureScope = await ensureFailureScope();
+    const choices =
+      failureScope !== undefined && effectiveServerUrl !== undefined
+        ? await listFailureReasonChoices(
+            deps,
+            effectiveServerUrl,
+            failureScope,
+            token,
+          )
+        : [];
+    if (choices.length === 0) {
+      answers.reason = await promptValue(prompt, "Failure reason");
+    } else {
+      const picked = await promptSelect(prompt, "Select failure reason", [
+        ...choices,
+        { title: "Enter another reason…", value: CUSTOM_CHOICE_SENTINEL },
+      ]);
+      answers.reason =
+        picked === CUSTOM_CHOICE_SENTINEL
+          ? await promptValue(prompt, "Failure reason")
+          : picked;
+    }
+  }
+
+  if (wanted.has("code")) {
+    const reason =
+      answers.reason ??
+      effectiveCurrent.reason ??
+      readOptionValue(argv, "--reason");
+    const failureScope =
+      reason !== undefined ? await ensureFailureScope() : undefined;
+    const choices =
+      failureScope !== undefined &&
+      effectiveServerUrl !== undefined &&
+      reason !== undefined
+        ? await listFailureCodeChoices(
+            deps,
+            effectiveServerUrl,
+            failureScope,
+            reason,
+            token,
+          )
+        : [];
+    const options =
+      choices.length > 0
+        ? [
+            ...choices,
+            { title: "Enter another code…", value: CUSTOM_CHOICE_SENTINEL },
+          ]
+        : [
+            { title: "(no code)", value: NO_CODE_CHOICE_SENTINEL },
+            { title: "Enter a failure code…", value: CUSTOM_CHOICE_SENTINEL },
+          ];
+    const picked = await promptSelect(prompt, "Select failure code", options);
+    if (picked === NO_CODE_CHOICE_SENTINEL) {
+      answers.noCode = "true";
+    } else if (picked === CUSTOM_CHOICE_SENTINEL) {
+      answers.code = await promptValue(prompt, "Failure code");
+    } else {
+      answers.code = picked;
+    }
   }
 
   if (wanted.has("platform")) {
@@ -577,34 +854,37 @@ async function pickTeam(context: {
 }
 
 /**
- * Promote's source and destination are both looked up by app name in the team
- * the parser attaches. Left to the resolver, the label picker would ask for
- * that team itself and keep only the label, and execution would ask again and
- * could land in another team. So when the source is named by app and
- * deployment and no id pins the team, it is picked here, once, the way the
- * walk picks it (a stored team wins when it matches), and recorded like any
- * walked pick: the releases listed are the ones execution looks the label up
- * in, and the `Using:` line replays the team. An explicit `--team` is left to
- * the resolver: the explicit token wins on the re-parse, so a pick could not
- * change what runs.
+ * Resolves and preserves the team for name-scoped deployment lookups (release
+ * labels, promote's source deployment, `binary remove`, and failure pickers).
+ * Left to `resolveDeploymentId`, a multi-team account would prompt inside the
+ * lookup and discard the chosen team, causing execution (or a follow-up picker)
+ * to ask again and leaving `--team` out of `Using:`. Picking once here records
+ * the answer so every picker, execution, and replay stays in the same team.
  */
-async function askForPromoteSourceTeam(context: {
+async function askForScopedTeam(context: {
   argv: string[];
   current: CommandDefaultFlagValues;
   deps: InteractiveFlagDeps;
   prompt: PromptFn;
+  scope: "deployment" | "promote-source";
   serverUrl: string;
 }): Promise<{ answer?: string; teamId: string } | undefined> {
-  const { argv, current, deps, prompt, serverUrl } = context;
+  const { argv, current, deps, prompt, scope, serverUrl } = context;
+  const deploymentIdOption =
+    scope === "promote-source" ? "--source-deployment-id" : "--deployment-id";
+  const deploymentOption =
+    scope === "promote-source" ? "--source-deployment" : "--deployment";
+  const currentDeployment =
+    scope === "promote-source" ? current.sourceDeployment : current.deployment;
+
   const scopedElsewhere =
-    readOptionValue(argv, "--source-deployment-id") !== undefined ||
+    readOptionValue(argv, deploymentIdOption) !== undefined ||
     (readOptionValue(argv, "--app-id") ?? current.appId) !== undefined ||
     (readOptionValue(argv, "--team-id") ?? current.teamId) !== undefined ||
     readOptionValue(argv, "--team") !== undefined;
   const nameScoped =
     (readOptionValue(argv, "--app") ?? current.app) !== undefined &&
-    (readOptionValue(argv, "--source-deployment") ?? current.sourceDeployment) !==
-      undefined;
+    (readOptionValue(argv, deploymentOption) ?? currentDeployment) !== undefined;
 
   if (scopedElsewhere || !nameScoped) {
     return undefined;
@@ -638,7 +918,7 @@ async function askForLabel(
     deps: InteractiveFlagDeps;
     scope: "deployment" | "promote-source";
     serverUrl: string | undefined;
-    /** The team `askForPromoteSourceTeam` picked, when it had to pick one. */
+    /** The team `askForScopedTeam` picked, when it had to pick one. */
     teamId?: string;
   },
 ): Promise<string> {
@@ -652,7 +932,7 @@ async function askForLabel(
   const deploymentId =
     scope === "promote-source"
       ? await resolvePromoteSourceDeploymentId(argv, current, deps, serverUrl, token, teamId)
-      : await resolveLabelDeploymentId(argv, current, deps, serverUrl, token);
+      : await resolveScopedDeploymentId(argv, current, deps, serverUrl, token, teamId);
 
   if (deploymentId === undefined) {
     return promptValue(prompt, "Release label");
@@ -725,19 +1005,125 @@ async function resolvePromoteSourceDeploymentId(
 }
 
 /**
- * The deployment whose releases the label picker lists. The scope the command
- * will act on can arrive as an explicit id, as flag-supplied names, or as
- * stored configuration (`current` carries those defaults) — all of them
- * identify the same deployment execution will resolve, so all of them earn the
- * picked list. Resolution reuses execution's own resolver: same walk, same
- * not-found and ambiguity errors.
+ * Resolves a team ID for listing commands whose own schema accepts no `--team`
+ * flag (such as `webhook show|…|redeliver` and `member invite-revoke`). Honors
+ * env, project, and user default teams when they match a visible team, and
+ * falls back to asking when multiple teams exist or a stored team is stale,
+ * without adding `team` to `answers` so `Using:` replays only accepted flags.
  */
-async function resolveLabelDeploymentId(
+async function resolveTransientTeamId(context: {
+  argv: string[];
+  current: CommandDefaultFlagValues;
+  deps: InteractiveFlagDeps;
+  projectRoot: string;
+  prompt: PromptFn;
+  serverUrl: string;
+  token: string | undefined;
+}): Promise<string> {
+  const { argv, current, deps, projectRoot, prompt, serverUrl, token } = context;
+  const explicitTeamId = readOptionValue(argv, "--team-id");
+  if (explicitTeamId !== undefined) {
+    return explicitTeamId;
+  }
+
+  let storedTeam = current.team ?? current.teamId;
+  if (storedTeam === undefined) {
+    const userConfig = await loadCliConfig({ env: deps.env }).catch(() => ({}));
+    const projectConfig = await loadProjectConfig(projectRoot).catch(() => ({}));
+    const effective = resolveEffectiveContext(
+      deps.env,
+      userConfig,
+      projectConfig,
+      projectRoot,
+    );
+    storedTeam = effective.team?.value ?? effective.teamId?.value;
+  }
+
+  const team = await pickTeam({
+    argv,
+    current: storedTeam !== undefined ? { ...current, team: storedTeam } : current,
+    deps,
+    prompt,
+    serverUrl,
+    token,
+    wantedTeam: false,
+  });
+
+  return team.teamId;
+}
+
+async function resolveFailureScope(
+  commandKind: string,
   argv: string[],
   current: CommandDefaultFlagValues,
   deps: InteractiveFlagDeps,
   serverUrl: string,
   token: string | undefined,
+  pickedTeamId?: string,
+): Promise<
+  { kind: "deployment"; id: string } | { kind: "release"; id: string } | undefined
+> {
+  if (
+    commandKind === "deployment-failures" ||
+    commandKind === "deployment-failure-events"
+  ) {
+    const deploymentId = await resolveScopedDeploymentId(
+      argv,
+      current,
+      deps,
+      serverUrl,
+      token,
+      pickedTeamId,
+    );
+    return deploymentId !== undefined
+      ? { id: deploymentId, kind: "deployment" }
+      : undefined;
+  }
+
+  if (
+    commandKind === "release-failures" ||
+    commandKind === "release-failure-events"
+  ) {
+    const explicitReleaseId = readOptionValue(argv, "--release-id");
+    if (explicitReleaseId !== undefined) {
+      return { id: explicitReleaseId, kind: "release" };
+    }
+    const deploymentId = await resolveScopedDeploymentId(
+      argv,
+      current,
+      deps,
+      serverUrl,
+      token,
+      pickedTeamId,
+    );
+    const releaseLabel = readOptionValue(argv, "--label") ?? current.label;
+    if (deploymentId === undefined || releaseLabel === undefined) {
+      return undefined;
+    }
+    const releaseId = await resolveReleaseId(
+      { deployment: { deploymentId }, releaseLabel },
+      serverUrl,
+      token,
+      deps,
+    );
+    return { id: releaseId, kind: "release" };
+  }
+
+  return undefined;
+}
+
+/**
+ * The deployment scoped by explicit ID, flag-supplied names, or stored
+ * configuration (`current` carries project/platform defaults already resolved
+ * upstream). Shared by release labels, `binary remove`, and failure pickers.
+ */
+async function resolveScopedDeploymentId(
+  argv: string[],
+  current: CommandDefaultFlagValues,
+  deps: InteractiveFlagDeps,
+  serverUrl: string,
+  token: string | undefined,
+  pickedTeamId?: string,
 ): Promise<string | undefined> {
   const explicitDeploymentId = readOptionValue(argv, "--deployment-id");
 
@@ -752,17 +1138,20 @@ async function resolveLabelDeploymentId(
     return undefined;
   }
 
-  // Deliberately the same shape the parsed command will carry — an app id or
-  // an app name, nothing more — so the deployment listed here is the one
-  // execution resolves.
   const appId = readOptionValue(argv, "--app-id") ?? current.appId;
   const appName = readOptionValue(argv, "--app") ?? current.app;
+  const teamId = readOptionValue(argv, "--team-id") ?? current.teamId ?? pickedTeamId;
+  const teamName = readOptionValue(argv, "--team") ?? current.team;
 
   const selector: DeploymentSelector | undefined =
     appId !== undefined
       ? { appId, deploymentName }
       : appName !== undefined
-        ? { appName, deploymentName }
+        ? teamId !== undefined
+          ? { appName, deploymentName, teamId }
+          : teamName !== undefined
+            ? { appName, deploymentName, teamName }
+            : { appName, deploymentName }
         : undefined;
 
   if (selector === undefined) {

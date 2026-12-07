@@ -35,9 +35,9 @@ export function LocalConsentPage() {
   if (configQuery.isPending) {
     return (
       <AuthBackdrop>
-        <main className="relative z-[2] text-center text-white" role="status">
-          <div className="spinner" aria-hidden="true" />
-          <p className="mt-2 text-[14px] text-[rgba(255,255,255,.6)]">
+        <main className="relative z-[2] text-center" role="status">
+          <div className="spinner blue" aria-hidden="true" />
+          <p className="mt-2 text-[14px] text-fg-3">
             Checking sign-in configuration…
           </p>
         </main>

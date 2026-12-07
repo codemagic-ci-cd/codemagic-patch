@@ -1,4 +1,7 @@
 ---
+title: 'Troubleshooting React Native & Capacitor OTA updates'
+sidebar_label: Troubleshooting and debugging
+pagination_label: Troubleshooting and debugging
 sidebar_position: 7
 description: 'Diagnose common OTA issues with cmpatch doctor, logs, and integration checks.'
 llmsDescription: >-
@@ -439,7 +442,7 @@ The command must run from the React Native project root (where `package.json` an
 
 The bundle was published from the wrong directory level. The WebView loads the release root directly, so `index.html` must be at the top level of `--bundle-path`. Pass the `webDir` directory itself (usually `www`), or a ZIP of its contents rather than of the folder. `cmpatch-capacitor release create` checks for a top-level `index.html` before uploading. Build the web app first; the CLI does not run the build.
 
-To validate a bundle without uploading it, run `release create --dry-run`.
+To validate a bundle and check deployment eligibility without uploading it, run `release create --dry-run`.
 
   </TabItem>
 </SdkTabs>

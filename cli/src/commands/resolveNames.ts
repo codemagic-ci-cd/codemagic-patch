@@ -10,6 +10,10 @@ import { authenticatedRequest } from "../authenticatedRequest";
 import { promptResource } from "../flagPrompts";
 import { isRecord } from "../output";
 import {
+  extractDeploymentGateSnapshot,
+  type DeploymentGateSnapshot,
+} from "./releaseGatePreflight";
+import {
   buildApiUrl,
   buildApiUrlWithQuery,
   canPromptOnStderr,
@@ -86,16 +90,55 @@ export async function resolveDeploymentId(
   return (await resolveDeployment(deployment, serverUrl, token, deps, options)).id;
 }
 
-/** The deployment's id, and its key when it was looked up by name (not for --deployment-id). */
+/**
+ * Resolves a deployment selector to its id and, when resolved by name from
+ * `GET /v1/apps/:appId/deployments`, preserves the deployment's release-gate
+ * fields so callers can preflight without an extra round-trip.
+ */
+export async function resolveDeploymentTarget(
+  deployment: DeploymentSelector,
+  serverUrl: string,
+  token: string | undefined,
+  deps: CommandDeps,
+  options: ResolveOptions = {},
+): Promise<{
+  deploymentId: string;
+  deploymentKey?: string;
+  gateSnapshot: DeploymentGateSnapshot | null;
+}> {
+  const resolved = await resolveDeployment(
+    deployment,
+    serverUrl,
+    token,
+    deps,
+    options,
+  );
+  return {
+    deploymentId: resolved.id,
+    ...(resolved.deploymentKey !== undefined
+      ? { deploymentKey: resolved.deploymentKey }
+      : {}),
+    gateSnapshot: resolved.gateSnapshot,
+  };
+}
+
+/**
+ * The deployment's id, plus its key and release-gate snapshot when looked up
+ * by name (not for `--deployment-id`).
+ */
 export async function resolveDeployment(
   deployment: DeploymentSelector,
   serverUrl: string,
   token: string | undefined,
   deps: CommandDeps,
   options: ResolveOptions = {},
-): Promise<{ deploymentKey?: string; id: string }> {
+): Promise<{
+  deploymentKey?: string;
+  gateSnapshot: DeploymentGateSnapshot | null;
+  id: string;
+}> {
   if (deployment.deploymentId !== undefined) {
-    return { id: deployment.deploymentId };
+    return { gateSnapshot: null, id: deployment.deploymentId };
   }
 
   const appId = await resolveAppId(
@@ -112,13 +155,18 @@ export async function resolveDeployment(
     options,
   );
 
-  const deployments = await requestNamedResourceList(
-    deps,
+  const response = await authenticatedRequest(deps, {
+    init: {
+      method: "GET",
+    },
     serverUrl,
-    `/v1/apps/${encodeURIComponent(appId)}/deployments`,
     token,
-    "deployments",
-  );
+    url: buildApiUrl(
+      serverUrl,
+      `/v1/apps/${encodeURIComponent(appId)}/deployments`,
+    ),
+  });
+  const deployments = parseNamedResourceList(response, "deployments");
   const resolvedDeployment = matchNamedResource(
     deployments,
     deployment.deploymentName,
@@ -136,7 +184,16 @@ export async function resolveDeployment(
     );
   }
 
+  const rawDeployments =
+    isRecord(response) && Array.isArray(response.deployments)
+      ? response.deployments
+      : [];
+  const rawMatch = rawDeployments.find(
+    (entry) => isRecord(entry) && entry.id === resolvedDeployment.id,
+  );
+
   return {
+    gateSnapshot: extractDeploymentGateSnapshot(rawMatch),
     id: resolvedDeployment.id,
     ...(resolvedDeployment.deploymentKey !== undefined
       ? { deploymentKey: resolvedDeployment.deploymentKey }

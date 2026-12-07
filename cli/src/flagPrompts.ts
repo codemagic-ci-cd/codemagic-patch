@@ -13,7 +13,12 @@ import {
   type CommandDeps,
 } from "./commands/shared";
 import { isRecord, writeLine } from "./output";
+import {
+  HttpProblemError,
+  ServerFeatureUnavailableError,
+} from "./problem-details";
 import type { PromptFn, SelectChoice } from "./prompt";
+import { assertExplicitBinaryVersion } from "./targetBinaryVersion";
 
 export type NamedResource = {
   id: string;
@@ -414,4 +419,433 @@ export async function listNamedResources(
         : {}),
     };
   });
+}
+
+export const CUSTOM_CHOICE_SENTINEL = "__custom_choice__";
+export const NO_CODE_CHOICE_SENTINEL = "__no_code__";
+
+export async function promptWebhookUrl(
+  deps: Pick<CommandDeps, "stderr">,
+  prompt: PromptFn,
+  initial?: string,
+): Promise<string> {
+  for (;;) {
+    const value = String(
+      await prompt({ initial, message: "Webhook URL", type: "text" }),
+    ).trim();
+    if (value.length === 0) {
+      return value;
+    }
+
+    try {
+      return assertHttpUrl(value, "Webhook URL");
+    } catch (error) {
+      if (!(error instanceof ValidationError)) {
+        throw error;
+      }
+
+      if (deps.stderr !== undefined) {
+        writeLine(deps.stderr, error.message);
+      }
+      initial = value;
+    }
+  }
+}
+
+export async function promptTargetBinaryVersion(
+  deps: Pick<CommandDeps, "stderr">,
+  prompt: PromptFn,
+  initial?: string,
+): Promise<string> {
+  for (;;) {
+    const value = String(
+      await prompt({ initial, message: "Target binary version", type: "text" }),
+    ).trim();
+    if (value.length === 0) {
+      return value;
+    }
+
+    try {
+      assertExplicitBinaryVersion(value);
+      return value;
+    } catch (error) {
+      if (!(error instanceof UsageError) && !(error instanceof ValidationError)) {
+        throw error;
+      }
+
+      if (deps.stderr !== undefined) {
+        writeLine(deps.stderr, error.message);
+      }
+      initial = value;
+    }
+  }
+}
+
+export async function listTokenChoices(
+  deps: CommandDeps,
+  serverUrl: string,
+  token: string | undefined,
+): Promise<SelectChoice[]> {
+  const response = await authenticatedRequest(deps, {
+    init: { method: "GET" },
+    serverUrl,
+    token,
+    url: buildApiUrl(serverUrl, "/v1/auth/tokens"),
+  });
+
+  if (!isRecord(response) || !Array.isArray(response.api_tokens)) {
+    throw new UsageError("Malformed tokens response");
+  }
+
+  return response.api_tokens.filter(isRecord).flatMap((entry) => {
+    if (typeof entry.id !== "string" || typeof entry.display_name !== "string") {
+      return [];
+    }
+
+    const hint = [
+      typeof entry.masked_prefix === "string" ? entry.masked_prefix : undefined,
+      entry.id,
+    ]
+      .filter((part): part is string => part !== undefined && part.length > 0)
+      .join(" · ");
+
+    return [{ hint, title: entry.display_name, value: entry.id }];
+  });
+}
+
+export async function listWebhookChoices(
+  deps: CommandDeps,
+  serverUrl: string,
+  teamId: string,
+  token: string | undefined,
+): Promise<SelectChoice[]> {
+  const response = await authenticatedRequest(deps, {
+    init: { method: "GET" },
+    serverUrl,
+    token,
+    url: buildApiUrl(
+      serverUrl,
+      `/v1/teams/${encodeURIComponent(teamId)}/webhooks`,
+    ),
+  });
+
+  if (!isRecord(response) || !Array.isArray(response.webhooks)) {
+    throw new UsageError("Malformed webhooks response");
+  }
+
+  return response.webhooks.filter(isRecord).flatMap((entry) => {
+    if (typeof entry.id !== "string" || typeof entry.url !== "string") {
+      return [];
+    }
+
+    const hint = [
+      typeof entry.status === "string" ? entry.status : undefined,
+      typeof entry.description === "string" && entry.description.length > 0
+        ? entry.description
+        : undefined,
+    ]
+      .filter((part): part is string => part !== undefined)
+      .join(" · ");
+
+    return [
+      {
+        ...(hint.length > 0 ? { hint } : {}),
+        title: entry.url,
+        value: entry.id,
+      },
+    ];
+  });
+}
+
+const WEBHOOK_DELIVERY_PICKER_LIMIT = 50;
+
+export async function listWebhookDeliveryChoices(
+  deps: CommandDeps,
+  serverUrl: string,
+  webhookId: string,
+  token: string | undefined,
+): Promise<SelectChoice[]> {
+  const response = await authenticatedRequest(deps, {
+    init: { method: "GET" },
+    serverUrl,
+    token,
+    url: buildApiUrlWithQuery(
+      serverUrl,
+      `/v1/webhooks/${encodeURIComponent(webhookId)}/deliveries`,
+      { limit: WEBHOOK_DELIVERY_PICKER_LIMIT },
+    ),
+  });
+
+  if (!isRecord(response) || !Array.isArray(response.deliveries)) {
+    throw new UsageError("Malformed webhook deliveries response");
+  }
+
+  return response.deliveries.filter(isRecord).flatMap((entry) => {
+    if (typeof entry.id !== "string") {
+      return [];
+    }
+
+    const eventType =
+      typeof entry.event_type === "string" ? entry.event_type : "delivery";
+    const status = typeof entry.status === "string" ? entry.status : undefined;
+    const title = status !== undefined ? `${eventType} (${status})` : eventType;
+    const hint = [
+      typeof entry.last_response_status === "number"
+        ? `HTTP ${entry.last_response_status}`
+        : undefined,
+      typeof entry.created_at === "string" ? entry.created_at : undefined,
+      entry.id,
+    ]
+      .filter((part): part is string => part !== undefined)
+      .join(" · ");
+
+    return [{ hint, title, value: entry.id }];
+  });
+}
+
+export async function listPendingInvitationChoices(
+  deps: CommandDeps,
+  serverUrl: string,
+  teamId: string,
+  token: string | undefined,
+): Promise<SelectChoice[]> {
+  const response = await authenticatedRequest(deps, {
+    init: { method: "GET" },
+    serverUrl,
+    token,
+    url: buildApiUrlWithQuery(serverUrl, "/v1/iam/invitations", {
+      status: "pending",
+      team_id: teamId,
+    }),
+  });
+
+  if (!isRecord(response) || !Array.isArray(response.invitations)) {
+    throw new UsageError("Malformed invitations response");
+  }
+
+  return response.invitations.filter(isRecord).flatMap((entry) => {
+    if (typeof entry.id !== "string") {
+      return [];
+    }
+
+    const target =
+      typeof entry.email === "string" && entry.email.length > 0
+        ? entry.email
+        : typeof entry.github_handle === "string" && entry.github_handle.length > 0
+          ? `@${entry.github_handle}`
+          : entry.id;
+    const roleKey =
+      isRecord(entry.role) && typeof entry.role.key === "string"
+        ? entry.role.key
+        : undefined;
+    const hint = [roleKey, entry.id]
+      .filter((part): part is string => part !== undefined)
+      .join(" · ");
+
+    return [{ hint, title: target, value: entry.id }];
+  });
+}
+
+export async function listBinaryVersionChoices(
+  deps: CommandDeps,
+  serverUrl: string,
+  deploymentId: string,
+  token: string | undefined,
+): Promise<SelectChoice[]> {
+  const response = await authenticatedRequest(deps, {
+    init: { method: "GET" },
+    serverUrl,
+    token,
+    url: buildApiUrl(
+      serverUrl,
+      `/v1/deployments/${encodeURIComponent(deploymentId)}/binary-versions`,
+    ),
+  });
+
+  if (!isRecord(response) || !Array.isArray(response.binary_versions)) {
+    throw new UsageError("Malformed binary versions response");
+  }
+
+  return response.binary_versions.filter(isRecord).flatMap((entry) => {
+    if (typeof entry.binary_version !== "string") {
+      return [];
+    }
+
+    const currentLabel =
+      isRecord(entry.current_release) &&
+      typeof entry.current_release.release_label === "string"
+        ? entry.current_release.release_label
+        : undefined;
+    const hint = [
+      typeof entry.source === "string" ? entry.source : undefined,
+      typeof entry.embedded_package_hash === "string" ? "embedded bundle" : undefined,
+      currentLabel,
+    ]
+      .filter((part): part is string => part !== undefined)
+      .join(" · ");
+
+    return [
+      {
+        ...(hint.length > 0 ? { hint } : {}),
+        title: entry.binary_version,
+        value: entry.binary_version,
+      },
+    ];
+  });
+}
+
+function isFeatureUnavailable(error: unknown): boolean {
+  return (
+    error instanceof ServerFeatureUnavailableError ||
+    (error instanceof HttpProblemError && error.responseStatus === 501)
+  );
+}
+
+function extractFailureReasonKeys(reasons: unknown): string[] {
+  if (!isRecord(reasons)) {
+    return [];
+  }
+
+  return Object.entries(reasons)
+    .filter(([, count]) => typeof count !== "number" || count > 0)
+    .map(([reason]) => reason);
+}
+
+/**
+ * Lists failure reason keys from page 1 of deployment metrics or a release's
+ * metrics. Counts across deployment pages are not additive (hashes recur across
+ * pages), so deployment scope surfaces keys only and callers offer a custom
+ * text escape hatch.
+ */
+export async function listFailureReasonChoices(
+  deps: CommandDeps,
+  serverUrl: string,
+  scope: { kind: "deployment"; id: string } | { kind: "release"; id: string },
+  token: string | undefined,
+): Promise<SelectChoice[]> {
+  try {
+    const url =
+      scope.kind === "deployment"
+        ? buildApiUrlWithQuery(
+            serverUrl,
+            `/v1/metrics/deployments/${encodeURIComponent(scope.id)}`,
+            { limit: 100 },
+          )
+        : buildApiUrl(
+            serverUrl,
+            `/v1/metrics/releases/${encodeURIComponent(scope.id)}`,
+          );
+    const response = await authenticatedRequest(deps, {
+      init: { method: "GET" },
+      serverUrl,
+      token,
+      url,
+    });
+
+    if (!isRecord(response)) {
+      return [];
+    }
+
+    if (scope.kind === "release") {
+      const metrics =
+        isRecord(response.release) && isRecord(response.release.metrics)
+          ? response.release.metrics
+          : undefined;
+      const reasons = isRecord(metrics?.failure_reasons)
+        ? metrics.failure_reasons
+        : undefined;
+      if (reasons === undefined) {
+        return [];
+      }
+
+      return Object.entries(reasons)
+        .filter(([, count]) => typeof count !== "number" || count > 0)
+        .map(([reason, count]) => ({
+          ...(typeof count === "number" ? { hint: String(count) } : {}),
+          title: reason,
+          value: reason,
+        }));
+    }
+
+    const keys = new Set<string>();
+    const summaryMetrics =
+      isRecord(response.summary) && isRecord(response.summary.metrics)
+        ? response.summary.metrics
+        : undefined;
+    for (const key of extractFailureReasonKeys(summaryMetrics?.failure_reasons)) {
+      keys.add(key);
+    }
+    if (keys.size === 0 && Array.isArray(response.releases)) {
+      for (const row of response.releases) {
+        if (isRecord(row) && isRecord(row.metrics)) {
+          for (const key of extractFailureReasonKeys(row.metrics.failure_reasons)) {
+            keys.add(key);
+          }
+        }
+      }
+    }
+
+    return [...keys].map((reason) => ({ title: reason, value: reason }));
+  } catch (error) {
+    if (isFeatureUnavailable(error)) {
+      return [];
+    }
+    throw error;
+  }
+}
+
+export async function listFailureCodeChoices(
+  deps: CommandDeps,
+  serverUrl: string,
+  scope: { kind: "deployment"; id: string } | { kind: "release"; id: string },
+  reason: string,
+  token: string | undefined,
+): Promise<SelectChoice[]> {
+  try {
+    const scopePath =
+      scope.kind === "deployment"
+        ? `deployments/${encodeURIComponent(scope.id)}`
+        : `releases/${encodeURIComponent(scope.id)}`;
+    const response = await authenticatedRequest(deps, {
+      init: { method: "GET" },
+      serverUrl,
+      token,
+      url: buildApiUrlWithQuery(serverUrl, `/v1/metrics/${scopePath}/failures`, {
+        reason,
+      }),
+    });
+
+    if (!isRecord(response) || !Array.isArray(response.codes)) {
+      return [];
+    }
+
+    return response.codes.filter(isRecord).flatMap((entry) => {
+      const countHint =
+        typeof entry.count === "number" ? String(entry.count) : undefined;
+      if (entry.code === null) {
+        return [
+          {
+            ...(countHint !== undefined ? { hint: countHint } : {}),
+            title: "(no code)",
+            value: NO_CODE_CHOICE_SENTINEL,
+          },
+        ];
+      }
+      if (typeof entry.code === "string" && entry.code.length > 0) {
+        return [
+          {
+            ...(countHint !== undefined ? { hint: countHint } : {}),
+            title: entry.code,
+            value: entry.code,
+          },
+        ];
+      }
+      return [];
+    });
+  } catch (error) {
+    if (isFeatureUnavailable(error)) {
+      return [];
+    }
+    throw error;
+  }
 }

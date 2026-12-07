@@ -2,12 +2,33 @@
 
 [![Discord](https://img.shields.io/discord/1131597315707261018?logo=discord&label=Discord)](https://codemagic.io/discord/) &nbsp; [![react-native-patch on npm](https://img.shields.io/npm/v/@codemagic/react-native-patch?label=react-native-patch)](https://www.npmjs.com/package/@codemagic/react-native-patch) &nbsp; [![capacitor-patch on npm](https://img.shields.io/npm/v/@codemagic/capacitor-patch?label=capacitor-patch)](https://www.npmjs.com/package/@codemagic/capacitor-patch) &nbsp; [![npm downloads](https://img.shields.io/npm/dm/@codemagic/react-native-patch)](https://www.npmjs.com/package/@codemagic/react-native-patch) &nbsp; [![GitHub Stars](https://img.shields.io/github/stars/codemagic-ci-cd/codemagic-patch)](https://github.com/codemagic-ci-cd/codemagic-patch) &nbsp; [![Follow @codemagicio](https://img.shields.io/twitter/follow/codemagicio?style=social)](https://x.com/codemagicio) &nbsp; [![LinkedIn](https://img.shields.io/badge/Follow%20on%20LinkedIn-0A66C2?logo=linkedin&logoColor=white)](https://www.linkedin.com/company/16170400)
 
-Codemagic Patch is a **self-hosted over-the-air (OTA) update service for React Native and Capacitor apps**. Ship JavaScript and web-asset changes straight to installed apps, with no app-store review for changes that live outside the native binary.
+Codemagic Patch is a **self-hosted over-the-air (OTA) update service for React Native and Capacitor apps**. Ship JavaScript and web-asset changes straight to installed apps, with no app-store review for changes that live outside the native binary. It is a self-hosted alternative to CodePush, Expo Updates, and Appflow Live Updates.
+
+## Key features
+
+- Catch releases that might cause crashes with native fingerprinting
+- Test OTA releases with your actual store build with deployment key switching
+- Know a release is healthy without manual checks, with auto-alert/disable
+- OTA releases you can actually debug with detailed metrics and errors
+- Check metrics when not at your computer with the Slackbot
+- Force releases to go via CI with release gates
+
+## Use a coding agent?
+
+Paste one of these into your coding agent to install the Patch setup skill. The React Native prompt covers React Native and Expo apps. The Capacitor prompt covers Capacitor and Ionic apps.
+
+```text
+Install the patch-react-native-setup skill from codemagic-ci-cd/codemagic-skills
+```
+
+```text
+Install the patch-capacitor-setup skill from codemagic-ci-cd/codemagic-skills
+```
 
 ---
 
 
-## Evaluation quickstart
+## Try Patch on your machine
 
 You have two options to try out Patch.
 
@@ -57,7 +78,7 @@ This is for testing: ngrok's free plan carries 1 GB and 20,000 requests a month,
 
 ---
 
-## Going to production
+## Self-host Patch for production
 
 Install the server from your own machine. You need a host you can reach over SSH, two hostnames (one for the API and dashboard, one for artifact storage), and a GitHub, Bitbucket Cloud, or GitLab account for sign-in. The wizard asks for everything else, and offers to put Cloudflare or CloudFront in front of storage. Without a server or domain of your own, `cmpatch selfhost install --fly` deploys Patch onto Fly.io instead (see [Install › Fly.io](https://patch.codemagic.io/docs/install#fly)).
 
@@ -78,7 +99,7 @@ Start with the [Install guide](https://patch.codemagic.io/docs/install) for the 
 
 ---
 
-## Documentation
+## Documentation for setup, SDKs, and operations
 
 The full documentation is at **[patch.codemagic.io/docs](https://patch.codemagic.io/docs/)**. Pages that differ between frameworks have a React Native / Capacitor switcher.
 
@@ -89,7 +110,7 @@ The full documentation is at **[patch.codemagic.io/docs](https://patch.codemagic
 | Integrate the SDK | <a id="part-4--connect-your-react-native-app"></a>Native setup: [React Native](https://patch.codemagic.io/docs/setup/native-setup) / [Capacitor](https://patch.codemagic.io/docs/setup/native-setup-capacitor) · [Checking for updates](https://patch.codemagic.io/docs/setup/checking-for-updates) · [Applying updates](https://patch.codemagic.io/docs/setup/applying-updates) · [Manual control](https://patch.codemagic.io/docs/setup/manual-control) |
 | Ship releases     | [Dashboard](https://patch.codemagic.io/docs/using-patch/dashboard) · [Releasing updates](https://patch.codemagic.io/docs/using-patch/releasing-updates) · [Fingerprinting](https://patch.codemagic.io/docs/using-patch/fingerprinting) (React Native) · [Binary versions](https://patch.codemagic.io/docs/using-patch/binary-version-capacitor) (Capacitor) · [Verify a test release](https://patch.codemagic.io/docs/using-patch/verify-test-release) · [Preparing for production](https://patch.codemagic.io/docs/using-patch/preparing-for-production) · [Production control](https://patch.codemagic.io/docs/using-patch/production-control) · <a id="code-signing-optional"></a>[Security and code signing](https://patch.codemagic.io/docs/using-patch/security) · [CI integration](https://patch.codemagic.io/docs/using-patch/ci-integration) |
 | Operate           | [Operations](https://patch.codemagic.io/docs/reference/operations) · [Analytics](https://patch.codemagic.io/docs/using-patch/analytics) · [Troubleshooting](https://patch.codemagic.io/docs/troubleshooting) · [FAQ](https://patch.codemagic.io/docs/faq) |
-| Reference         | [SDK](https://patch.codemagic.io/docs/reference/sdk-reference) · [`cmpatch` CLI](https://patch.codemagic.io/docs/reference/cli-reference) · [`cmpatch-capacitor` CLI](cli-capacitor/README.md) · [Configuration](https://patch.codemagic.io/docs/reference/configuration) · [Delivery protocol](PROTOCOL.md) |
+| Reference         | [SDK](https://patch.codemagic.io/docs/reference/sdk-reference) · [`cmpatch` CLI](https://patch.codemagic.io/docs/reference/cli-reference) · [`cmpatch-capacitor` CLI](https://patch.codemagic.io/docs/reference/cli-reference#cmpatch-capacitor) · [Configuration](https://patch.codemagic.io/docs/reference/configuration) · [Delivery protocol](PROTOCOL.md) |
 | Migrate           | [From CodePush](https://patch.codemagic.io/docs/migration/migrating-from-codepush) · [From Expo Updates](https://patch.codemagic.io/docs/migration/migrating-from-expo-updates) · [From Appflow Live Updates](https://patch.codemagic.io/docs/migration/migrating-from-appflow) |
 | Release notes     | [All components](https://patch.codemagic.io/docs/releases) |
 | Coding agents     | [Install the Patch skill](https://patch.codemagic.io/docs/#install-the-patch-skill) · [llms.txt](https://patch.codemagic.io/docs/llms.txt) |

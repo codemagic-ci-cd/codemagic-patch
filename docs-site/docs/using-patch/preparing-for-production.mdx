@@ -1,5 +1,7 @@
 ---
-title: Preparing for production
+title: 'Preparing React Native & Capacitor OTA for production'
+sidebar_label: Preparing for production
+pagination_label: Preparing for production
 description: >-
   Checklist before shipping OTA to Production: Staging validation, signing, and
   sync behavior.
@@ -151,9 +153,10 @@ Do not jump straight to 100% of users:
 
 1. Publish or [promote](/docs/using-patch/releasing-updates#step-3-promote-to-production) to Production
 2. Start with a [gradual rollout](/docs/using-patch/production-control#gradual-rollout) (e.g. 10% → 50% → 100%)
-3. Consider enabling [auto-disable](/docs/using-patch/production-control#auto-disable-a-bad-release) on Production (and optionally a `release.health_alert` [webhook](/docs/using-patch/webhooks)) so a crashing release stops automatically
-4. Watch [Analytics](/docs/using-patch/analytics) for download and failure spikes
-5. Know how to [roll back](/docs/using-patch/production-control#roll-back-to-the-previous-release) before you need it
+3. Consider enabling [release gates](/docs/using-patch/release-gates) (`--require-promotion=true` and/or `--require-service-account=true`) on Production to prevent accidental direct or personal uploads
+4. Consider enabling [auto-disable](/docs/using-patch/production-control#auto-disable-a-bad-release) on Production (and optionally a `release.health_alert` [webhook](/docs/using-patch/webhooks)) so a crashing release stops automatically
+5. Watch [Analytics](/docs/using-patch/analytics) for download and failure spikes
+6. Know how to [roll back](/docs/using-patch/production-control#roll-back-to-the-previous-release) before you need it
 
 Day-to-day release controls: [Production control](/docs/using-patch/production-control).
 

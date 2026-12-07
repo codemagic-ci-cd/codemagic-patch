@@ -79,6 +79,7 @@ const sidebars: SidebarsConfig = {
             'using-patch/webhooks',
             'using-patch/analytics',
             'using-patch/security',
+            'using-patch/release-gates',
             'using-patch/delivery',
           ],
         },

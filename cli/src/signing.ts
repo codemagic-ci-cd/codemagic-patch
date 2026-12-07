@@ -1,5 +1,9 @@
 import { createPrivateKey, createSign, type KeyObject } from "node:crypto";
-import { UsageError } from "./commands/shared";
+import {
+  ensureReadableFile,
+  type CommandDeps,
+  UsageError,
+} from "./commands/shared";
 
 export const SIGNATURE_HASH_ALGORITHM = "sha256";
 
@@ -24,13 +28,13 @@ export function signContentHashJwt(input: {
   return `${signingInput}.${signature.toString("base64url")}`;
 }
 
-function loadRsaPrivateKey(privateKeyPem: Buffer | string): KeyObject {
+export function loadRsaPrivateKey(privateKeyPem: Buffer | string): KeyObject {
   let key: KeyObject;
   try {
     key = createPrivateKey(privateKeyPem);
   } catch (error) {
     throw new UsageError(
-      `--private-key could not be parsed as a private key: ${
+      `--private-key-path could not be parsed as a private key: ${
         error instanceof Error ? error.message : String(error)
       }`,
     );
@@ -38,13 +42,35 @@ function loadRsaPrivateKey(privateKeyPem: Buffer | string): KeyObject {
 
   if (key.asymmetricKeyType !== "rsa") {
     throw new UsageError(
-      `--private-key must be an RSA key (only RS256 signatures are currently verifiable). Got key type: ${
+      `--private-key-path must be an RSA key (only RS256 signatures are currently verifiable). Got key type: ${
         key.asymmetricKeyType ?? "unknown"
       }.`,
     );
   }
 
   return key;
+}
+
+export async function readRsaPrivateKeyFile(
+  deps: CommandDeps,
+  inputPath: string,
+): Promise<{ path: string; pem: Buffer }> {
+  const resolvedPath = await ensureReadableFile(deps, inputPath, "private key");
+  let pem: Buffer;
+  try {
+    pem = await deps.readFile(resolvedPath);
+  } catch (error) {
+    const suffix =
+      error instanceof Error && error.message.length > 0
+        ? ` (${error.message})`
+        : "";
+    throw new UsageError(
+      `private key file could not be read: ${resolvedPath}${suffix}`,
+    );
+  }
+
+  loadRsaPrivateKey(pem);
+  return { path: resolvedPath, pem };
 }
 
 function base64UrlJson(value: unknown): string {

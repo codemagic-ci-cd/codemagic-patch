@@ -31,6 +31,7 @@ import type {
   ReleaseReactCommand,
 } from "../commandTypes";
 import { readSdkDeliveryConfig } from "../sdkConfig";
+import { readRsaPrivateKeyFile } from "../signing";
 import type { WritableStream } from "../output";
 import { createProgress, type Progress } from "../progress";
 import {
@@ -43,8 +44,19 @@ import {
   resolveNativeProjectContext,
   type NativeProjectContext,
 } from "../projectAnalysis";
-import { enforceMutationSafety } from "./mutationSafety";
+import { assertMutationConfirmable } from "./mutationSafety";
 import { executeReleaseCreate } from "./releaseCreate";
+import { interactionContextFromCommand } from "./releaseExecution";
+import { type DryRunGateWarning } from "./releaseGatePreflight";
+import {
+  attachResultExitCode,
+  formatActiveJobWarning,
+  isPreviewBlockedForDeploy,
+  isServerCheckPreview,
+  resolveDryRunServerCheck,
+  runLiveReleasePreview,
+  type ServerCheckResult,
+} from "./releasePreview";
 import { formatDeploymentSelector, resolveDeployment } from "./resolveNames";
 import {
   ensureReadableDirectory,
@@ -172,9 +184,12 @@ async function runReleaseReact(
   deps: ReleaseReactDeps,
   progress: Progress,
 ): Promise<unknown> {
-  // Checked before the app lookup, so a bad version fails with no request.
+  // Checked before the app lookup, so a bad version or signing key fails with no request.
   if (input.targetBinaryVersion !== undefined) {
     assertExplicitBinaryVersion(input.targetBinaryVersion);
+  }
+  if (input.privateKeyPath !== undefined) {
+    await readRsaPrivateKeyFile(deps, input.privateKeyPath);
   }
   // Before anything is built: the app's platform can supply or refuse it.
   const target = await resolveReleasePlatform(
@@ -223,23 +238,14 @@ async function runReleaseReact(
       ? fingerprintDetails.engine
       : undefined;
 
-  // The guard draws a note and a confirm on the same stream the spinner
-  // animates on; the step in flight has to land before either appears.
+  const isNonInteractive = command.nonInteractive === true;
+
+  // Fail fast on missing --yes before touching the network or bundling.
   progress.settle();
-  await enforceMutationSafety(deps, {
+  assertMutationConfirmable(deps, {
     commandName: "release-react",
     dryRun: command.dryRun,
-    fields: [
-      ["serverUrl", command.serverUrl],
-      ["deployment", formatDeploymentSelector(command.deployment)],
-      ["platform", command.platform],
-      ["targetBinaryVersion", targetBinaryVersion],
-      ["rollout", String(command.rolloutPercentage)],
-      ["mandatory", String(command.isMandatory)],
-      ["disabled", String(command.disabled)],
-      ["fingerprint", fingerprint],
-    ],
-    nonInteractive: command.nonInteractive === true,
+    nonInteractive: isNonInteractive,
     yes: command.yes === true,
   });
 
@@ -251,6 +257,103 @@ async function runReleaseReact(
     { nonInteractive: true },
   );
   const deploymentId = deployment.id;
+
+  const baseConfirmFields: Array<[string, string | undefined]> = [
+    ["serverUrl", command.serverUrl],
+    ["deployment", formatDeploymentSelector(command.deployment)],
+    ["platform", command.platform],
+    ["targetBinaryVersion", targetBinaryVersion],
+    ["rollout", String(command.rolloutPercentage)],
+    ["mandatory", String(command.isMandatory)],
+    ["disabled", String(command.disabled)],
+    ["fingerprint", fingerprint],
+  ];
+
+  let approvedFingerprintMismatch = command.allowFingerprintMismatch === true;
+  let interactiveFingerprintApproved = false;
+  let dryRunServerCheck: ServerCheckResult | undefined;
+  let preflightWarnings: DryRunGateWarning[] = [];
+  let warnedActiveJob = false;
+
+  if (command.dryRun) {
+    const dryRunCheck = await resolveDryRunServerCheck({
+      allowFingerprintMismatch: approvedFingerprintMismatch,
+      deploymentId,
+      deploymentSelectorHasId: command.deployment.deploymentId !== undefined,
+      deps,
+      fingerprint,
+      fingerprintEngine: fingerprintEngine ?? null,
+      gateSnapshot: deployment.gateSnapshot,
+      noDuplicateReleaseError: command.noDuplicateReleaseError,
+      onWarning: (message) => progress.warn(message),
+      platform: command.platform,
+      serverUrl: command.serverUrl,
+      signed: command.privateKeyPath !== undefined,
+      targetBinaryVersion,
+      ...(command.token !== undefined ? { token: command.token } : {}),
+    });
+    preflightWarnings = dryRunCheck.warnings;
+    warnedActiveJob =
+      isServerCheckPreview(dryRunCheck.serverCheck) &&
+      formatActiveJobWarning(dryRunCheck.serverCheck) !== null;
+
+    if (
+      isServerCheckPreview(dryRunCheck.serverCheck) &&
+      isPreviewBlockedForDeploy(dryRunCheck.serverCheck)
+    ) {
+      return attachResultExitCode(
+        {
+          deploymentId,
+          dryRun: true as const,
+          fingerprint,
+          platform: command.platform,
+          publicationSafety: {
+            duplicateRelease: command.noDuplicateReleaseError
+              ? ("allow" as const)
+              : ("block" as const),
+            fingerprintMismatch: approvedFingerprintMismatch
+              ? ("allow" as const)
+              : ("block" as const),
+          },
+          serverCheck: dryRunCheck.serverCheck,
+          serverUrl: command.serverUrl,
+          signing: {
+            enabled: command.privateKeyPath !== undefined,
+          },
+          targetBinaryVersion,
+          uploadSkipped: true as const,
+        },
+        1,
+      );
+    }
+
+    if (!isServerCheckPreview(dryRunCheck.serverCheck)) {
+      dryRunServerCheck = dryRunCheck.serverCheck;
+    }
+  } else {
+    const livePreview = await runLiveReleasePreview({
+      allowFingerprintMismatch: approvedFingerprintMismatch,
+      baseConfirmFields,
+      commandName: "release-react",
+      deploymentId,
+      deps,
+      fingerprint,
+      fingerprintEngine: fingerprintEngine ?? null,
+      gateSnapshot: deployment.gateSnapshot,
+      interaction: interactionContextFromCommand(command),
+      mutationSafety: "required",
+      noDuplicateReleaseError: command.noDuplicateReleaseError,
+      onBeforePrompt: () => progress.settle(),
+      onWarning: (message) => progress.warn(message),
+      platform: command.platform,
+      serverUrl: command.serverUrl,
+      signed: command.privateKeyPath !== undefined,
+      targetBinaryVersion,
+      ...(command.token !== undefined ? { token: command.token } : {}),
+    });
+    approvedFingerprintMismatch = livePreview.approvedFingerprintMismatch;
+    interactiveFingerprintApproved = livePreview.interactiveFingerprintApproved;
+  }
   const delivery: DeploymentDeliverySource = () =>
     fetchDeploymentDelivery(deps, {
       deploymentKey: deployment.deploymentKey,
@@ -288,7 +391,7 @@ async function runReleaseReact(
     );
 
     const releaseCreateCommand: ReleaseCreateCommand = {
-      ...(command.allowFingerprintMismatch === true
+      ...(approvedFingerprintMismatch
         ? { allowFingerprintMismatch: true }
         : {}),
       ...(command.machineOutput === true ? { machineOutput: true } : {}),
@@ -325,7 +428,17 @@ async function runReleaseReact(
     // The delegated command reports its steps on this same progress tree; a
     // second tree would animate two spinners over one stream.
     const result = await executeReleaseCreate(releaseCreateCommand, deps, progress, {
+      ...(dryRunServerCheck !== undefined ? { dryRunServerCheck } : {}),
       mutationSafety: "already-satisfied",
+      ...(preflightWarnings.length > 0
+        ? { preflightWarnings }
+        : {}),
+      skipGatePreflight: true,
+      skipServerPreview: true,
+      ...(warnedActiveJob ? { suppressActiveJobWarning: true } : {}),
+      ...(interactiveFingerprintApproved
+        ? { suppressFingerprintWarning: true }
+        : {}),
     });
     progress.write(command.dryRun ? "Dry run complete." : "Release uploaded.");
 
@@ -366,6 +479,9 @@ async function runBundle(
   deps: ReleaseReactDeps,
   progress: ReleaseReactProgress,
 ): Promise<unknown> {
+  if (command.privateKeyPath !== undefined) {
+    await readRsaPrivateKeyFile(deps, command.privateKeyPath);
+  }
   progress.write("Resolving project and bundler configuration...");
   const context = await resolveReleaseReactContext(command, deps);
   const { projectRoot } = context;
@@ -767,36 +883,113 @@ function assertExpoCompatibleOptions(command: ReactBuildOptions): void {
   }
 }
 
+export type ProjectTargetBinaryVersionInput = {
+  buildConfigurationName?: string;
+  gradleFile?: string;
+  platform: ReactBuildOptions["platform"];
+  plistFile?: string;
+  plistFilePrefix?: string;
+  preResolved?: {
+    bundler: ReleaseReactContext["bundler"];
+    nativeProject: NativeProjectContext;
+  };
+  projectRoot: string;
+  targetBinaryVersion?: string;
+  xcodeProjectFile?: string;
+  xcodeTargetName?: string;
+};
+
+/**
+ * Resolves the target binary version for a React Native / Expo project.
+ * Single decision tree shared by `release-react` and `release check`.
+ */
+export async function resolveProjectTargetBinaryVersion(
+  deps: CommandDeps,
+  input: ProjectTargetBinaryVersionInput,
+): Promise<string> {
+  const nativeInput = {
+    platform: input.platform,
+    projectRoot: input.projectRoot,
+    ...(input.buildConfigurationName !== undefined
+      ? { buildConfigurationName: input.buildConfigurationName }
+      : {}),
+    ...(input.gradleFile !== undefined ? { gradleFile: input.gradleFile } : {}),
+    ...(input.plistFile !== undefined ? { plistFile: input.plistFile } : {}),
+    ...(input.plistFilePrefix !== undefined
+      ? { plistFilePrefix: input.plistFilePrefix }
+      : {}),
+    ...(input.xcodeProjectFile !== undefined
+      ? { xcodeProjectFile: input.xcodeProjectFile }
+      : {}),
+    ...(input.xcodeTargetName !== undefined
+      ? { xcodeTargetName: input.xcodeTargetName }
+      : {}),
+  };
+
+  if (input.targetBinaryVersion !== undefined) {
+    return await resolveTargetBinaryVersion(deps, {
+      ...nativeInput,
+      explicitTargetBinaryVersion: input.targetBinaryVersion,
+    });
+  }
+
+  const nativeProject =
+    input.preResolved?.nativeProject ??
+    (await resolveNativeProjectContext(deps, {
+      hasExplicitNativeProjectOption:
+        input.platform === "android"
+          ? input.gradleFile !== undefined
+          : input.plistFile !== undefined ||
+            input.xcodeProjectFile !== undefined,
+      platform: input.platform,
+      projectRoot: input.projectRoot,
+    }));
+
+  if (nativeProject.kind === "present") {
+    return await resolveTargetBinaryVersion(deps, nativeInput);
+  }
+
+  let expoPublicConfig: ExpoPublicConfig | null = null;
+  if (input.preResolved !== undefined) {
+    if (input.preResolved.bundler.kind === "expo") {
+      expoPublicConfig = input.preResolved.bundler.publicConfig;
+    }
+  } else {
+    const bundler = await detectProjectBundler(deps, input.projectRoot);
+    if (bundler.kind === "expo") {
+      const expoContext = await resolveExpoContext(deps, input.projectRoot);
+      expoPublicConfig = expoContext.publicConfig;
+    }
+  }
+
+  if (expoPublicConfig !== null) {
+    const expoConfigVersion = detectExpoConfigVersion(expoPublicConfig);
+    if (expoConfigVersion !== null) {
+      return expoConfigVersion.version;
+    }
+
+    throw new ValidationError(
+      `Could not detect target binary version for Expo project at ${input.projectRoot}. Set expo.version in Expo config or pass --target-binary-version explicitly.`,
+    );
+  }
+
+  return await resolveTargetBinaryVersion(deps, nativeInput);
+}
+
 async function resolveReleaseReactTargetBinaryVersion(
   deps: CommandDeps,
   context: ReleaseReactContext,
 ): Promise<string> {
-  const { command } = context;
-  const nativeInput = createNativeTargetBinaryVersionInput(context);
-
-  if (command.targetBinaryVersion !== undefined) {
-    return await resolveTargetBinaryVersion(deps, {
-      ...nativeInput,
-      explicitTargetBinaryVersion: command.targetBinaryVersion,
-    });
-  }
-
-  if (context.bundler.kind !== "expo") {
-    return await resolveTargetBinaryVersion(deps, nativeInput);
-  }
-
-  if (context.nativeProject.kind === "present") {
-    return await resolveTargetBinaryVersion(deps, nativeInput);
-  }
-
-  const expoConfigVersion = detectExpoConfigVersion(context.bundler.publicConfig);
-  if (expoConfigVersion !== null) {
-    return expoConfigVersion.version;
-  }
-
-  throw new ValidationError(
-    `Could not detect target binary version for Expo project at ${context.projectRoot}. Set expo.version in Expo config or pass --target-binary-version explicitly.`,
-  );
+  return resolveProjectTargetBinaryVersion(deps, {
+    ...createNativeTargetBinaryVersionInput(context),
+    preResolved: {
+      bundler: context.bundler,
+      nativeProject: context.nativeProject,
+    },
+    ...(context.command.targetBinaryVersion !== undefined
+      ? { targetBinaryVersion: context.command.targetBinaryVersion }
+      : {}),
+  });
 }
 
 function createNativeTargetBinaryVersionInput(context: ReleaseReactContext): {

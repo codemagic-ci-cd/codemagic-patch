@@ -20,6 +20,68 @@ Reference: [Configuration](/docs/reference/configuration) ·
 [Operations](/docs/reference/operations) ·
 [GitHub releases](https://github.com/codemagic-ci-cd/codemagic-patch/releases?q=codemagic-patch-server)
 
+## 0.13.0 {#v0-13-0}
+
+*7th December 2026*
+
+### Upgrade impact
+
+- Runs migration `0034_deployment_release_gates`, adding `require_promotion`
+  and `require_service_account` boolean columns (default `false`) to
+  `deployment`. Existing deployments stay open.
+- No configuration changes are required.
+- Do not roll back to an older image after the migration. Server 0.12.0 does
+  not start on a migrated database. See
+  [Upgrades](/docs/setup/ongoing-maintenance#upgrades).
+
+### Per-deployment release gates {#v0-13-0-release-gates}
+
+Adds optional `require_promotion` and `require_service_account` guardrails on
+each deployment to enforce Staging-to-Production promotion and CI-only
+publishing. Both default to `false` and are changed by team admins or owners
+(`app.manage`).
+
+```bash
+cmpatch deployment setting --app MyApp-iOS --deployment Production \
+  --require-promotion=true --require-service-account=true
+```
+
+- `require_promotion` refuses direct uploads
+  (`POST /v1/deployments/:deploymentId/releases`) with `403 promotion-required`;
+  releases must enter through `POST /v1/releases/:releaseId/promote`.
+- `require_service_account` refuses creates and promotes from personal
+  sessions, personal API tokens, or other teams' service accounts with
+  `403 service-account-required`.
+- Rollbacks, release `PATCH` updates, binary version registrations, and
+  `deployment clear` stay ungated.
+- Adds `GET /v1/deployments/:deploymentId`, adds guardrail fields to
+  deployment create and `PATCH` (returning non-blocking `warnings` when gates
+  change), and adds `owner_team_id` to `GET /v1/users/me`.
+
+See [Release gates](/docs/using-patch/release-gates).
+
+### Release eligibility and compatibility preview {#v0-13-0-release-preview}
+
+Adds `POST /v1/deployments/:deploymentId/release-preview`, a read-only endpoint
+that checks deployment eligibility and native fingerprint compatibility in one
+call without uploading a bundle.
+
+- Evaluates fingerprint compatibility, app platform, `require_promotion`,
+  active partial rollouts, code-signing requirements, active release jobs
+  (warning only), and duplicate release hashes (when `package_hash` is given)
+  in one lock-free snapshot transaction.
+- Requires `release.view` (works with read-only API tokens) and separates
+  deployment eligibility (`eligible`) from caller deployability (`can_deploy`,
+  `deploy_blocker_reason`), returning the same `problem` payload
+  `POST /releases` would return.
+- Computes three-state `native_compatibility` (`yes`, `no`, `unsure`) for React
+  Native releases; when `target_binary_version` is omitted, compares
+  newest-first against explicitly registered binary versions only.
+
+See [Check and rehearse before releasing](/docs/using-patch/releasing-updates#check-and-rehearse-before-releasing).
+
+See the [server release](https://github.com/codemagic-ci-cd/codemagic-patch/releases/tag/codemagic-patch-server-v0.13.0).
+
 ## 0.12.0 {#v0-12-0}
 
 *30th November 2026*

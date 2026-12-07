@@ -31,13 +31,19 @@ export type ReleasePublicationInput = {
   allowFingerprintMismatch: boolean;
   duplicateRelease: ReleaseSafetyPolicy["duplicateRelease"];
   interaction: InteractionContext;
+  /**
+   * True when the user already approved a fingerprint mismatch interactively
+   * during pre-upload release preview, so the upload response should omit the
+   * redundant `fingerprint-disagreement` warning.
+   */
+  suppressFingerprintWarning?: boolean;
   target: ReleasePublicationTarget;
   onPrompt?: () => void;
   onRetry?: () => void;
   upload: (attempt: ReleasePublicationAttempt) => Promise<unknown>;
 };
 
-type FingerprintConflict = {
+export type FingerprintConflict = {
   binaryVersion: string;
   releaseEngine: string | null;
   releaseFingerprint: string;
@@ -68,7 +74,8 @@ export async function executeReleasePublication(
       });
       return await withEmbeddedBundleHint(
         deps,
-        approvals.has("fingerprint-mismatch")
+        approvals.has("fingerprint-mismatch") ||
+          input.suppressFingerprintWarning === true
           ? withoutApprovedFingerprintWarning(result)
           : result,
         input.target,
@@ -110,25 +117,10 @@ export async function executeReleasePublication(
       }
 
       input.onPrompt?.();
-      const installedMeta = [conflict.storedSource, conflict.storedEngine]
-        .filter((part): part is string => part !== null)
-        .join(", ");
-      const releaseMeta = conflict.releaseEngine;
-      const engineNote =
-        conflict.storedEngine !== null &&
-        conflict.releaseEngine !== null &&
-        conflict.storedEngine !== conflict.releaseEngine
-          ? [
-              `Note: the stored (${conflict.storedEngine}) and release (${conflict.releaseEngine}) fingerprints were computed by different engines; the native code may be unchanged.`,
-            ]
-          : [];
       const confirmed = await deps.confirm({
         initial: false,
         message: [
-          `The release fingerprint does not match the installed fingerprint for ${conflict.binaryVersion}.`,
-          `Installed: ${conflict.storedFingerprint}${installedMeta.length > 0 ? ` (${installedMeta})` : ""}`,
-          `Release: ${conflict.releaseFingerprint}${releaseMeta !== null ? ` (${releaseMeta})` : ""}`,
-          ...engineNote,
+          ...formatFingerprintConflictLines(conflict),
           "Publish this release anyway?",
         ].join("\n"),
       });
@@ -144,7 +136,30 @@ export async function executeReleasePublication(
   }
 }
 
-function readFingerprintConflict(
+export function formatFingerprintConflictLines(
+  conflict: FingerprintConflict,
+): string[] {
+  const installedMeta = [conflict.storedSource, conflict.storedEngine]
+    .filter((part): part is string => part !== null)
+    .join(", ");
+  const releaseMeta = conflict.releaseEngine;
+  const engineNote =
+    conflict.storedEngine !== null &&
+    conflict.releaseEngine !== null &&
+    conflict.storedEngine !== conflict.releaseEngine
+      ? [
+          `Note: the stored (${conflict.storedEngine}) and release (${conflict.releaseEngine}) fingerprints were computed by different engines; the native code may be unchanged.`,
+        ]
+      : [];
+  return [
+    `The release fingerprint does not match the installed fingerprint for ${conflict.binaryVersion}.`,
+    `Installed: ${conflict.storedFingerprint}${installedMeta.length > 0 ? ` (${installedMeta})` : ""}`,
+    `Release: ${conflict.releaseFingerprint}${releaseMeta !== null ? ` (${releaseMeta})` : ""}`,
+    ...engineNote,
+  ];
+}
+
+export function readFingerprintConflict(
   error: HttpProblemError,
 ): FingerprintConflict | null {
   if (
@@ -177,7 +192,7 @@ function readFingerprintConflict(
   };
 }
 
-function buildFingerprintDisagreementHint(
+export function buildFingerprintDisagreementHint(
   conflict: FingerprintConflict | null,
 ): string {
   const parts: string[] = [];

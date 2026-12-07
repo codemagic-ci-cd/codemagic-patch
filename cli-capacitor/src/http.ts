@@ -124,6 +124,8 @@ function describeNetworkFailure(url: string, code: string | undefined): string {
     case "UND_ERR_BODY_TIMEOUT":
       return `Timed out connecting to the server at ${origin}. Check the URL and that the server is reachable.`;
     case "ECONNRESET":
+    case "UND_ERR_SOCKET":
+    case "ERR_STREAM_PREMATURE_CLOSE":
       return `The connection to the server at ${origin} was reset. Retry, and check the server logs if it persists.`;
     case "DEPTH_ZERO_SELF_SIGNED_CERT":
     case "SELF_SIGNED_CERT_IN_CHAIN":
@@ -139,7 +141,11 @@ function isLikelyNetworkError(error: unknown): boolean {
   if (!(error instanceof Error) || error.name === "AbortError") {
     return false;
   }
-  return extractCauseCode(error) !== undefined || /fetch failed/i.test(error.message);
+  return (
+    extractCauseCode(error) !== undefined ||
+    /fetch failed/i.test(error.message) ||
+    /^terminated$/i.test(error.message)
+  );
 }
 
 export async function request(
@@ -157,11 +163,16 @@ export async function request(
     const canRetry = retryable && attempt < maxAttempts;
 
     let response: Response;
+    let text = "";
     try {
       response = await fetchImpl(input, init);
+      if (response.status === 204) {
+        return null;
+      }
+      text = await response.text();
     } catch (error) {
-      // Transient network failure (timeout, TCP reset): retry the same request
-      // (same idempotency key) with exponential backoff.
+      // Transient network failure (timeout, TCP reset, mid-body disconnect):
+      // retry the same request (same idempotency key) with exponential backoff.
       if (canRetry) {
         await retry.sleep(backoffDelayMs(attempt, retry));
         continue;
@@ -172,12 +183,6 @@ export async function request(
     }
 
     const contentType = response.headers.get("content-type");
-
-    if (response.status === 204) {
-      return null;
-    }
-
-    const text = await response.text();
 
     // Original request still in progress: 409 Conflict + Retry-After → wait the
     // server-specified interval and retry.

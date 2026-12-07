@@ -1,6 +1,7 @@
 import type { DatabasePool } from "../db";
 import { foldExpiredMetricDays } from "../repositories";
 import type { RuntimeLogger } from "./logger";
+import { createRecurringTask } from "./recurringTask";
 
 export interface MetricFoldTimer {
   start(): void;
@@ -25,60 +26,28 @@ export function createMetricFoldTimer(options: {
   pool: DatabasePool;
 }): MetricFoldTimer {
   const { intervalMs, logger, pool } = options;
-  let timer: ReturnType<typeof setInterval> | undefined;
-  let inflightRun: Promise<void> | null = null;
-  let stopping = false;
 
-  const runFold = (): void => {
-    if (inflightRun || stopping) {
-      return;
-    }
-
-    inflightRun = foldExpiredMetricDays(pool, {
-      now: new Date(),
-      onDayFolded(result) {
-        logger.info(
-          {
-            day: result.day,
-            deletedEventCounts: result.deletedEventCounts,
-            durationMs: result.durationMs,
-            event: "metric_fold.day_folded",
-          },
-          "folded a day of raw metric events into daily aggregates",
-        );
-      },
-      shouldStop: () => stopping,
-    })
-      .then(
-        () => undefined,
-        (error: unknown) => {
-          logger.error(
-            { err: error, event: "metric_fold.failed" },
-            "metric fold failed; the next run retries",
+  return createRecurringTask({
+    intervalMs,
+    logger,
+    name: "metric_fold",
+    async run(signal) {
+      await foldExpiredMetricDays(pool, {
+        now: new Date(),
+        onDayFolded(result) {
+          logger.info(
+            {
+              day: result.day,
+              deletedEventCounts: result.deletedEventCounts,
+              durationMs: result.durationMs,
+              event: "metric_fold.day_folded",
+            },
+            "folded a day of raw metric events into daily aggregates",
           );
         },
-      )
-      .finally(() => {
-        inflightRun = null;
+        shouldStop: () => signal.aborted,
       });
-  };
-
-  return {
-    start() {
-      if (intervalMs <= 0 || timer) {
-        return;
-      }
-
-      runFold();
-      timer = setInterval(runFold, intervalMs);
-      timer.unref();
     },
-
-    async stop() {
-      stopping = true;
-      clearInterval(timer);
-      timer = undefined;
-      await inflightRun;
-    },
-  };
+    runOnStart: true,
+  });
 }

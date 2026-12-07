@@ -61,11 +61,14 @@ import {
   ZERO_RELEASE_METRICS,
   type AppDeleteStaticState,
   type AuditRepository,
+  type AuthRepository,
   type DeploymentClearStaticState,
   type DeploymentDeleteStaticState,
   type CreateTeamInvitationResult,
+  type ManagementRepository,
   type TeamInvitationTarget,
 } from "../repositories";
+import { evaluateDeploymentReleaseGates } from "../app/deploymentReleaseGates";
 import type {
   ApiTokenCreateRouteHandler,
   ApiTokenDeleteRouteHandler,
@@ -87,6 +90,7 @@ import type {
   FailureEventsRouteHandler,
   DeploymentMetricsRouteHandler,
   DeploymentMonthlyActiveDevicesRouteHandler,
+  DeploymentReadRouteHandler,
   DeploymentRollbackRouteHandler,
   RollbackPreviewRouteHandler,
   DeploymentTimeseriesRouteHandler,
@@ -121,7 +125,9 @@ import type {
   ReleaseMetricsReadRouteHandler,
   ReadinessCheckResult,
   ServerStatusRouteHandler,
+  ReleaseGateCheckRouteHandler,
   ReleasePatchRouteHandler,
+  ReleasePreviewRouteHandler,
   ReleasePromoteRouteHandler,
   ReleaseReadRouteHandler,
   TeamAppsListRouteHandler,
@@ -196,6 +202,7 @@ import { AUTO_DISABLE_INTERVAL_MS, createAutoDisableTimer } from "./autoDisableT
 import { createMetricFoldTimer } from "./metricFoldTimer";
 import { createMetricProvisionalTimer } from "./metricProvisionalTimer";
 import { createMetricIngestStatsTimer } from "./metricIngestStatsTimer";
+import { createRecurringTask } from "./recurringTask";
 import { createTelemetryReportTimer } from "./telemetryReportTimer";
 import { createWebhookDeliveryTimer } from "./webhookDeliveryTimer";
 import { createTrackedReconcileExecutor } from "./trackedReconcileExecutor";
@@ -230,6 +237,7 @@ export interface ServerRuntime {
   deploymentMetricsHandler?: DeploymentMetricsRouteHandler;
   /** Set only by an embedder; absent means the route answers 501. */
   deploymentMonthlyActiveDevicesHandler?: DeploymentMonthlyActiveDevicesRouteHandler;
+  deploymentReadHandler?: DeploymentReadRouteHandler;
   rollbackPreviewHandler?: RollbackPreviewRouteHandler;
   deploymentRollbackHandler?: DeploymentRollbackRouteHandler;
   deploymentTimeseriesHandler?: DeploymentTimeseriesRouteHandler;
@@ -257,12 +265,14 @@ export interface ServerRuntime {
   readinessCheckHandler: () => Promise<ReadinessCheckResult>;
   releaseCreationHandler?: ReleaseCreationRouteHandler;
   releaseCreationPreflightHandler?: ReleaseCreationPreflightRouteHandler;
+  releaseGateCheckHandler?: ReleaseGateCheckRouteHandler;
   releaseFailureCodesHandler?: ReleaseFailureCodesRouteHandler;
   releaseFailureDistributionHandler?: FailureDistributionRouteHandler;
   releaseFailureEventsHandler?: FailureEventsRouteHandler;
   releaseListHandler?: ReleaseListRouteHandler;
   releaseMetricsReadHandler?: ReleaseMetricsReadRouteHandler;
   releasePatchHandler?: ReleasePatchRouteHandler;
+  releasePreviewHandler?: ReleasePreviewRouteHandler;
   releasePromoteHandler?: ReleasePromoteRouteHandler;
   releaseReadHandler?: ReleaseReadRouteHandler;
   releaseUploadStorage?: StorageAdapter;
@@ -888,25 +898,20 @@ export async function createServerRuntime(
     // The recurring sweep is what recovers a job orphaned by an instance
     // crash without waiting for the next boot: the boot sweep only ever sees
     // leases that expired before this instance started. Errors are logged
-    // and the next tick retries; the sweep's lease gate keeps concurrent or
-    // repeated runs safe.
-    const jobSweepIntervalMs = options.jobSweepIntervalMs ?? 60_000;
-    let jobSweepTimer: ReturnType<typeof setInterval> | undefined;
-    const startPeriodicSweep = (): void => {
-      if (jobSweepIntervalMs <= 0 || jobSweepTimer) {
-        return;
-      }
-
-      jobSweepTimer = setInterval(() => {
-        runSweepWithLogs("interval").catch((error: unknown) => {
-          logger.error(
-            { err: error, event: "job_sweep.failed", trigger: "interval" },
-            "recurring job sweep failed",
-          );
-        });
-      }, jobSweepIntervalMs);
-      jobSweepTimer.unref();
-    };
+    // and the next tick retries; the sweep's lease gate keeps sweeps on
+    // several instances safe.
+    const jobSweepTask = createRecurringTask({
+      intervalMs: options.jobSweepIntervalMs ?? 60_000,
+      logger,
+      name: "job_sweep",
+      onError(error) {
+        logger.error(
+          { err: error, event: "job_sweep.failed", trigger: "interval" },
+          "recurring job sweep failed",
+        );
+      },
+      run: () => runSweepWithLogs("interval"),
+    });
 
     const metricFoldTimer =
       config.mode === "all" || config.mode === "api"
@@ -1165,6 +1170,18 @@ export async function createServerRuntime(
         config.mode === "all"
           ? createReleasePatchHandler(releaseRepository, queue)
           : undefined,
+      releasePreviewHandler:
+        config.mode === "all" || config.mode === "api"
+          ? (input) =>
+              releaseRepository.previewCreateRelease({
+                ...input,
+                deploymentId: input.deploymentId as DeploymentId,
+              })
+          : undefined,
+      releaseGateCheckHandler:
+        managementRepository && authRepository
+          ? createReleaseGateCheckHandler(managementRepository, authRepository)
+          : undefined,
       releasePromoteHandler:
         config.mode === "all"
           ? createReleasePromoteHandler(releaseRepository, queue)
@@ -1184,10 +1201,9 @@ export async function createServerRuntime(
         config.mode === "all" && storage ? storage : undefined,
 
       async close() {
-        if (jobSweepTimer) {
-          clearInterval(jobSweepTimer);
-          jobSweepTimer = undefined;
-        }
+        // First: a sweep in flight may enqueue recovered jobs, which the
+        // queue and executor below then finish before they stop.
+        await jobSweepTask.stop();
         // Before the pool ends: a report in flight is reading from it.
         await telemetryReportTimer?.stop();
         await metricFoldTimer?.stop();
@@ -1217,13 +1233,13 @@ export async function createServerRuntime(
 
         if (queue) {
           await queue.start();
-          startPeriodicSweep();
+          jobSweepTask.start();
           return;
         }
 
         if (executor) {
           await runStartupSweepWithLogs();
-          startPeriodicSweep();
+          jobSweepTask.start();
         }
       },
 
@@ -1799,6 +1815,7 @@ function createManagementHandlers(
   | "deploymentClearHandler"
   | "deploymentCreateHandler"
   | "deploymentDeleteHandler"
+  | "deploymentReadHandler"
   | "deploymentUpdateHandler"
   | "teamAppsListHandler"
   | "teamCreateHandler"
@@ -1869,6 +1886,10 @@ function createManagementHandlers(
       return repository.listDeploymentsForApp(appId as AppId);
     },
 
+    async deploymentReadHandler(deploymentId) {
+      return repository.getDeploymentById(deploymentId as DeploymentId);
+    },
+
     async deploymentCreateHandler(input) {
       const createdAt = new Date();
 
@@ -1879,6 +1900,12 @@ function createManagementHandlers(
           deploymentId: idGenerator.createDeploymentId() as DeploymentId,
           deploymentKey: idGenerator.createDeploymentKey(),
           name: input.name,
+          ...(input.requirePromotion === undefined
+            ? {}
+            : { requirePromotion: input.requirePromotion }),
+          ...(input.requireServiceAccount === undefined
+            ? {}
+            : { requireServiceAccount: input.requireServiceAccount }),
         });
 
         if (
@@ -1936,6 +1963,12 @@ function createManagementHandlers(
           ? {}
           : { autoDisable: input.autoDisable }),
         ...(input.name === undefined ? {} : { name: input.name }),
+        ...(input.requirePromotion === undefined
+          ? {}
+          : { requirePromotion: input.requirePromotion }),
+        ...(input.requireServiceAccount === undefined
+          ? {}
+          : { requireServiceAccount: input.requireServiceAccount }),
         updatedAt: new Date(),
       });
     },
@@ -3001,6 +3034,42 @@ type FailureScopeResolution =
       outcome: "not_found";
       reason: "deployment_not_found" | "release_not_found";
     };
+
+function createReleaseGateCheckHandler(
+  managementRepository: ManagementRepository,
+  authRepository: AuthRepository,
+): ReleaseGateCheckRouteHandler {
+  return async (input) => {
+    const deploymentResult = await managementRepository.getDeploymentById(
+      input.deploymentId as DeploymentId,
+    );
+    if (deploymentResult.outcome === "not_found") {
+      return {
+        outcome: "not_found",
+        reason: "deployment_not_found",
+      };
+    }
+
+    const user = await authRepository.getUserById(input.userId as UserId);
+    if (!user) {
+      return {
+        outcome: "not_found",
+        reason: "user_not_found",
+      };
+    }
+
+    const problem = evaluateDeploymentReleaseGates({
+      actor: user,
+      deployment: deploymentResult.deployment,
+      mutation: input.mutation,
+    });
+    if (problem) {
+      return { outcome: "denied", problem };
+    }
+
+    return { outcome: "allowed" };
+  };
+}
 
 function resolveDeploymentFailureScope(
   repository: ReturnType<typeof createPostgresReleaseRepository>,

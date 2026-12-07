@@ -1,8 +1,8 @@
 // Team-scoped sidebar: brand, the team's apps (with deployments nested under
 // the app currently in view), and a foot section (Profile, Status, Members
-// for `iam.manage`, GitHub repo link) above Collapse.
-// against the route map — the DOM/class structure is ported, its hardcoded
-// `.html` hrefs and global `DB` are not. Members is HIDDEN, not disabled,
+// for `iam.manage`, Connectors, Docs, Star on GitHub) above Collapse.
+// The DOM/class structure is ported from the mockup; its hardcoded `.html`
+// hrefs and global `DB` are not. Members is HIDDEN, not disabled,
 // when the server does not grant `iam.manage` (useTeamRole — a failed access
 // read and the still-loading state both hide it, so forbidden links never
 // flash).
@@ -23,8 +23,13 @@ import type { ReactElement, ReactNode } from "react";
 
 import { useApps } from "../../api/hooks/apps";
 import { useDeployments } from "../../api/hooks/deployments";
-import { useServerStatusAvailability } from "../../api/hooks/serverStatus";
-import { PATCH_DOCS_SITE_URL, PRODUCT_NAME } from "../../branding";
+import { useTeamMauAccess } from "../../api/hooks/teamMau";
+import { useServerStatus, useServerStatusAvailability } from "../../api/hooks/serverStatus";
+import {
+  PATCH_DOCS_SITE_URL,
+  PRODUCT_NAME,
+  SOURCE_REPO_URL,
+} from "../../branding";
 import { useTeamRole } from "../../rbac/useTeamRole";
 import { paletteShortcutLabel } from "../palette/commands";
 import { PatchBrand } from "../brand/PatchBrand";
@@ -383,6 +388,7 @@ function SidebarFoot({
       <nav className="flex flex-col gap-[2px] px-3" aria-label="More">
         <ProfileNavLink onNavigate={onNavigate} />
         <StatusNavLink onNavigate={onNavigate} />
+        <TeamMauNavLink onNavigate={onNavigate} />
         {teamId !== null ? (
           <MembersNavLink teamId={teamId} onNavigate={onNavigate} />
         ) : null}
@@ -393,11 +399,23 @@ function SidebarFoot({
           href={PATCH_DOCS_SITE_URL}
           target="_blank"
           rel="noopener noreferrer"
+          title="Docs"
           className={`${NAV_ITEM} ${NAV_ITEM_IDLE}`}
           onClick={onNavigate}
         >
           <DocsNavIcon />
           <span>Docs</span>
+        </a>
+        <a
+          href={SOURCE_REPO_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          title="Star on GitHub"
+          className={`${NAV_ITEM} ${NAV_ITEM_IDLE}`}
+          onClick={onNavigate}
+        >
+          <StarNavIcon />
+          <span>Star on GitHub</span>
         </a>
       </nav>
     </div>
@@ -447,6 +465,27 @@ function StatusNavLink({ onNavigate }: { onNavigate?: () => void }) {
         <path d="M6 21h12M12 17v4" />
       </NavIcon>
       <span>Status</span>
+    </NavLink>
+  );
+}
+
+function TeamMauNavLink({ onNavigate }: { onNavigate?: () => void }) {
+  const status = useServerStatus({ staleTime: 5 * 60_000 });
+  const access = useTeamMauAccess(status.data?.topology.hosting === "managed");
+  if (!access.isSuccess) {
+    return null;
+  }
+
+  return (
+    <NavLink
+      to="/account/team-usage"
+      className={({ isActive }) =>
+        `${NAV_ITEM} ${isActive ? NAV_ITEM_ACTIVE : NAV_ITEM_IDLE}`
+      }
+      onClick={onNavigate}
+    >
+      <NavIcon><path d="M4 20V12m8 8V4m8 16v-6" /></NavIcon>
+      <span>Team usage</span>
     </NavLink>
   );
 }
@@ -540,6 +579,14 @@ function DocsNavIcon() {
     <NavIcon>
       <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
       <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />
+    </NavIcon>
+  );
+}
+
+function StarNavIcon() {
+  return (
+    <NavIcon>
+      <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
     </NavIcon>
   );
 }

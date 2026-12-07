@@ -20,6 +20,7 @@ import {
   readBoolean,
   readFormat,
   readString,
+  readValidatedInputs,
   requireString,
   TEAM_FLAG,
   YES_FLAG,
@@ -89,9 +90,11 @@ const appCreate: CommandDefinition = {
   ],
   path: ["app", "create"],
   run: async (values, deps) => {
-    const name = requireString(values, "name");
-    const platform = readPlatformFlag(values);
-    const target = readApiTarget(values, deps);
+    const { name, platform, target } = readValidatedInputs({
+      name: () => requireString(values, "name"),
+      platform: () => readPlatformFlag(values),
+      target: () => readApiTarget(values, deps),
+    });
     const teamId = await resolveTeamId(deps, target, readString(values, "team"));
     const result = await authenticatedRequest(deps, target, "/v1/apps", {
       body: JSON.stringify({
@@ -177,8 +180,10 @@ const appShow: CommandDefinition = {
   flags: [...APP_SELECTOR_FLAGS, ...CONNECTION_FLAGS, FORMAT_FLAG],
   path: ["app", "show"],
   run: async (values, deps) => {
-    const selector = readAppSelector(values);
-    const target = readApiTarget(values, deps);
+    const { selector, target } = readValidatedInputs({
+      selector: () => readAppSelector(values),
+      target: () => readApiTarget(values, deps),
+    });
     const appId = await resolveAppId(deps, target, selector);
 
     return appRecord(
@@ -196,8 +201,10 @@ async function patchApp(
   deps: Parameters<CommandDefinition["run"]>[1],
   body: Record<string, unknown>,
 ): Promise<CommandOutput> {
-  const selector = readAppSelector(values);
-  const target = readApiTarget(values, deps);
+  const { selector, target } = readValidatedInputs({
+    selector: () => readAppSelector(values),
+    target: () => readApiTarget(values, deps),
+  });
   const appId = await resolveAppId(deps, target, selector);
 
   let result: unknown;
@@ -255,9 +262,16 @@ const appRename: CommandDefinition = {
     ...CONNECTION_FLAGS,
     FORMAT_FLAG,
   ],
+  mutatesWithoutConfirm: true,
   path: ["app", "rename"],
-  run: async (values, deps) =>
-    patchApp(values, deps, { name: requireString(values, "new-name") }),
+  run: async (values, deps) => {
+    const { name } = readValidatedInputs({
+      name: () => requireString(values, "new-name"),
+      selector: () => readAppSelector(values),
+      target: () => readApiTarget(values, deps),
+    });
+    return patchApp(values, deps, { name });
+  },
   summary: "Rename an app",
   usage: `${APP_USAGE} --new-name <name> [flags]`,
 };
@@ -271,6 +285,7 @@ const appSetting: CommandDefinition = {
       value: "true|false",
     },
     {
+      allowEmpty: true,
       help: 'The platform the app is built for; "" clears it (omit it to see the current settings)',
       name: "platform",
       type: "string",
@@ -280,6 +295,7 @@ const appSetting: CommandDefinition = {
     ...CONNECTION_FLAGS,
     FORMAT_FLAG,
   ],
+  mutatesWithoutConfirm: true,
   notes: [
     "With code signing required, `release create` needs --private-key-path, and the SDK",
     "needs the matching `publicKey` to verify what it installs.",
@@ -323,11 +339,14 @@ const appRemove: CommandDefinition = {
   notes: ["Deletes the app with its deployments and releases. This cannot be undone."],
   path: ["app", "remove"],
   run: async (values, deps) => {
-    const selector = readAppSelector(values);
-    const target = readApiTarget(values, deps);
+    const { selector, target } = readValidatedInputs({
+      selector: () => readAppSelector(values),
+      target: () => readApiTarget(values, deps),
+    });
     const consent = {
       commandName: "app remove",
       format: readFormat(values),
+      nonInteractive: readBoolean(values, "non-interactive"),
       yes: readBoolean(values, "yes"),
     };
     // A missing --yes fails before any request; the question is asked after the name

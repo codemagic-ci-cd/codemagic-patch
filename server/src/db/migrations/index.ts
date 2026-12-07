@@ -31,6 +31,7 @@ import { binaryVersionPlatformMigration } from "./0030_binaryVersionPlatform";
 import { systemCreatedInvitationsMigration } from "./0031_systemCreatedInvitations";
 import { metricFailureSubtypeMigration } from "./0032_metricFailureSubtype";
 import { autoDisableMigration } from "./0033_autoDisable";
+import { deploymentReleaseGatesMigration } from "./0034_deploymentReleaseGates";
 
 export interface SqlMigration {
   name: string;
@@ -71,4 +72,5 @@ export const dbMigrations: readonly SqlMigration[] = [
   systemCreatedInvitationsMigration,
   metricFailureSubtypeMigration,
   autoDisableMigration,
+  deploymentReleaseGatesMigration,
 ];

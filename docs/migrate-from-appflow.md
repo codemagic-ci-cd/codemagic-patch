@@ -33,9 +33,9 @@ start:
   **reusing one key for both platforms lets releases overwrite each other** — always
   configure two).
 - **Two base URLs instead of one `appId`.** Appflow resolves everything from a single
-  `appId` against Ionic's cloud. Patch devices talk to a self-hosted API server for
-  manifest routing (`apiUrl`) and download artifacts from separate static storage/a CDN
-  (`downloadBaseUrl`) — you configure both.
+  `appId` against Ionic's cloud. Patch devices fetch manifests and download artifacts
+  from static storage/a CDN (`downloadBaseUrl`), and report metrics to the self-hosted
+  API server (`apiUrl`) — you configure both.
 - **Client configuration is read once from `capacitor.config.ts` or native resources.**
   Appflow's `getConfig()` and `setConfig()` let a running app read and rewrite its Live
   Updates config at runtime. This SDK has no equivalent. Configuration is read once at
@@ -94,7 +94,7 @@ Configure `capacitor.config.ts` ([§1.2](#12-replace-the-live-updates-config-blo
 | — | `downloadBaseUrl` | New: the artifact/storage origin, likewise implicit in Appflow's hosted service |
 | `autoUpdateMethod: 'background' \| 'none'` | — | Not a config key: call `start()` for automatic checks, or don't for none — see [§1.3](#13-migrate-the-js-integration) |
 | `maxVersions` | — | No equivalent — this SDK garbage-collects superseded packages on-device automatically, not a developer-tunable count |
-| `key` (Self-hosted Live Updates) | `publicKey` | Optional. The same idea — the public half of your signing key pair, which the SDK uses to verify a release before installing it — but the value is the PEM text itself, not the name of a key file. Sign releases with `cmpatch-capacitor release --private-key-path` |
+| `key` (Self-hosted Live Updates) | `publicKey` | Optional. The same idea — the public half of your signing key pair, which the SDK uses to verify a release before installing it — but the value is the PEM text itself, not the name of a key file. Sign releases with `cmpatch-capacitor release create --private-key-path` |
 | — | `maxLaunchAttempts` | New, optional: how many launches a new update may fail to report ready before it is rolled back (default 2) |
 
 See the [SDK README §Configuration](../client-capacitor/README.md#configuration) for the full contract

@@ -181,7 +181,15 @@ export function selectLatestBinaryVersion(
   return [...versions].sort(compareForSelection).at(-1) ?? null;
 }
 
+/** Comparator for sorting binary versions newest-first (matches {@link sortBinaryVersionsDescending}). */
+export function compareBinaryVersionsDescending(
+  left: string,
+  right: string,
+): number {
+  return compareForSelection(right, left);
+}
+
 /** Newest comparable token first. Opaque tokens follow, lexically descending. */
 export function sortBinaryVersionsDescending(versions: Iterable<string>): string[] {
-  return [...versions].sort((left, right) => compareForSelection(right, left));
+  return [...versions].sort(compareBinaryVersionsDescending);
 }

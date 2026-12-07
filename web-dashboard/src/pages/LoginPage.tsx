@@ -1,4 +1,4 @@
-// Login / OAuth start (centered .auth-card on the starfield .auth backdrop).
+// Login / OAuth start (centered auth card on the homepage-style wash).
 // States: loading (web-config fetch), default (one "Continue with <provider>"
 // button per configured provider → startLogin → authorize redirect,
 // post-click spinner until the navigation lands), configuration-error
@@ -8,8 +8,8 @@
 // (provider denial — CallbackPage funnels those here).
 // Already-authenticated visitors are bounced to returnTo ?? "/" once the
 // AuthProvider boot restore settles. The "Change server" link is
-// intentionally dropped: the SPA is same-origin, so the server IS
-// window.location.origin (shown in the server chip).
+// intentionally dropped: the SPA is same-origin, so the server is
+// window.location.origin.
 
 import { useState } from "react";
 import { Navigate, useSearchParams } from "react-router";
@@ -170,10 +170,6 @@ export function LoginPage() {
         </h1>
 
         {body}
-
-        <div className="mt-[22px] inline-flex items-center gap-[7px] rounded-pill border border-border bg-surface-2 px-3 py-[5px] font-mono text-[11.5px] text-fg-2 [&_svg]:size-[13px] [&_svg]:text-green">
-          <CheckIcon /> {window.location.origin}
-        </div>
       </main>
     </AuthBackdrop>
   );
@@ -316,22 +312,6 @@ function GitLabIcon({ className }: { className: string }) {
       className={className}
     >
       <path d="m23.6 9.593-.033-.086L20.3.98a.851.851 0 0 0-.336-.405.875.875 0 0 0-1 .054.875.875 0 0 0-.29.44l-2.205 6.748H7.535L5.33 1.07a.857.857 0 0 0-.29-.441.875.875 0 0 0-1-.054.86.86 0 0 0-.336.405L.433 9.502l-.032.086a6.066 6.066 0 0 0 2.012 7.01l.01.009.03.02 4.977 3.727 2.462 1.863 1.5 1.132a1.009 1.009 0 0 0 1.22 0l1.5-1.132 2.461-1.863 5.006-3.75.013-.01a6.068 6.068 0 0 0 2.008-7.001Z" />
-    </svg>
-  );
-}
-
-function CheckIcon() {
-  return (
-    <svg
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={2}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <polyline points="20 6 9 17 4 12" />
     </svg>
   );
 }

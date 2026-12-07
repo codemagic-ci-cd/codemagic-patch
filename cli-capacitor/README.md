@@ -5,7 +5,7 @@ apps on a [Codemagic Patch](https://github.com/codemagic-ci-cd/codemagic-patch) 
 it signs you in, sets up apps and deployments, publishes the web assets your build
 produced, and operates the releases afterwards — staged rollouts, promotion from Staging
 to Production, rollback, adoption metrics. Apps that embed
-[`@codemagic/capacitor-patch`](../client-capacitor/README.md) receive what it publishes.
+[`@codemagic/capacitor-patch`](https://github.com/codemagic-ci-cd/codemagic-patch/blob/main/client-capacitor/README.md) receive what it publishes.
 
 It is the only command-line tool a Capacitor team needs for this.
 
@@ -23,6 +23,7 @@ It is the only command-line tool a Capacitor team needs for this.
 | `app create \| list \| show \| rename \| setting \| remove` | [Apps](#apps-and-deployments) — one per platform |
 | `deployment create \| list \| rename \| remove \| clear \| metrics \| history \| timeseries` | Deployments, their **deployment keys**, and their adoption numbers |
 | `deployment \| release failures \| failure-events` | [Why updates fail](#operate-releases): failures by reason and code, and single failure events |
+| `release check` | [Check](#publish-a-release) deployment eligibility (release gates, active rollout, code signing, registered binary version) without archiving or uploading a bundle |
 | `release create` | [Publish](#publish-a-release) built web assets. A bare `release` means the same |
 | `release list \| show \| inspect \| metrics` | [Look at releases](#operate-releases) and at how they are being adopted |
 | `release patch \| disable \| enable \| promote \| rollback` | [Change what devices receive](#operate-releases) |
@@ -45,13 +46,15 @@ Two things to know before the first release:
   — it decides what `--target-binary-version` means for you.
 
 What it does not do: install and maintain a Patch server (`cmpatch selfhost`), manage team
-members/roles, configure webhooks, Slack `/patch`, or deployment auto-disable settings, or
-transfer apps — use the dashboard or `cmpatch` for those. There is no project config file either — the
-deployment is always named by flags, and the server by a flag, an environment variable or
-[this machine's default server](#from-nothing-to-a-published-update); nothing is asked
-interactively except the [confirmation](#confirmation) before a change; and the output is
-`text` on a terminal and JSON when stdout is piped, unless `--format` says otherwise — as
-with `cmpatch`.
+members/roles, configure webhooks, Slack `/patch`, deployment auto-disable settings, or
+deployment release gates, or transfer apps — use the dashboard or `cmpatch` for those
+(release gates have no dashboard UI yet; use `cmpatch deployment setting --deployment-id <id>`
+or `PATCH /v1/deployments/:id`). There is no project config file either — the
+deployment is named by flags (or picked interactively on a terminal), and the server by a flag, an environment variable or
+[this machine's default server](#from-nothing-to-a-published-update); missing required inputs and
+[confirmations](#confirmation) are prompted on a terminal and echoed back as `Using: cmpatch-capacitor …`,
+while `--non-interactive` (or CI / `--format json` / non-TTY) skips all prompts; and the output is
+`text` on a terminal and JSON when stdout is piped, unless `--format` says otherwise.
 
 ## Requirements
 
@@ -69,7 +72,7 @@ With nvm, a global command belongs to the Node version it was installed under, s
 same one in the terminal where you run it.
 
 On a terminal, `cmpatch-capacitor` tells you after a command when a newer version is on
-npm. Set `CMPATCH_NO_UPDATE_CHECK=1` to turn that check off.
+npm. Set `CMPATCH_NO_UPDATE_CHECK=1` (or `NO_UPDATE_NOTIFIER=1`) to turn that check off.
 
 ### From source
 
@@ -121,9 +124,13 @@ forgets it. Signing in does not set a default server.
 cmpatch-capacitor login --server-url https://patch.example.com
 ```
 
-opens the server's sign-in page in your browser, waits for you to approve, and stores
-the session on this machine. From then on commands need no token for that server, and a
-session that has expired is renewed on its own. `whoami` shows the account in use.
+On an interactive terminal, `login` lets you choose between browser sign-in (opening the
+server's sign-in page and completing over a localhost redirect) and pasting a personal
+access token, then stores the credential on this machine; in non-interactive runs it
+defaults to browser sign-in unless `--token` is passed. From then on commands need no token
+for that server, and a browser session that has expired is renewed on its own. `whoami`
+shows the account in use (including whether it is a personal account or a team service
+account).
 
 - `logout` deletes the stored credential for the server. A browser session is also
   revoked on the server; a token stored with `login --token` is only forgotten locally —
@@ -156,7 +163,7 @@ it). A recorded platform is checked: `binary register` refuses a build of the ot
 platform, and `release promote` refuses an app of the other platform.
 `deployment list --app <name>` prints each deployment's **deployment key**, which is what
 the SDK's `deploymentKey` setting takes (see
-[Configuration](../client-capacitor/README.md#configuration) in the SDK README).
+[Configuration](https://github.com/codemagic-ci-cd/codemagic-patch/blob/main/client-capacitor/README.md#configuration) in the SDK README).
 `deployment create` adds a track such as `Beta`; `deployment rename` leaves the key — and
 so every installed app — untouched.
 
@@ -194,8 +201,18 @@ ask first, like every command that changes what devices receive — see
      --app MyApp-Android --deployment Staging --target-binary-version 1.4.0
    ```
 
-`--dry-run` does everything except the upload: it validates and archives the bundle and
-prints the package hash the server would compute.
+Before publishing, you can check deployment eligibility in two stages:
+
+- `cmpatch-capacitor release check` checks release gates, active rollouts, code-signing
+  requirements, registered binary version status, and whether the current actor can deploy,
+  without archiving or uploading a bundle (needs only `release.view` permission). It exits
+  `1` on deployment eligibility blockers and reports `can_deploy` without failing read-only
+  checks.
+- `cmpatch-capacitor release create --dry-run` validates, archives, hashes, signs (when
+  `--private-key-path` is given), checks for duplicate releases, and runs the server
+  preview when credentials are available without uploading, reporting `serverCheck` in JSON
+  and exiting `1` on eligibility or deploy-actor blockers (`--deployment-id --dry-run`
+  without credentials stays offline and reports `serverCheck.status: "skipped"`).
 
 The upload creates the release and queues a processing job on the server; the release
 becomes available to devices when that job finishes. `release inspect --wait` blocks
@@ -212,7 +229,7 @@ until it has, and fails if the job failed — put it after `release create` in a
 | `--release-notes <text>` | Notes stored with the release |
 | `--private-key-path <path>` | Sign the release — see [Code signing](#code-signing) |
 | `--no-duplicate-release-error` | Accept a bundle identical to the deployment's latest release, which is otherwise an error |
-| `--dry-run` | Validate, archive and hash the bundle without uploading |
+| `--dry-run` | Validate, archive, hash, sign, and check the server without uploading (exits `1` on blockers) |
 
 ## Operate releases
 
@@ -360,21 +377,26 @@ openssl rsa -in patch-private-key.pem -pubout -out patch-public-key.pem
 
 Keep the private key out of the repository. The public half — the whole PEM text,
 `-----BEGIN PUBLIC KEY-----` line included — goes in the plugin's `publicKey` setting; see
-[Configuration](../client-capacitor/README.md#configuration) in the SDK README.
+[Configuration](https://github.com/codemagic-ci-cd/codemagic-patch/blob/main/client-capacitor/README.md#configuration) in the SDK README.
 
 ## Confirmation
 
 Commands that change what devices receive, or delete something — `release create`,
 `patch`, `disable`, `enable`, `promote`, `rollback`, `app remove`, `deployment remove`,
-`deployment clear`, `token revoke`, `binary register`, `binary remove` — show what they are about to do and ask first. The question is only
-asked on a terminal; anywhere else — a CI job (`CI` set to a non-empty value other than
-`0` or `false`), stdin or stderr that is not a terminal, `--format json` — the command
-refuses to run without `-y` / `--yes`.
+`deployment clear`, `token revoke`, `binary register`, `binary remove` — show what they are about to do and ask first.
+On an interactive terminal, omitted required flags (and `--rollout-percentage` on non-`--dry-run` `release create` and `release promote`) are also resolved interactively and echoed as `Using: cmpatch-capacitor …`.
+Anywhere prompts are disallowed — `--non-interactive`, a CI job (`CI` set to a non-empty value other than
+`0` or `false`), stdin or stderr that is not a terminal, or `--format json` (and piped stdout or `--yes` for missing-flag prompts) — missing flags fail with exit `2` and guarded commands
+refuse to run without `-y` / `--yes`.
 
 ## In CI
 
-Create a token once — `cmpatch-capacitor token create --name ci --expires-in-days 365`,
-or the dashboard's Tokens page — and give the pipeline `CODEMAGIC_PATCH_SERVER_URL` and
+For CI pipelines, provision a team service account (`cmpatch member provision --email ci-bot@example.com --role developer`
+or the dashboard's **Members** page) so the token survives offboarding and works when
+`require_service_account` release gates are enabled. For personal scripting where release
+gates are not enabled, you can also create a personal token with
+`cmpatch-capacitor token create --name ci --expires-in-days 365` or on the dashboard's
+**API tokens** page. Give the pipeline `CODEMAGIC_PATCH_SERVER_URL` and
 `CODEMAGIC_PATCH_TOKEN` as secrets:
 
 ```sh
@@ -398,8 +420,9 @@ labelled fields for people. Without `--format`, a result is `text` on a terminal
 when stdout is piped or redirected — `$(cmpatch-capacitor …)` or `> release.json` get
 JSON either way. Only the printed result follows that default: progress still goes to
 stderr, and a [confirmation](#confirmation) is still asked when you are at the terminal.
-Only an explicit `--format json` never asks. A few commands have no server response to pass on and
-print a small object of their own: `release create --dry-run` (its report),
+Only an explicit `--format json` never asks. A few commands format a small object of their
+own: `release check` (the server preview result), `release create --dry-run` (its local
+report plus `serverCheck` when the server was checked),
 `release inspect` (the server's `release` and `job`, plus `inspection: { status,
 terminal }`), the removals and `token revoke` (`{ "deleted": true, … }`), and a
 `release patch`, `disable` or `enable` that found nothing to change
@@ -416,11 +439,11 @@ on stdout with a `hint`; usage, local validation, and network errors stay on std
 | Code | Meaning |
 | --- | --- |
 | 0 | Success |
-| 1 | Server or runtime error (not found, duplicate release, network failure, …), the confirmation was declined, or a `doctor` check failed |
+| 1 | Server or runtime error (not found, duplicate release, network failure, …), blocked `release check` or `release create --dry-run`, the confirmation was declined, or a `doctor` check failed |
 | 2 | Usage error, a missing `--yes`, not signed in, or a token given by `--token` or the environment that the server rejects |
 | 3 | Validation error; a release that failed processing or did not finish within `inspect --wait`'s timeout; a stored sign-in that expired or was revoked (sign in again), or a credential store that cannot be read; a browser sign-in that was denied or timed out |
 | 4 | Account disabled |
-| 130 | Confirmation prompt aborted (Ctrl-C) |
+| 130 | Prompt aborted (Ctrl-C) |
 
 ## Licence
 

@@ -1,10 +1,12 @@
 # Custom Deployment
 
-> **Status: reference material — not supported in the initial open-source
-> release.** The only supported deployment path is
-> [`docs/self-hosting-compose.md`](self-hosting-compose.md). That path is not
-> limited to the bundled stack: it also connects to an external PostgreSQL
-> and/or external object storage (S3 or GCS) — see
+> **Status: reference material — unsupported custom topology.** Supported
+> self-hosting paths are Docker Compose
+> ([`docs/self-hosting-compose.md`](self-hosting-compose.md), driven by
+> `cmpatch selfhost install`) and Fly.io (`cmpatch selfhost install --fly`, see
+> [Install › Fly.io](https://patch.codemagic.io/docs/install#fly)). The Compose
+> path is not limited to the bundled stack: it also connects to an external
+> PostgreSQL and/or external object storage (R2, S3, or GCS) — see
 > [External database and external storage](self-hosting-compose.md#external-database-and-external-storage).
 
 This guide is for operators running Codemagic Patch entirely outside the

@@ -72,6 +72,9 @@ const configSet: CommandDefinition = {
       help: "Server to use when a command names none itself",
       name: "server-url",
       type: "string",
+      validate: (value) => {
+        assertHttpUrl(value);
+      },
       value: "url",
     },
     FORMAT_FLAG,

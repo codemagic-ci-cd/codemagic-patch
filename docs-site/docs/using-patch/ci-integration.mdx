@@ -1,5 +1,7 @@
 ---
-title: CI integration
+title: 'Publish React Native & Capacitor OTA updates from CI'
+sidebar_label: CI integration
+pagination_label: CI integration
 description: >-
   Publish OTA updates automatically from GitHub Actions, GitLab CI, Codemagic,
   or other CI systems.
@@ -57,13 +59,13 @@ Install from npm:
 npm install -g @codemagic/patch-cli
 ```
 
-Create a token:
+Provision a team service account for CI (recommended — survives offboarding and works with [Release gates](/docs/using-patch/release-gates)):
 
 ```bash
-cmpatch token create --name ci
+cmpatch member provision --email ci-bot@example.com --role developer
 ```
 
-Store the `cm_pat_…` value as a secret. It is shown only once.
+For quick personal scripting where release gates are not enabled, `cmpatch token create --name ci` also issues a personal `cm_pat_…` token. Store the token as a CI secret; it is shown only once.
 
   </TabItem>
   <TabItem value="capacitor" label="Capacitor">
@@ -80,7 +82,9 @@ Your pipeline needs:
 
 The examples below install the CLI with `npm install -g @codemagic/capacitor-patch-cli`. The package is a 0.x release; its flags may still change.
 
-Create a token from the CLI or from the dashboard's **API tokens** page:
+For CI pipelines, provision a team service account from a browser sign-in (`cmpatch member provision --email ci-bot@example.com --role developer` or the dashboard's **Members** page) so the token survives offboarding and works with [Release gates](/docs/using-patch/release-gates).
+
+For personal scripting where release gates are not enabled, you can also create a personal token from the CLI or from the dashboard's **API tokens** page:
 
 ```bash
 cmpatch-capacitor token create --name ci --expires-in-days 365
@@ -345,7 +349,7 @@ Configure these in GitLab project Settings > CI/CD > Variables:
 - `CODEMAGIC_PATCH_SERVER_URL` — e.g. `https://updates.example.com`
 - `PATCH_APP`, `PATCH_DEPLOYMENT`, `APP_VERSION` — regular variables
 
-The CLI reads the token and server URL from the environment, so `--token` and `--server-url` are not needed. In CI, commands that need confirmation fail without `--yes`. `release create` takes no `--platform` flag; each app is a single platform.
+The CLI reads the token and server URL from the environment, so `--token` and `--server-url` are not needed. In CI (or with `--non-interactive`), prompts are disabled and commands that need confirmation fail without `--yes`. `release create` takes no `--platform` flag; each app is a single platform.
 
   </TabItem>
 </SdkTabs>
@@ -523,6 +527,38 @@ Hint: Release rel_01J… still has a running release job on this deployment. Wai
 A partial rollout is a separate limit, one per deployment, and waiting never finishes it: complete or disable the rollout first. See [Rollout constraints](/docs/using-patch/production-control#rollout-constraints).
 
 To have another system told when a release goes live or fails, without a pipeline waiting on it, register a [webhook](/docs/using-patch/webhooks).
+
+## Route between OTA updates and native store builds
+
+<SdkTabs>
+  <TabItem value="react-native" label="React Native">
+
+Use `cmpatch release check --native-only` in CI or PR checks to decide whether a commit can ship as an OTA update or needs a new native store build:
+
+```bash
+if cmpatch release check --native-only --platform ios --deployment Production; then
+  # Native code matches the latest shipped binary versions — ship an OTA update
+  cmpatch release-react --platform ios --deployment Staging --yes
+else
+  # Native code changed or compatibility could not be verified — run a full native build
+  run_native_store_build
+fi
+```
+
+`--native-only` needs only `release.view` permission (a read-only token works), skips bundle builds, omits `--target-binary-version` to compare newest-first against explicitly registered store builds (from `cmpatch binary register`, ignoring versions only inferred from past OTAs), and ignores release-policy blockers such as `require_promotion`, active rollouts, or deploy permissions. To distinguish a confirmed native change (`"no"`) from an indeterminate result (`"unsure"`, such as an engine mismatch, unregistered version, or a deployment with no registered store builds yet), pass `--format json` and read `.native_compatibility.status` and `.native_compatibility.reason`.
+
+  </TabItem>
+  <TabItem value="capacitor" label="Capacitor">
+
+Capacitor apps do not compute native fingerprints; use `cmpatch-capacitor release check` to verify deployment eligibility (release gates, active rollout, code signing, and registered binary version status) before building or uploading your web assets:
+
+```bash
+cmpatch-capacitor release check \
+  --app MyApp-iOS --deployment Staging --target-binary-version 1.2.3
+```
+
+  </TabItem>
+</SdkTabs>
 
 ## Release strategies
 

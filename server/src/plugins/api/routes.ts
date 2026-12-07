@@ -1,7 +1,12 @@
-import type { FastifyPluginAsync } from "fastify";
+import type { FastifyInstance, FastifyPluginAsync } from "fastify";
+
+import type { ControlPlaneAuthHandler } from "../../app/controlPlaneAuth";
 
 import { createProblem, sendProblem } from "../../app/problemDetails";
-import { registerControlPlaneAuthRoutes, registerPublicAuthRoutes } from "./authRoutes";
+import {
+  registerControlPlaneAuthRoutes,
+  registerPublicAuthRoutes,
+} from "./authRoutes";
 import { registerBinaryVersionRoutes } from "./binaryVersionRoutes";
 import { registerIamRoutes } from "./iamRoutes";
 import { registerManagementRoutes } from "./managementRoutes";
@@ -63,58 +68,10 @@ export const apiRoutes: FastifyPluginAsync<ApiRoutesOptions> = async (
 
   app.register(
     async (controlPlane) => {
-      controlPlane.addHook("onRequest", async (request, reply) => {
-        const result = await options.controlPlaneAuthHandler(request);
-
-        if (result.outcome === "unauthenticated") {
-          const problem = createProblem({
-            detail: "missing or invalid control-plane api credentials",
-            status: 401,
-            typeSuffix: "authentication-required",
-          });
-
-          reply.status(problem.status);
-          reply.type("application/problem+json");
-          return reply.send(problem);
-        }
-
-        if (result.outcome === "forbidden") {
-          const problem = createProblem({
-            detail: "account is disabled",
-            status: 403,
-            typeSuffix: "account-disabled",
-          });
-
-          reply.status(problem.status);
-          reply.type("application/problem+json");
-          return reply.send(problem);
-        }
-
-        request.controlPlanePrincipal = result.principal;
-
-        // Write routes are session-only unless they opt in, so a route that
-        // forgets to decide fails closed. Setting allowApiToken is a security
-        // decision for review.
-        const principal = result.principal;
-        if (
-          principal.kind === "api-token" &&
-          WRITE_METHODS.has(request.method) &&
-          !request.is404 &&
-          request.routeOptions.config.allowApiToken !== true
-        ) {
-          request.log.warn(
-            {
-              method: request.method,
-              reason: "session_required",
-              route: request.routeOptions.url,
-              tokenId: principal.tokenId,
-              userId: principal.userId,
-            },
-            "api token refused on a session-only route",
-          );
-          return reply.send(sendProblem(reply, createSessionRequiredProblem()));
-        }
-      });
+      registerControlPlaneAuthHook(
+        controlPlane,
+        options.controlPlaneAuthHandler,
+      );
 
       registerManagementRoutes(controlPlane, options);
       registerBinaryVersionRoutes(controlPlane, options);
@@ -129,3 +86,61 @@ export const apiRoutes: FastifyPluginAsync<ApiRoutesOptions> = async (
     { prefix: "/v1" },
   );
 };
+
+export function registerControlPlaneAuthHook(
+  controlPlane: FastifyInstance,
+  authenticate: ControlPlaneAuthHandler,
+): void {
+  controlPlane.addHook("onRequest", async (request, reply) => {
+    const result = await authenticate(request);
+
+    if (result.outcome === "unauthenticated") {
+      const problem = createProblem({
+        detail: "missing or invalid control-plane api credentials",
+        status: 401,
+        typeSuffix: "authentication-required",
+      });
+
+      reply.status(problem.status);
+      reply.type("application/problem+json");
+      return reply.send(problem);
+    }
+
+    if (result.outcome === "forbidden") {
+      const problem = createProblem({
+        detail: "account is disabled",
+        status: 403,
+        typeSuffix: "account-disabled",
+      });
+
+      reply.status(problem.status);
+      reply.type("application/problem+json");
+      return reply.send(problem);
+    }
+
+    request.controlPlanePrincipal = result.principal;
+
+    // Write routes are session-only unless they opt in, so a route that
+    // forgets to decide fails closed. Setting allowApiToken is a security
+    // decision for review.
+    const principal = result.principal;
+    if (
+      principal.kind === "api-token" &&
+      WRITE_METHODS.has(request.method) &&
+      !request.is404 &&
+      request.routeOptions.config.allowApiToken !== true
+    ) {
+      request.log.warn(
+        {
+          method: request.method,
+          reason: "session_required",
+          route: request.routeOptions.url,
+          tokenId: principal.tokenId,
+          userId: principal.userId,
+        },
+        "api token refused on a session-only route",
+      );
+      return reply.send(sendProblem(reply, createSessionRequiredProblem()));
+    }
+  });
+}

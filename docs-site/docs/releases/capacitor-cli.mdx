@@ -23,6 +23,69 @@ Reference: [CLI reference](/docs/reference/cli-reference) ·
 [Binary versions for Capacitor](/docs/using-patch/binary-version-capacitor) ·
 [GitHub releases](https://github.com/codemagic-ci-cd/codemagic-patch/releases?q=capacitor-patch-cli)
 
+## 0.6.0 {#v0-6-0}
+
+*7th December 2026*
+
+### Release pre-check and server-backed `--dry-run`
+
+Adds `cmpatch-capacitor release check` to check deployment eligibility without
+archiving or uploading web assets, and runs `release-preview` ahead of
+`release create`. Requires
+[server 0.13.0](/docs/releases/server#v0-13-0-release-preview) for
+`release check` and full preview.
+
+```bash
+cmpatch-capacitor release check \
+  --app MyApp-iOS --deployment Staging --target-binary-version 1.2.3
+```
+
+- `release check` needs only `release.view` permission and reports release
+  gates, active rollout, code signing, active job warning, deploy permission,
+  and registered binary version status, exiting `1` when blocked.
+- Live `release create` runs call `release-preview` before archiving so
+  blockers fail fast, falling back to client-side gate preflight on older
+  servers.
+- Breaking for offline `--dry-run` scripts: when credentials are available,
+  `release create --dry-run` now contacts the server, attaches `serverCheck` to
+  `--format json`, fails on network or server errors, and exits `1` when
+  blocked. `--deployment-id --dry-run` without credentials stays offline with
+  `serverCheck.status: "skipped"`.
+- Validates `--private-key-path` as a readable RSA private key upfront before
+  archiving or network calls.
+
+See [Check and rehearse before releasing](/docs/using-patch/releasing-updates#check-and-rehearse-before-releasing).
+
+### Interactive prompting and `--non-interactive`
+
+Brings `cmpatch`'s interactive prompting contract to `cmpatch-capacitor` and
+adds a global `--non-interactive` flag.
+
+- Prompts for missing required flags and server-backed pickers on an
+  interactive terminal, echoes resolved values as
+  `Using: cmpatch-capacitor …` on stderr, and asks for `--rollout-percentage`
+  on interactive `release create` (non-`--dry-run`) and `release promote`.
+- `login` offers a choice between browser sign-in and a masked personal access
+  token prompt on a terminal, and interactive runs offer to sign in and retry
+  once when credentials are missing or rejected.
+- `--non-interactive`, `CI`, non-TTY stdin or stderr, and `--format json`
+  disable all prompts (missing flags exit `2`; guarded commands require
+  `--yes`). Piped stdout and `--yes` also disable missing-flag and rollout
+  prompts.
+
+See [Interactive prompts and confirmation](/docs/reference/cli-reference#interactive-prompts-and-confirmation).
+
+### Other changes
+
+- `deployment list` adds a `PROTECTION` column showing active
+  [release gates](/docs/using-patch/release-gates) (`promotion`,
+  `service account`), `whoami` shows `account type`, and
+  `403 promotion-required` and `service-account-required` errors print policy
+  hints. Requires [server 0.13.0](/docs/releases/server#v0-13-0-release-gates).
+
+See the [CLI reference](/docs/reference/cli-reference#cmpatch-capacitor) and
+[CLI release](https://github.com/codemagic-ci-cd/codemagic-patch/releases/tag/%40codemagic/capacitor-patch-cli%400.6.0).
+
 ## 0.5.0 {#v0-5-0}
 
 *30th November 2026*

@@ -25,12 +25,14 @@ import {
   type CommandDefaultPolicy,
   type ExecutableCliCommand,
 } from "./commandSpecs";
+import { readResultExitCode } from "./commands/releasePreview";
 import {
   DeclinedError,
   UsageError,
   ValidationError,
   type CommandDeps,
 } from "./commands/shared";
+import { executeReleaseCreate } from "./commands/releaseCreate";
 import {
   createInteractiveConfirm,
   createInteractivePrompt,
@@ -77,7 +79,6 @@ import {
   renderCommand,
   withoutOption,
 } from "./argv";
-import { PROMPTABLE_FLAGS } from "./promptableFlags";
 import {
   renderActionView,
   renderObjectView,
@@ -90,15 +91,23 @@ import {
   formatResolvedFlags,
   parseWithInteractiveFlags,
 } from "./interactiveFlags";
-import { promptRolloutPercentage } from "./flagPrompts";
+import { promptPlatform, promptRolloutPercentage } from "./flagPrompts";
+import { detectNativePlatforms } from "./projectAnalysis";
 import { runProcessWithSpawn } from "./remoteExec";
 import { createDnsClient } from "./selfhostDns";
 import { createTlsNameProbe } from "./selfhostTls";
 import { connectTcp } from "./selfhostInstall";
+import { writeGitHubStarNotice } from "./starNotice";
 import { type StartUpdateCheck, writeUpdateNotice } from "./updateNotice";
 import { getCliVersion } from "./version";
 
 export type CliDeps = CommandDeps & {
+  /**
+   * Enables the one-time GitHub star notice after a first accepted release.
+   * Only the bin supplies it, so a `runCli` test never reads or writes the
+   * machine's star-notice state by accident.
+   */
+  showStarNotice?: boolean;
   /**
    * Starts the detached npm check behind the "newer version" notice. Only the
    * bin supplies it, and only from a build: without it the notice is off, so
@@ -293,13 +302,15 @@ async function runCommandLine(
   let replayArgv = argv;
   try {
     const commandRoute = findCommandSpecRoute(argv);
-    const shouldApplyDefaults =
+    const hasResolvableDefaults =
       commandRoute?.defaults !== undefined &&
       commandRoute.defaults !== false &&
-      !inspectsStoreArtifact(argv, commandRoute.kind) &&
-      mayNeedDefaultOptions(argv, commandRoute.defaults);
+      !inspectsStoreArtifact(argv, commandRoute.kind);
+    const shouldLoadConfigDefaults =
+      hasResolvableDefaults &&
+      mayNeedDefaultOptions(argv, commandRoute!.defaults as CommandDefaultPolicy);
     const defaultConfig =
-      shouldApplyDefaults
+      shouldLoadConfigDefaults
         ? await loadDefaultOptionsConfig(
             argv,
             deps.env,
@@ -307,7 +318,7 @@ async function runCommandLine(
           )
         : null;
     const defaultFlags =
-      shouldApplyDefaults
+      shouldLoadConfigDefaults
         ? resolveDefaultFlagValues(
             argv,
             deps.env,
@@ -318,13 +329,38 @@ async function runCommandLine(
         : {};
     parsed = parseCliArgs(argv, defaultFlags);
 
+    // `debug` takes a positional `<ios|android>` rather than `--platform`, has
+    // no config defaults, and streams logs to stdout (so piped stdout such as
+    // `cmpatch debug | grep ...` stays interactive, while explicit `--format json`
+    // still suppresses prompting).
+    if (
+      !parsed.ok &&
+      commandRoute?.kind === "debug" &&
+      parsed.missing?.includes("platform") === true &&
+      readRawFormatFlag(argv) !== "json" &&
+      canResolveMissingFlags(argv, deps)
+    ) {
+      const platform = await promptPlatform(
+        deps.prompt!,
+        await detectNativePlatforms(deps, resolveProjectRoot(argv)),
+      );
+      const debugArgv = [argv[0]!, platform, ...argv.slice(1)];
+      parsed = parseCliArgs(debugArgv, defaultFlags);
+      if (parsed.ok) {
+        writeLine(
+          deps.stderr,
+          err.dim(`Using: cmpatch ${renderCommand(redactSecretFlags(debugArgv))}`),
+        );
+      }
+    }
+
     // Everything cheaper has already been tried — flag, env, stored config — so
     // a flag still missing here has never been supplied anywhere. Ask for it
     // rather than failing, but only for a command that declared it resolvable
     // and only when there is a person on the other end.
     if (
       !parsed.ok &&
-      shouldApplyDefaults &&
+      hasResolvableDefaults &&
       !isMachineOutputRun(argv, deps) &&
       canResolveMissingFlags(argv, deps)
     ) {
@@ -389,22 +425,36 @@ async function runCommandLine(
 
   let command = parsed.command;
 
+  const explicitOutputFormat = parseExplicitOutputFormat(argv, command);
+
+  if (!explicitOutputFormat.ok) {
+    writeLine(deps.stderr, err.err(explicitOutputFormat.error));
+    return 2;
+  }
+
   // The parser defaults rollout to 100 when the flag is absent. Interactive
-  // promote and release-react always ask instead, so the confirm note shows a
-  // value the user chose. --yes / --non-interactive / CI / machine output
-  // (explicit JSON, or stdout that is not a terminal when no format was given)
-  // keep the default. An explicit --rollout-percentage is left alone.
-  if (
-    (command.kind === "release-promote" ||
-      command.kind === "release-react") &&
+  // promote, release-react, and release create ask instead (unless --dry-run),
+  // so the confirm note shows a value the user chose. --yes / --non-interactive
+  // / CI / machine output (explicit JSON, or stdout that is not a terminal when
+  // no format was given) keep the default. An explicit --rollout-percentage is
+  // left alone. `release create` runs its rollout prompt inside execution,
+  // after local bundle/artifact and deployment validation, so invalid paths or
+  // non-files fail fast without asking and `.cmpatch` artifacts are read once.
+  const canPromptRollout =
+    !(("dryRun" in command) && command.dryRun === true) &&
     !hasOption(replayArgv, "--rollout-percentage") &&
     !isMachineOutputRun(replayArgv, deps) &&
-    canResolveMissingFlags(replayArgv, deps)
+    canResolveMissingFlags(replayArgv, deps);
+
+  if (
+    (command.kind === "release-promote" || command.kind === "release-react") &&
+    canPromptRollout
   ) {
     try {
       const rolloutPercentage = await promptRolloutPercentage(
         deps,
         deps.prompt!,
+        "100",
       );
       command = { ...command, rolloutPercentage };
       resolvedFlags = {
@@ -416,15 +466,39 @@ async function runCommandLine(
     }
   }
 
-  if (Object.keys(resolvedFlags).length > 0) {
+  let announcedResolvedFlags = false;
+  const announceResolvedFlags = (): void => {
+    if (announcedResolvedFlags || Object.keys(resolvedFlags).length === 0) {
+      return;
+    }
+    announcedResolvedFlags = true;
     reportResolvedFlags(replayArgv, deps, err, resolvedFlags);
-  }
+  };
 
-  const explicitOutputFormat = parseExplicitOutputFormat(argv, command);
+  let promptedReleaseCreateRollout: number | undefined;
+  const resolveReleaseCreateRollout =
+    command.kind === "release-create" && canPromptRollout
+      ? async (initial: string): Promise<number> => {
+          if (promptedReleaseCreateRollout !== undefined) {
+            return promptedReleaseCreateRollout;
+          }
+          const rolloutPercentage = await promptRolloutPercentage(
+            deps,
+            deps.prompt!,
+            initial,
+          );
+          promptedReleaseCreateRollout = rolloutPercentage;
+          resolvedFlags = {
+            ...resolvedFlags,
+            rolloutPercentage: String(rolloutPercentage),
+          };
+          announceResolvedFlags();
+          return rolloutPercentage;
+        }
+      : undefined;
 
-  if (!explicitOutputFormat.ok) {
-    writeLine(deps.stderr, err.err(explicitOutputFormat.error));
-    return 2;
+  if (resolveReleaseCreateRollout === undefined) {
+    announceResolvedFlags();
   }
 
   const commandForExecution = withJsonNonInteractiveMode(
@@ -490,7 +564,15 @@ async function runCommandLine(
 
   for (let attempt = 0; ; attempt += 1) {
     try {
-      const result = await executeCommandSpec(commandToRun, executionDeps);
+      const result =
+        commandToRun.kind === "release-create" &&
+        resolveReleaseCreateRollout !== undefined
+          ? await executeReleaseCreate(commandToRun, executionDeps, undefined, {
+              mutationSafety: "required",
+              resolveRollout: resolveReleaseCreateRollout,
+            })
+          : await executeCommandSpec(commandToRun, executionDeps);
+      announceResolvedFlags();
 
       if (typeof result === "string") {
         const output = selectStructuredOutputFormat(requestedFormat, deps.stdout);
@@ -536,7 +618,16 @@ async function runCommandLine(
         && isRecord(result) && result.eligible === false && isRecord(result.problem)) {
         return exitCodeForProblemDetails(result.problem, Number(result.problem.status));
       }
-      return getCommandResultExitCode(result) ?? 0;
+      const exitCode = getCommandResultExitCode(result) ?? 0;
+      if (
+        exitCode === 0 &&
+        (commandForExecution.kind === "release-create" ||
+          commandForExecution.kind === "release-react") &&
+        !commandForExecution.dryRun
+      ) {
+        writeGitHubStarNotice(deps, effectiveOutput.format === "json", err);
+      }
+      return exitCode;
     } catch (error) {
       if (error instanceof HttpProblemError) {
         if (effectiveOutput.format === "json") {
@@ -566,6 +657,7 @@ async function runCommandLine(
           );
 
           if (outcome === "aborted") {
+            announceResolvedFlags();
             writeLine(deps.stderr, err.dim("Aborted."));
             return 130;
           }
@@ -579,9 +671,11 @@ async function runCommandLine(
           }
         }
 
+        announceResolvedFlags();
         return reportHttpProblemOutcome(error, deps, err, commandForExecution);
       }
 
+      announceResolvedFlags();
       return reportCommandFailure(
         error,
         deps,
@@ -758,12 +852,7 @@ function mayNeedDefaultOptions(
     return true;
   }
 
-  // A promptable-only flag pulls no value out of config, but the defaults stage
-  // still has to run: it is what gets far enough to notice the flag is absent
-  // and hand the parse to the interactive resolver.
-  return (policy.prompt ?? []).some((flag) =>
-    PROMPTABLE_FLAGS[flag].options.every((option) => !hasOption(argv, option)),
-  );
+  return false;
 }
 
 
@@ -993,6 +1082,11 @@ function withoutWarningsKey(result: unknown): unknown {
 }
 
 function getCommandResultExitCode(result: unknown): number | null {
+  const attachedExitCode = readResultExitCode(result);
+  if (attachedExitCode !== null) {
+    return attachedExitCode;
+  }
+
   if (
     isRecord(result) &&
     result.command === "doctor" &&
@@ -1058,6 +1152,7 @@ function supportsMachineOutputMode(
   return (
     command.kind === "binary-register" ||
     command.kind === "binary-remove" ||
+    command.kind === "release-check" ||
     command.kind === "release-create" ||
     command.kind === "release-react"
   );

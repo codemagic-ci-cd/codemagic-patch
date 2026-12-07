@@ -23,6 +23,8 @@ import type {
   UserAccount,
 } from "../domain";
 import type { ControlPlaneAuthHandler } from "./controlPlaneAuth";
+import type { ProblemDetails } from "./problemDetails";
+import type { ReleasePreviewResult } from "./releasePreview";
 import type {
   RollbackPreview,
   BinaryVersionDeliveryChange,
@@ -319,9 +321,25 @@ export interface AppDeploymentsListRouteHandler {
   (appId: string): Promise<AppDeploymentsListHandlerResult>;
 }
 
+export type DeploymentReadHandlerResult =
+  | {
+      deployment: Deployment;
+      outcome: "found";
+    }
+  | {
+      outcome: "not_found";
+      reason: "deployment_not_found";
+    };
+
+export interface DeploymentReadRouteHandler {
+  (deploymentId: string): Promise<DeploymentReadHandlerResult>;
+}
+
 export interface DeploymentCreateHandlerInput {
   appId: string;
   name: string;
+  requirePromotion?: boolean;
+  requireServiceAccount?: boolean;
 }
 
 export type DeploymentCreateHandlerResult =
@@ -350,6 +368,8 @@ export interface DeploymentUpdateHandlerInput {
   autoDisable?: AutoDisablePolicyPatch;
   deploymentId: string;
   name?: string;
+  requirePromotion?: boolean;
+  requireServiceAccount?: boolean;
 }
 
 export type DeploymentUpdateHandlerResult =
@@ -377,6 +397,21 @@ export interface DeploymentUpdateRouteHandler {
   (
     input: DeploymentUpdateHandlerInput,
   ): Promise<DeploymentUpdateHandlerResult>;
+}
+
+export type ReleaseGateCheckResult =
+  | { outcome: "allowed" }
+  | { outcome: "denied"; problem: ProblemDetails }
+  | { outcome: "not_found"; reason: "deployment_not_found" | "user_not_found" };
+
+export interface ReleaseGateCheckInput {
+  deploymentId: string;
+  mutation: "create" | "promote";
+  userId: string;
+}
+
+export interface ReleaseGateCheckRouteHandler {
+  (input: ReleaseGateCheckInput): Promise<ReleaseGateCheckResult>;
 }
 
 export type DeploymentDeleteHandlerResult =
@@ -1684,6 +1719,33 @@ export interface ReleasePromoteRouteHandler {
   ): Promise<ReleaseLifecycleCreateHandlerResult>;
 }
 
+export interface ReleasePreviewHandlerInput {
+  actorUserId: string | null;
+  blockOnFingerprintMismatch: boolean;
+  deploymentId: string;
+  fingerprint: string | null;
+  fingerprintEngine: string | null;
+  noDuplicateReleaseError: boolean;
+  packageHash: string | null;
+  platform: AppPlatform | null;
+  signed: boolean;
+  targetBinaryVersion: string | null;
+}
+
+export type ReleasePreviewHandlerResult =
+  | {
+      outcome: "found";
+      preview: ReleasePreviewResult;
+    }
+  | {
+      outcome: "not_found";
+      reason: "deployment_not_found";
+    };
+
+export interface ReleasePreviewRouteHandler {
+  (input: ReleasePreviewHandlerInput): Promise<ReleasePreviewHandlerResult>;
+}
+
 export type RollbackPreviewRouteHandler = (
   deploymentId: string, label: string | null, page?: { limit: number; offset: number },
 ) => Promise<RollbackPreview>;
@@ -1899,6 +1961,7 @@ export interface BuildAppOptions {
   deploymentFailureEventsHandler?: FailureEventsRouteHandler;
   deploymentMetricsHandler?: DeploymentMetricsRouteHandler;
   deploymentMonthlyActiveDevicesHandler?: DeploymentMonthlyActiveDevicesRouteHandler;
+  deploymentReadHandler?: DeploymentReadRouteHandler;
   rollbackPreviewHandler?: RollbackPreviewRouteHandler;
   deploymentRollbackHandler?: DeploymentRollbackRouteHandler;
   deploymentTimeseriesHandler?: DeploymentTimeseriesRouteHandler;
@@ -1946,12 +2009,14 @@ export interface BuildAppOptions {
   readinessCheckHandler?: ReadinessCheckRouteHandler;
   releaseCreationHandler?: ReleaseCreationRouteHandler;
   releaseCreationPreflightHandler?: ReleaseCreationPreflightRouteHandler;
+  releaseGateCheckHandler?: ReleaseGateCheckRouteHandler;
   releaseFailureCodesHandler?: ReleaseFailureCodesRouteHandler;
   releaseFailureDistributionHandler?: FailureDistributionRouteHandler;
   releaseFailureEventsHandler?: FailureEventsRouteHandler;
   releaseListHandler?: ReleaseListRouteHandler;
   releaseMetricsReadHandler?: ReleaseMetricsReadRouteHandler;
   releasePatchHandler?: ReleasePatchRouteHandler;
+  releasePreviewHandler?: ReleasePreviewRouteHandler;
   releasePromoteHandler?: ReleasePromoteRouteHandler;
   releaseReadHandler?: ReleaseReadRouteHandler;
   releaseUploadStorage?: StorageAdapter;

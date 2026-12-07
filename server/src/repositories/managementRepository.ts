@@ -75,6 +75,8 @@ export interface CreateDeploymentInput {
   deploymentId: DeploymentId;
   deploymentKey: string;
   name: string;
+  requirePromotion?: boolean;
+  requireServiceAccount?: boolean;
 }
 
 export type CreateAppWithDefaultDeploymentsResult =
@@ -183,6 +185,8 @@ export type UpdateAppResult =
 export interface UpdateDeploymentInput {
   autoDisable?: AutoDisablePolicyPatch;
   name?: string;
+  requirePromotion?: boolean;
+  requireServiceAccount?: boolean;
   updatedAt: Date;
 }
 
@@ -331,6 +335,16 @@ export type GetAppResult =
       reason: "app_not_found";
     };
 
+export type GetDeploymentResult =
+  | {
+      deployment: Deployment;
+      outcome: "found";
+    }
+  | {
+      outcome: "not_found";
+      reason: "deployment_not_found";
+    };
+
 /** Which of a team's apps to list; an empty filter lists them all. */
 export interface ListAppsForTeamFilter {
   framework?: string;
@@ -376,6 +390,7 @@ export interface ManagementRepository {
     options?: DeleteDeploymentOptions,
   ): Promise<DeleteDeploymentResult>;
   getAppById(appId: AppId): Promise<GetAppResult>;
+  getDeploymentById(deploymentId: DeploymentId): Promise<GetDeploymentResult>;
   getTeamById(teamId: TeamId): Promise<GetTeamResult>;
   listAppsForTeam(
     teamId: TeamId,
@@ -596,9 +611,16 @@ export function createPostgresManagementRepository(
                 team_id,
                 name,
                 deployment_key,
+                require_promotion,
+                require_service_account,
                 created_at,
                 updated_at
-              ) VALUES ($1, $2, $3, $4, $5, $6, $6)
+              ) VALUES (
+                $1, $2, $3, $4, $5,
+                COALESCE($7, false),
+                COALESCE($8, false),
+                $6, $6
+              )
               RETURNING *
             `,
             [
@@ -608,6 +630,8 @@ export function createPostgresManagementRepository(
               input.name,
               input.deploymentKey,
               input.createdAt,
+              input.requirePromotion ?? null,
+              input.requireServiceAccount ?? null,
             ],
           );
 
@@ -855,7 +879,9 @@ export function createPostgresManagementRepository(
               SET
                 name = $2,
                 auto_disable = $3::jsonb,
-                updated_at = $4
+                require_promotion = COALESCE($4, require_promotion),
+                require_service_account = COALESCE($5, require_service_account),
+                updated_at = $6
               WHERE id = $1
               RETURNING *
             `,
@@ -863,6 +889,8 @@ export function createPostgresManagementRepository(
               deploymentId,
               nextName,
               JSON.stringify(autoDisablePolicyToJson(nextAutoDisable)),
+              input.requirePromotion ?? null,
+              input.requireServiceAccount ?? null,
               input.updatedAt,
             ],
           );
@@ -1146,6 +1174,26 @@ export function createPostgresManagementRepository(
 
       return {
         app: mapAppRow(row),
+        outcome: "found",
+      };
+    },
+
+    async getDeploymentById(deploymentId) {
+      const result = await pool.query<DeploymentRow>(
+        "SELECT * FROM deployment WHERE id = $1",
+        [deploymentId],
+      );
+      const row = result.rows[0];
+
+      if (!row) {
+        return {
+          outcome: "not_found",
+          reason: "deployment_not_found",
+        };
+      }
+
+      return {
+        deployment: mapDeploymentRow(row),
         outcome: "found",
       };
     },

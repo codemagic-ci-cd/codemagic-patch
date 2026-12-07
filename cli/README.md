@@ -12,7 +12,7 @@ Command-line interface for releasing and managing over-the-air (OTA) React Nativ
 npm install -g @codemagic/patch-cli
 ```
 
-On a terminal, `cmpatch` tells you after a command when a newer version is on npm. Set `CMPATCH_NO_UPDATE_CHECK=1` to turn that check off.
+On a terminal, `cmpatch` tells you after a command when a newer version is on npm. Set `CMPATCH_NO_UPDATE_CHECK=1` (or `NO_UPDATE_NOTIFIER=1`) to turn that check off.
 
 ## Quick start
 
@@ -97,7 +97,7 @@ cmpatch app list --format json | jq '.apps[].name'
 | Code | Meaning |
 | --- | --- |
 | 0 | Success |
-| 1 | Server or runtime error (not found, conflict, rate limited, …) |
+| 1 | Server or runtime error (not found, conflict, rate limited, …), or blocked `release check` / `release --dry-run` |
 | 2 | HTTP authentication refusal, usage error, or incomplete SDK wiring (`wire` / `init`) |
 | 3 | Validation error, including a rejected saved credential |
 | 4 | Account disabled |
@@ -164,7 +164,7 @@ selected CDN cache/purge probes run before deployment. A signed-in release smoke
 check and actual device use remain separate checks.
 
 CloudFront and S3/GCS Cloudflare Cloud Connector (Beta) are guided console
-walkthroughs. See [external storage setup](../docs/self-hosting-compose.md#external-storage-in-the-install-wizard)
+walkthroughs. See [external storage setup](https://github.com/codemagic-ci-cd/codemagic-patch/blob/main/docs/self-hosting-compose.md#external-storage-in-the-install-wizard)
 for prerequisites, unattended flags, cleanup and credential replacement.
 
 ## License

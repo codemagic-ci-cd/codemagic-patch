@@ -1,5 +1,7 @@
 ---
-title: Infrastructure
+title: 'Self-hosted OTA server infrastructure & scaling'
+sidebar_label: Infrastructure
+pagination_label: Infrastructure
 description: >-
   What a self-hosted Patch server runs, and when to move Postgres, release
   files, or downloads off the one host.
@@ -34,7 +36,7 @@ The installer offers this as a step. Skipping it leaves the install complete. A 
 
 Move Postgres off the host when you want the provider's snapshots and point-in-time recovery, or when you need the extra storage capacity. The server keeps raw metric events for 8 days. That usage is about 2 GB per 100,000 daily active users.
 
-The guided installer keeps Postgres on the server. A separate database is `scripts/selfhost/install.sh` on the server, with `--database-mode external` and `--database-url` set to a `postgresql://` URL. Those two flags are part of that install, alongside the domains and sign-in values the script already asks for.
+`cmpatch selfhost install` can keep Postgres on the server or connect to a database you already run (pass `--database-url` or choose external Postgres in the wizard; the connection string must use `sslmode=require`, and the choice is fixed at install). When running `scripts/selfhost/install.sh` directly on the server, pass `--database-mode external` and `--database-url` alongside the domain and sign-in flags.
 
 ### Object storage {#object-storage}
 

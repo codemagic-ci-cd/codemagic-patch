@@ -1,5 +1,7 @@
 ---
-title: Publish your first release
+title: 'Publish your first OTA release (React Native & Capacitor)'
+sidebar_label: Publish your first release
+pagination_label: Publish your first release
 description: 'Publish your first OTA release after server, CLI, app, and SDK setup.'
 llmsDescription: 'First OTA publish — cmpatch init + release-react (React Native) or cmpatch-capacitor release create (Capacitor), verify server processing.'
 ---
@@ -91,7 +93,7 @@ ionic build   # or ng build, npx vite build, ...
 Run a dry run, then publish one release per platform:
 
 ```bash
-# Validate, archive, and hash the bundle without uploading
+# Validate, archive, hash, and check against the server without uploading
 cmpatch-capacitor release create --bundle-path www \
   --app MyApp-iOS --deployment Staging --target-binary-version 1.2.3 --dry-run
 

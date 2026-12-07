@@ -1,5 +1,7 @@
 ---
-title: Core concepts
+title: 'OTA update core concepts for React Native & Capacitor'
+sidebar_label: Core concepts
+pagination_label: Core concepts
 description: >-
   Apps, deployments, binary versions, and what can ship over the air versus in a
   store build.
@@ -147,7 +149,7 @@ Patch organizes updates using apps and deployments.
 | Concept | What it is |
 | --- | --- |
 | App | A logical application. Use a separate app per platform (e.g. `MyApp-iOS`, `MyApp-Android`). An app can optionally record its platform (`ios` or `android`), so the server refuses releases, binary registrations, and promotions for the other platform and the CLI can take the platform from the app. |
-| Deployment | A release channel inside an app. Every app is created with `Staging` and `Production`. Supports optional per-deployment crash-rollback auto-disable guardrails. |
+| Deployment | A release channel inside an app. Every app is created with `Staging` and `Production`. Supports optional per-deployment [release gates](/docs/using-patch/release-gates) and crash-rollback auto-disable guardrails. |
 | Deployment key | The public identifier the SDK uses to fetch updates. Found via `deployment list` in the CLI or on the deployment's dashboard page. It is not a secret. A default key is built into the app binary, and individual calls can pass another key at runtime. |
 | Release | A published bundle targeting one deployment + binary version. Identified by a label like `v1`. Supports gradual rollout, mandatory updates, and rollback. |
 | Binary version | The native app version a release targets (e.g. `1.2.3`). The SDK only installs releases that match the running binary version. |

@@ -1,5 +1,6 @@
 import type {
   App,
+  AppPlatform,
   ApiTokenMetadata,
   BinaryVersionFingerprintSource,
   BinaryVersionPlatform,
@@ -13,6 +14,15 @@ import type {
   Team,
   UserAccount,
 } from "../../domain";
+import type { ProblemDetails } from "../../app/problemDetails";
+import type {
+  ReleasePreviewDeployBlockerReason,
+  ReleasePreviewNativeCompatibilityReason,
+  ReleasePreviewNativeCompatibilityStatus,
+  ReleasePreviewScope,
+  ReleasePreviewSummaryReason,
+  ReleasePreviewTargetStatus,
+} from "../../app/releasePreview";
 import type {
   IamInvitationRouteModel,
   IamRoleBindingRouteModel,
@@ -56,6 +66,8 @@ export interface DeploymentWire {
   deployment_key: string;
   id: Deployment["id"];
   name: string;
+  require_promotion: boolean;
+  require_service_account: boolean;
   team_id: Deployment["teamId"];
   updated_at: Date;
 }
@@ -218,6 +230,7 @@ export interface UserWire {
   id: UserAccount["id"];
   oauth_provider: UserAccount["oauthProvider"];
   oauth_subject: UserAccount["oauthSubject"];
+  owner_team_id: UserAccount["ownerTeamId"];
   status: UserAccount["status"];
   updated_at: UserAccount["updatedAt"];
 }
@@ -509,6 +522,112 @@ export interface MonthlyActiveDevicesMonthWire {
 export interface MonthlyActiveDevicesWire {
   data_through: string | null;
   months: MonthlyActiveDevicesMonthWire[];
+}
+
+export interface ReleasePreviewDeploymentWire {
+  app_id: string;
+  app_name: string;
+  id: string;
+  name: string;
+  platform: AppPlatform | null;
+}
+
+export interface ReleasePreviewNativeCompatibilityWire {
+  compared_count: number;
+  latest_contiguous_matches: string[];
+  matching_binary_versions: string[];
+  reason: ReleasePreviewNativeCompatibilityReason;
+  scope: ReleasePreviewScope;
+  status: ReleasePreviewNativeCompatibilityStatus;
+}
+
+export type ReleasePreviewCheckWire =
+  | {
+      binary_version?: string;
+      code: "fingerprint";
+      reason?:
+        | "engine_mismatch"
+        | "fingerprint_disagreement"
+        | "no_fingerprint"
+        | "unknown_fingerprint"
+        | "unregistered";
+      status: "blocked" | "not_checked" | "ok" | "warning";
+      stored_engine?: string | null;
+      stored_fingerprint?: string | null;
+      stored_fingerprint_source?: BinaryVersionRegistrationValueSource | null;
+      stored_source?: BinaryVersionFingerprintSource;
+    }
+  | {
+      app_platform?: AppPlatform;
+      code: "platform";
+      reason?: "platform_mismatch";
+      request_platform?: AppPlatform;
+      status: "blocked" | "ok";
+    }
+  | {
+      code: "release_gate";
+      reason?: "promotion_required";
+      status: "blocked" | "ok";
+    }
+  | {
+      code: "active_rollout";
+      reason?: "active_rollout_exists";
+      release_id?: string;
+      release_label?: string;
+      rollout_percentage?: number;
+      status: "blocked" | "ok";
+    }
+  | {
+      code: "signature";
+      reason?: "signature_required";
+      status: "blocked" | "ok";
+    }
+  | {
+      active_job?: ActiveJobWire;
+      code: "active_job";
+      reason?: "active_release_job_exists";
+      status: "ok" | "warning";
+    }
+  | {
+      code: "duplicate_release";
+      latest_release_id?: string;
+      latest_release_label?: string;
+      reason?: "duplicate_release" | "no_bundle";
+      status: "blocked" | "not_checked" | "ok" | "warning";
+    };
+
+export interface ReleasePreviewTargetWire {
+  binary_version: string;
+  embedded_bundle: boolean;
+  matches: boolean | null;
+  resolution_source: ReleaseTargetResolutionSource;
+}
+
+export interface ReleasePreviewBinaryVersionWire {
+  binary_version: string;
+  embedded_bundle: boolean;
+  engine_matches: boolean | null;
+  fingerprint_source: BinaryVersionRegistrationValueSource | null;
+  matches: boolean | null;
+  source: BinaryVersionFingerprintSource;
+  version_source: BinaryVersionRegistrationValueSource | null;
+}
+
+export interface ReleasePreviewWire {
+  binary_versions: ReleasePreviewBinaryVersionWire[];
+  can_deploy: boolean;
+  checks: ReleasePreviewCheckWire[];
+  deploy_blocker_reason: ReleasePreviewDeployBlockerReason | null;
+  deployment: ReleasePreviewDeploymentWire;
+  eligible: boolean;
+  hint: string | null;
+  matching_binary_versions: string[];
+  native_compatibility: ReleasePreviewNativeCompatibilityWire | null;
+  problem: ProblemDetails | null;
+  recommended_target_binary_version: string | null;
+  summary_reason: ReleasePreviewSummaryReason;
+  target_status: ReleasePreviewTargetStatus | null;
+  targets: ReleasePreviewTargetWire[];
 }
 
 /** Public client download origin (`CodemagicPatchDownloadBaseUrl`). */

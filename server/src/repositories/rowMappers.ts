@@ -212,6 +212,8 @@ export interface DeploymentRow {
   name: string;
   deployment_key: string;
   auto_disable?: StoredAutoDisablePolicy;
+  require_promotion: boolean;
+  require_service_account: boolean;
   created_at: Date;
   updated_at: Date;
 }
@@ -496,6 +498,8 @@ export function mapDeploymentRow(row: DeploymentRow): Deployment {
     deploymentKey: row.deployment_key,
     id: asBrand(row.id),
     name: row.name,
+    requirePromotion: row.require_promotion,
+    requireServiceAccount: row.require_service_account,
     teamId: asBrand(row.team_id),
     updatedAt: row.updated_at,
   };

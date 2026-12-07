@@ -81,6 +81,24 @@ type RefreshResponse = {
   refreshTokenExpiresAt: string;
 };
 
+export async function hasCredentials(
+  deps: Pick<CommandDeps, "env">,
+  options: { serverUrl: string; token?: string },
+): Promise<boolean> {
+  const explicitToken = resolveOptionalString(options.token);
+  if (explicitToken) {
+    return true;
+  }
+
+  const envToken = resolveOptionalString(deps.env.CODEMAGIC_PATCH_TOKEN);
+  if (envToken) {
+    return true;
+  }
+
+  const stored = await loadStoredCredential(options.serverUrl, { env: deps.env });
+  return stored !== null;
+}
+
 export async function authenticatedRequest(
   deps: AuthenticatedRequestDeps,
   options: AuthenticatedRequestOptions,

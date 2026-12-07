@@ -11,12 +11,12 @@ const enablePlausible = siteUrl === "https://patch.codemagic.io";
 const llmsIndex = {
   title: "Codemagic Patch documentation",
   description:
-    "Self-hosted OTA updates for React Native (optional Codemagic hosting): setup, SDK, cmpatch CLI, and operations.",
+    "Self-hosted OTA updates for React Native and Capacitor (optional Codemagic hosting): setup, SDK, cmpatch CLI, and operations.",
 };
 
 const config: Config = {
   title: "Codemagic Patch",
-  tagline: "Self-hosted OTA updates for React Native",
+  tagline: "Self-hosted OTA updates for React Native and Capacitor",
   favicon: "img/favicon.svg",
 
   url: siteUrl,
@@ -119,9 +119,9 @@ const config: Config = {
         highlightSearchTermsOnTargetPage: true,
         // Release notes and the roadmap are browsed by date/version, not
         // searched; indexing them crowds how-to results with old bullets.
-        // Cost at scale is an ad/eval landing page, not a how-to.
+        // Cost at scale and Safety are ad/eval landing pages, not how-tos.
         // Matched against the route without baseUrl (e.g. "releases/server").
-        ignoreFiles: [/^releases(\/|$)/, /^roadmap$/, /^cost$/],
+        ignoreFiles: [/^releases(\/|$)/, /^roadmap$/, /^cost$/, /^safety$/],
       },
     ],
   ],

@@ -1,5 +1,7 @@
 ---
-title: Web dashboard
+title: 'Self-hosted OTA web dashboard: releases, metrics & IAM'
+sidebar_label: Web dashboard
+pagination_label: Web dashboard
 description: >-
   Use the Patch web dashboard to manage releases, metrics, and teams,
   and to check host health.
@@ -13,7 +15,7 @@ import TabItem from '@theme/TabItem';
 
 After [Install](/docs/install), the dashboard is served from your API domain (e.g. `https://updates.example.com/`). Sign in with GitHub, Bitbucket Cloud, or GitLab OAuth, the same identity model as the CLI's `login`.
 
-On the [local evaluation stack](/docs/) (`cmpatch selfhost local-eval`), open [http://localhost:8080](http://localhost:8080) and sign in as `local-admin@example.com` (prefilled, one click). Same UI; auth is local-only.
+On the [local evaluation stack](/docs/local-quickstart) (`cmpatch selfhost local-eval`), open [http://localhost:8080](http://localhost:8080) and sign in as `local-admin@example.com` (prefilled, one click). Same UI; auth is local-only.
 
 Use the dashboard to browse teams, apps, and deployments; publish releases without memorizing CLI flags; and manage rollouts, promotion, and rollback from the UI.
 
@@ -31,9 +33,9 @@ After sign-in you land in your team's workspace:
 | Deployments | Staging and Production channels per app; copy deployment keys and SDK URLs |
 | Deployment detail | Adoption over time, release history (including release notes), New release, deployment-level rollback, auto-disable settings, binary versions |
 | Release detail | Per-release counters, failure reason and subtype drill-down, downloads (including embedded-bundle patches), auto-disable status, and lifecycle actions |
-| Members | Invite teammates and manage roles (the team's sole owner is marked `last_owner` and cannot be removed or demoted) |
+| Members | Invite teammates, provision team service accounts for CI, and manage roles (the team's sole owner is marked `last_owner` and cannot be removed or demoted) |
 | Connectors | Webhooks for your own systems (admins and owners) and Slack `/patch` setup (`cmpatch slack connect`, status visible to admins and owners). See [Webhooks](/docs/using-patch/webhooks) and [Slack](/docs/reference/cli-reference#slack) |
-| API tokens | Create and revoke `cm_pat_…` tokens for CI |
+| API tokens | Create and revoke personal `cm_pat_…` tokens for scripting and automation |
 | Status | Confirm this install is running and up to date |
 
 <SdkTabs>
@@ -158,7 +160,7 @@ Each deployment page opens with adoption over time and in-range totals for the s
 
 ## API tokens
 
-Under API tokens, create personal access tokens for CI and automation. Tokens use the `cm_pat_…` prefix and are shown once at creation. See [Security and access](/docs/using-patch/security).
+Under **API tokens**, create personal access tokens for scripting and automation. For CI pipelines — and whenever a deployment has the `require_service_account` [release gate](/docs/using-patch/release-gates) enabled — provision a team service account under **Members** (or with `cmpatch member provision`). Tokens use the `cm_pat_…` prefix and are shown once at creation. See [Security and access](/docs/using-patch/security).
 
 ## Status
 
@@ -170,7 +172,7 @@ Open **Status** in the sidebar to confirm this Patch install is fully running an
 | --- | --- |
 | Copy a release command with the right flags | Run releases from CI/CD |
 | Upload a `.cmpatch` without a terminal (React Native) | Script bulk or repeated operations |
-| Promote, roll out, or roll back with confirmation dialogs | `inspect --wait`, JSON output, `cmpatch doctor` (React Native) |
+| Promote, roll out, or roll back with confirmation dialogs | `inspect --wait`, JSON output, `cmpatch doctor` / `cmpatch-capacitor doctor` |
 | Browse release history and keys with the team | Air-gapped or SSH-only environments |
 
 For the Staging → Production workflow, see [Releasing updates](/docs/using-patch/releasing-updates).

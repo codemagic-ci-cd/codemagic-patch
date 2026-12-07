@@ -17,7 +17,11 @@ import type { ReleaseCreateCommand } from "../commandTypes";
 import { authenticatedRequest } from "../authenticatedRequest";
 import { computePackageHashFromZipBuffer } from "../packageHash";
 import { createProgress, type Progress } from "../progress";
-import { signContentHashJwt, SIGNATURE_HASH_ALGORITHM } from "../signing";
+import {
+  readRsaPrivateKeyFile,
+  signContentHashJwt,
+  SIGNATURE_HASH_ALGORITHM,
+} from "../signing";
 import { writeLine } from "../output";
 import { assertExplicitBinaryVersion } from "../targetBinaryVersion";
 import {
@@ -32,13 +36,26 @@ import {
   listZipPayloadFiles,
   toPayloadPaths,
 } from "../zip";
-import { enforceMutationSafety } from "./mutationSafety";
+import {
+  assertMutationConfirmable,
+  enforceMutationSafety,
+  isMutationConfirmable,
+} from "./mutationSafety";
 import {
   interactionContextFromCommand,
   type ReleaseExecutionContext,
 } from "./releaseExecution";
+import { type DryRunGateWarning } from "./releaseGatePreflight";
+import {
+  attachResultExitCode,
+  isPreviewBlockedForDeploy,
+  isServerCheckPreview,
+  resolveDryRunServerCheck,
+  runLiveReleasePreview,
+  type ServerCheckResult,
+} from "./releasePreview";
 import { executeReleasePublication } from "./releasePublication";
-import { resolveDeploymentId } from "./resolveNames";
+import { resolveDeploymentTarget } from "./resolveNames";
 import {
   buildApiUrl,
   ensureReadableFile,
@@ -74,6 +91,7 @@ type ReleaseDryRunResult = {
     duplicateRelease: "allow" | "block";
     fingerprintMismatch: "allow" | "block";
   };
+  serverCheck?: ServerCheckResult;
   serverUrl: string;
   signing: {
     enabled: boolean;
@@ -93,6 +111,7 @@ type ReleaseDryRunResult = {
     releaseNotes: string | null;
     rolloutPercentage: number;
   };
+  warnings?: DryRunGateWarning[];
 };
 
 export async function executeReleaseCreate(
@@ -123,10 +142,11 @@ export async function executeReleaseCreate(
     command.sourcemapPath === undefined
       ? undefined
       : await ensureReadableFile(deps, command.sourcemapPath, "sourcemap");
-  const privateKeyPath =
+  const privateKey =
     command.privateKeyPath === undefined
       ? undefined
-      : await ensureReadableFile(deps, command.privateKeyPath, "private key");
+      : await readRsaPrivateKeyFile(deps, command.privateKeyPath);
+  const privateKeyPem = privateKey?.pem;
 
   const tempRoot = await fs.mkdtemp(path.join(tmpdir(), "codemagic-patch-release-"));
   const zipPath = path.join(tempRoot, "bundle.zip");
@@ -184,7 +204,7 @@ export async function executeReleaseCreate(
     };
 
     const { fingerprint, fingerprintEngine } = await resolveFingerprint(command, deps);
-    const deploymentId = await resolveDeploymentId(
+    const { deploymentId, gateSnapshot } = await resolveDeploymentTarget(
       command.deployment,
       command.serverUrl,
       command.token,
@@ -197,29 +217,81 @@ export async function executeReleaseCreate(
       },
     );
 
-    // Guard before the expensive bundle zip so a declined confirmation (or a
-    // missing --yes) doesn't waste the archive build. Dry-run skips the guard
-    // and still archives below to report what would be uploaded. Settled
-    // first: a borrowed tree may still have a step in flight, and the guard's
-    // note and confirm must not draw under an animating spinner.
-    progress.settle();
-    if (executionContext.mutationSafety === "required") {
-      await enforceMutationSafety(deps, {
+    if (!command.dryRun && executionContext.resolveRollout !== undefined) {
+      progress.settle();
+      const rolloutPercentage = await executionContext.resolveRollout(
+        String(command.rolloutPercentage),
+      );
+      command = { ...command, rolloutPercentage };
+    }
+
+    const dryRunWarnings: DryRunGateWarning[] = [
+      ...(executionContext.preflightWarnings ?? []),
+    ];
+
+    // Live release preview runs before archiving so blockers fail fast without
+    // compressing the bundle, and interactive runs see preview details inside
+    // their single confirmation prompt.
+    let interactiveFingerprintApproved =
+      executionContext.suppressFingerprintWarning === true;
+
+    if (!command.dryRun && executionContext.skipServerPreview !== true) {
+      const baseConfirmFields: Array<[string, string | undefined]> = [
+        ["serverUrl", command.serverUrl],
+        ["deploymentId", deploymentId],
+        ["platform", command.platform],
+        ["targetBinaryVersion", targetBinaryVersion],
+        ["rollout", String(command.rolloutPercentage)],
+        ["mandatory", String(command.isMandatory)],
+        ["disabled", String(command.disabled)],
+        ["fingerprint", fingerprint],
+      ];
+
+      if (
+        executionContext.mutationSafety === "required" &&
+        !isMutationConfirmable(deps, {
+          dryRun: command.dryRun,
+          nonInteractive: interactionContext.mode !== "interactive",
+          yes: interactionContext.explicitYes,
+        })
+      ) {
+        progress.settle();
+        await enforceMutationSafety(deps, {
+          commandName: "release create",
+          dryRun: command.dryRun,
+          fields: baseConfirmFields,
+          nonInteractive: interactionContext.mode !== "interactive",
+          yes: interactionContext.explicitYes,
+        });
+      }
+
+      const livePreview = await runLiveReleasePreview({
+        allowFingerprintMismatch: command.allowFingerprintMismatch === true,
+        baseConfirmFields,
         commandName: "release create",
-        dryRun: command.dryRun,
-        fields: [
-          ["serverUrl", command.serverUrl],
-          ["deploymentId", deploymentId],
-          ["platform", command.platform],
-          ["targetBinaryVersion", targetBinaryVersion],
-          ["rollout", String(command.rolloutPercentage)],
-          ["mandatory", String(command.isMandatory)],
-          ["disabled", String(command.disabled)],
-          ["fingerprint", fingerprint],
-        ],
-        nonInteractive: interactionContext.mode !== "interactive",
-        yes: interactionContext.explicitYes,
+        deploymentId,
+        deps,
+        fingerprint,
+        fingerprintEngine: fingerprintEngine ?? null,
+        gateSnapshot,
+        interaction: interactionContext,
+        mutationSafety: executionContext.mutationSafety,
+        noDuplicateReleaseError: command.noDuplicateReleaseError,
+        onBeforePrompt: () => progress.settle(),
+        onWarning: (message) => progress.warn(message),
+        platform: command.platform ?? null,
+        serverUrl: command.serverUrl,
+        signed: privateKeyPem !== undefined,
+        skipGatePreflight: executionContext.skipGatePreflight === true,
+        targetBinaryVersion,
+        ...(command.token !== undefined ? { token: command.token } : {}),
       });
+      if (livePreview.approvedFingerprintMismatch) {
+        command = { ...command, allowFingerprintMismatch: true };
+      }
+      if (livePreview.interactiveFingerprintApproved) {
+        interactiveFingerprintApproved = true;
+      }
     }
 
     // The path is a detail, not the step: from `release-react` it is an
@@ -234,14 +306,47 @@ export async function executeReleaseCreate(
     );
 
     if (command.dryRun) {
-      return await buildDryRunResult(command, deps, {
+      const archiveBytes = await deps.readFile(bundleArchivePath);
+      const packageHash = computePackageHashFromZipBuffer(archiveBytes);
+      const dryRunCheck = await resolveDryRunServerCheck({
+        allowFingerprintMismatch: command.allowFingerprintMismatch === true,
+        deploymentId,
+        deploymentSelectorHasId: command.deployment.deploymentId !== undefined,
+        deps,
+        existingServerCheck: executionContext.dryRunServerCheck,
+        fingerprint,
+        fingerprintEngine: fingerprintEngine ?? null,
+        gateSnapshot,
+        noDuplicateReleaseError: command.noDuplicateReleaseError,
+        onWarning: (message) => progress.warn(message),
+        packageHash,
+        platform: command.platform ?? null,
+        serverUrl: command.serverUrl,
+        signed: privateKeyPem !== undefined,
+        skipGatePreflight: executionContext.skipGatePreflight === true,
+        suppressActiveJobWarning:
+          executionContext.suppressActiveJobWarning === true,
+        targetBinaryVersion,
+        ...(command.token !== undefined ? { token: command.token } : {}),
+      });
+      const serverCheck = dryRunCheck.serverCheck;
+      dryRunWarnings.push(...dryRunCheck.warnings);
+
+      const dryRunResult = await buildDryRunResult(command, deps, {
         bundleArchivePath,
         deploymentId,
         fingerprint,
-        privateKeyPath,
+        privateKeyPem,
+        serverCheck,
         sourcemapPath,
         targetBinaryVersion,
+        warnings: dryRunWarnings,
       });
+      const blocked =
+        (isServerCheckPreview(serverCheck) &&
+          isPreviewBlockedForDeploy(serverCheck)) ||
+        dryRunWarnings.length > 0;
+      return blocked ? attachResultExitCode(dryRunResult, 1) : dryRunResult;
     }
 
     progress.write("Uploading release");
@@ -253,8 +358,11 @@ export async function executeReleaseCreate(
         deploymentId,
         fingerprint,
         ...(fingerprintEngine !== undefined ? { fingerprintEngine } : {}),
-        privateKeyPath,
+        privateKeyPem,
         sourcemapPath,
+        ...(interactiveFingerprintApproved
+          ? { suppressFingerprintWarning: true }
+          : {}),
         targetBinaryVersion,
       },
       progress,
@@ -323,6 +431,15 @@ async function executeArtifactReleaseCreate(
   assertInstallableArchivePaths(artifactPayloadPaths);
   warnAboutLongNamePaths(deps, artifactPayloadPaths);
 
+  if (executionContext.mutationSafety === "required") {
+    assertMutationConfirmable(deps, {
+      commandName: "release create",
+      dryRun: command.dryRun,
+      nonInteractive: interactionContext.mode !== "interactive",
+      yes: interactionContext.explicitYes,
+    });
+  }
+
   const target = await resolveReleasePlatform(
     {
       deployment: command.deployment,
@@ -340,49 +457,113 @@ async function executeArtifactReleaseCreate(
     },
     deps,
   );
-  const deploymentId = await resolveDeploymentId(
+  const { deploymentId, gateSnapshot } = await resolveDeploymentTarget(
     target.deployment,
     command.serverUrl,
     command.token,
     deps,
     { nonInteractive: command.nonInteractive === true || command.yes === true },
   );
+  const dryRunWarnings: DryRunGateWarning[] = [
+    ...(executionContext.preflightWarnings ?? []),
+  ];
+  let policyOverrides = command.policyOverrides ?? {};
+  if (!command.dryRun && executionContext.resolveRollout !== undefined) {
+    const rolloutPercentage = await executionContext.resolveRollout(
+      String(descriptor.defaults.rolloutPercentage),
+    );
+    policyOverrides = { ...policyOverrides, rolloutPercentage };
+  }
   const policy = resolveUploadPolicy(
     descriptor.defaults,
-    command.policyOverrides ?? {},
+    policyOverrides,
   );
+  let allowFingerprintMismatch = command.allowFingerprintMismatch === true;
   const { uploadSettings, safetyPolicy } = releaseFormPoliciesFromUploadPolicy(
     policy,
-    command.allowFingerprintMismatch === true ? "allow" : "block",
+    allowFingerprintMismatch ? "allow" : "block",
   );
 
+  const warnToStderr = (message: string): void => {
+    if (deps.stderr !== undefined) {
+      writeLine(deps.stderr, `Warning: ${message}`);
+    }
+  };
+
   if (command.dryRun) {
-    return buildArtifactDryRunResult(command, artifact, bytes.length, deploymentId, {
-      safetyPolicy,
-      uploadSettings,
+    const dryRunCheck = await resolveDryRunServerCheck({
+      allowFingerprintMismatch,
+      deploymentId,
+      deploymentSelectorHasId: command.deployment.deploymentId !== undefined,
+      deps,
+      fingerprint: descriptor.fingerprint,
+      fingerprintEngine: descriptor.fingerprintEngine ?? null,
+      gateSnapshot,
+      noDuplicateReleaseError: safetyPolicy.duplicateRelease === "allow",
+      onWarning: warnToStderr,
+      packageHash: descriptor.packageHash,
+      platform: descriptor.platform,
+      serverUrl: command.serverUrl,
+      signed: descriptor.signature !== undefined,
+      skipGatePreflight: executionContext.skipGatePreflight === true,
+      targetBinaryVersion: descriptor.targetBinaryVersion,
+      ...(command.token !== undefined ? { token: command.token } : {}),
     });
+    const serverCheck = dryRunCheck.serverCheck;
+    dryRunWarnings.push(...dryRunCheck.warnings);
+
+    const dryRunResult = buildArtifactDryRunResult(
+      command,
+      artifact,
+      bytes.length,
+      deploymentId,
+      {
+        safetyPolicy,
+        serverCheck,
+        uploadSettings,
+        warnings: dryRunWarnings,
+      },
+    );
+    const blocked =
+      (isServerCheckPreview(serverCheck) &&
+        isPreviewBlockedForDeploy(serverCheck)) ||
+      dryRunWarnings.length > 0;
+    return blocked ? attachResultExitCode(dryRunResult, 1) : dryRunResult;
   }
 
-  if (executionContext.mutationSafety === "required") {
-    await enforceMutationSafety(deps, {
-      commandName: "release create",
-      // Unreachable when true (dry-run returned above), but passing it keeps
-      // the missing---yes error suggesting --dry-run, which this path supports.
-      dryRun: command.dryRun,
-      fields: [
-        ["serverUrl", command.serverUrl],
-        ["deploymentId", deploymentId],
-        ["platform", descriptor.platform],
-        ["targetBinaryVersion", descriptor.targetBinaryVersion],
-        ["rollout", String(policy.rolloutPercentage)],
-        ["mandatory", String(policy.isMandatory)],
-        ["disabled", String(policy.disabled)],
-        ["fingerprint", descriptor.fingerprint],
-      ],
-      nonInteractive: interactionContext.mode !== "interactive",
-      yes: interactionContext.explicitYes,
-    });
-  }
+  const baseArtifactFields: Array<[string, string | undefined]> = [
+    ["serverUrl", command.serverUrl],
+    ["deploymentId", deploymentId],
+    ["platform", descriptor.platform],
+    ["targetBinaryVersion", descriptor.targetBinaryVersion],
+    ["rollout", String(policy.rolloutPercentage)],
+    ["mandatory", String(policy.isMandatory)],
+    ["disabled", String(policy.disabled)],
+    ["fingerprint", descriptor.fingerprint],
+  ];
+
+  const livePreview = await runLiveReleasePreview({
+    allowFingerprintMismatch,
+    baseConfirmFields: baseArtifactFields,
+    commandName: "release create",
+    deploymentId,
+    deps,
+    fingerprint: descriptor.fingerprint,
+    fingerprintEngine: descriptor.fingerprintEngine ?? null,
+    gateSnapshot,
+    interaction: interactionContext,
+    mutationSafety: executionContext.mutationSafety,
+    noDuplicateReleaseError: safetyPolicy.duplicateRelease === "allow",
+    onWarning: warnToStderr,
+    packageHash: descriptor.packageHash,
+    platform: descriptor.platform,
+    serverUrl: command.serverUrl,
+    signed: descriptor.signature !== undefined,
+    skipGatePreflight: executionContext.skipGatePreflight === true,
+    targetBinaryVersion: descriptor.targetBinaryVersion,
+    ...(command.token !== undefined ? { token: command.token } : {}),
+  });
+  allowFingerprintMismatch = livePreview.approvedFingerprintMismatch;
 
   // Opened only after the mutation guard: a spinner animating over the
   // interactive confirm prompt would corrupt both.
@@ -394,11 +575,14 @@ async function executeArtifactReleaseCreate(
   try {
     progress.write("Uploading release");
     return await executeReleasePublication(deps, {
-      allowFingerprintMismatch: command.allowFingerprintMismatch === true,
+      allowFingerprintMismatch,
       duplicateRelease: safetyPolicy.duplicateRelease,
       interaction: interactionContext,
       onPrompt: progress.settle,
       onRetry: () => progress.write("Retrying approved release"),
+      ...(livePreview.interactiveFingerprintApproved
+        ? { suppressFingerprintWarning: true }
+        : {}),
       target: {
         deploymentId,
         serverUrl: command.serverUrl,
@@ -442,10 +626,13 @@ function buildArtifactDryRunResult(
   deploymentId: string,
   // The resolved policy, not the raw flags: the artifact's baked-in defaults
   // apply when a flag is absent, and dry-run must report what upload sends.
-  policies: ReleaseFormPolicies,
+  policies: ReleaseFormPolicies & {
+    serverCheck?: ServerCheckResult;
+    warnings?: DryRunGateWarning[];
+  },
 ): ReleaseDryRunResult {
   const { descriptor } = artifact;
-  const { safetyPolicy, uploadSettings } = policies;
+  const { safetyPolicy, serverCheck, uploadSettings, warnings } = policies;
   return {
     artifact: {
       bundleSize: artifact.bundleZip.byteLength,
@@ -459,6 +646,7 @@ function buildArtifactDryRunResult(
     fingerprint: descriptor.fingerprint,
     platform: descriptor.platform,
     publicationSafety: safetyPolicy,
+    ...(serverCheck !== undefined ? { serverCheck } : {}),
     serverUrl: command.serverUrl,
     signing:
       descriptor.signature === undefined
@@ -480,6 +668,7 @@ function buildArtifactDryRunResult(
       rolloutPercentage: uploadSettings.rolloutPercentage,
     },
     uploadSkipped: true,
+    ...(warnings && warnings.length > 0 ? { warnings } : {}),
   };
 }
 
@@ -490,18 +679,20 @@ async function buildDryRunResult(
     bundleArchivePath: string;
     deploymentId: string;
     fingerprint: string;
-    privateKeyPath?: string;
+    privateKeyPem?: Buffer;
+    serverCheck?: ServerCheckResult;
     sourcemapPath?: string;
     targetBinaryVersion: string;
+    warnings?: DryRunGateWarning[];
   },
 ): Promise<ReleaseDryRunResult> {
   const signingMetadata: SigningMetadata =
-    input.privateKeyPath === undefined
+    input.privateKeyPem === undefined
       ? {}
       : await buildSigningMetadata(
           deps,
           input.bundleArchivePath,
-          input.privateKeyPath,
+          input.privateKeyPem,
         );
   const dryRunBundlePath = command.dryRunBundleGenerated
     ? command.dryRunBundlePath
@@ -515,6 +706,7 @@ async function buildDryRunResult(
     fingerprint: input.fingerprint,
     ...(command.platform !== undefined ? { platform: command.platform } : {}),
     publicationSafety: releaseDryRunSafety(command),
+    ...(input.serverCheck !== undefined ? { serverCheck: input.serverCheck } : {}),
     serverUrl: command.serverUrl,
     signing:
       signingMetadata.signatureHashAlgorithm === undefined
@@ -528,6 +720,9 @@ async function buildDryRunResult(
       : {}),
     targetBinaryVersion: input.targetBinaryVersion,
     uploadSkipped: true,
+    ...(input.warnings && input.warnings.length > 0
+      ? { warnings: input.warnings }
+      : {}),
   };
 }
 
@@ -608,11 +803,6 @@ async function prepareBundleArchive(
 
   if (stats.isDirectory()) {
     const files = await listArchiveFiles(resolvedPath);
-    if (files.length === 0) {
-      throw new UsageError(
-        `bundle directory contains no files: ${resolvedPath}`,
-      );
-    }
     if (!files.some(isJsBundleFile)) {
       warn(
         `no recognizable JS bundle (e.g. index.android.bundle, main.jsbundle, *.hbc) found in ${resolvedPath}; uploading anyway.`,
@@ -644,6 +834,10 @@ async function checkBundlePayloadPaths(
     : stats.isFile()
       ? await listZipEntryFiles(deps, resolvedPath)
       : [];
+
+  if (stats.isDirectory() && files.length === 0) {
+    throw new UsageError(`bundle directory contains no files: ${resolvedPath}`);
+  }
 
   assertInstallableArchivePaths(files);
   warnAboutLongNamePaths(deps, files);
@@ -702,19 +896,20 @@ async function uploadReleaseArchive(
     deploymentId: string;
     fingerprint: string;
     fingerprintEngine?: string;
-    privateKeyPath?: string;
+    privateKeyPem?: Buffer;
     sourcemapPath?: string;
+    suppressFingerprintWarning?: boolean;
     targetBinaryVersion: string;
   },
   progress: Progress,
 ): Promise<unknown> {
   const signingMetadata: SigningMetadata =
-    input.privateKeyPath === undefined
+    input.privateKeyPem === undefined
       ? {}
       : await buildSigningMetadata(
           deps,
           input.bundleArchivePath,
-          input.privateKeyPath,
+          input.privateKeyPem,
         );
   const bundleZip = await deps.readFile(input.bundleArchivePath);
   const sourcemap =
@@ -740,6 +935,9 @@ async function uploadReleaseArchive(
     interaction: interactionContext,
     onPrompt: progress.settle,
     onRetry: () => progress.write("Retrying approved release"),
+    ...(input.suppressFingerprintWarning === true
+      ? { suppressFingerprintWarning: true }
+      : {}),
     target: {
       deploymentId: input.deploymentId,
       serverUrl: command.serverUrl,
@@ -791,10 +989,9 @@ async function uploadReleaseArchive(
 async function buildSigningMetadata(
   deps: CommandDeps,
   zipPath: string,
-  privateKeyPath: string,
+  privateKeyPem: Buffer,
 ): Promise<{ signature: string; signatureHashAlgorithm: string }> {
   const zipBuffer = await deps.readFile(zipPath);
-  const privateKeyPem = await deps.readFile(privateKeyPath);
   const contentHash = computePackageHashFromZipBuffer(zipBuffer);
 
   return {

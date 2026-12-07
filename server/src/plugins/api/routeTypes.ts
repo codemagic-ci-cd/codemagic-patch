@@ -24,6 +24,7 @@ import type {
   FailureEventsRouteHandler,
   DeploymentMetricsRouteHandler,
   DeploymentMonthlyActiveDevicesRouteHandler,
+  DeploymentReadRouteHandler,
   DeploymentRollbackRouteHandler,
   RollbackPreviewRouteHandler,
   DeploymentTimeseriesRouteHandler,
@@ -51,10 +52,12 @@ import type {
   ReadinessCheckRouteHandler,
   ReleaseCreationPreflightRouteHandler,
   ReleaseCreationRouteHandler,
+  ReleaseGateCheckRouteHandler,
   ReleaseListRouteHandler,
   ReleaseFailureCodesRouteHandler,
   ReleaseMetricsReadRouteHandler,
   ReleasePatchRouteHandler,
+  ReleasePreviewRouteHandler,
   ReleasePromoteRouteHandler,
   ReleaseReadRouteHandler,
   ServerStatusRouteHandler,
@@ -144,11 +147,15 @@ export interface AppTransferBody {
 
 export interface DeploymentCreateBody {
   name?: unknown;
+  require_promotion?: unknown;
+  require_service_account?: unknown;
 }
 
 export interface DeploymentUpdateBody {
   auto_disable?: unknown;
   name?: unknown;
+  require_promotion?: unknown;
+  require_service_account?: unknown;
 }
 
 export interface ReleasePatchBody {
@@ -285,6 +292,7 @@ export interface ApiRoutesOptions {
   deploymentFailureEventsHandler?: FailureEventsRouteHandler;
   deploymentMetricsHandler?: DeploymentMetricsRouteHandler;
   deploymentMonthlyActiveDevicesHandler?: DeploymentMonthlyActiveDevicesRouteHandler;
+  deploymentReadHandler?: DeploymentReadRouteHandler;
   rollbackPreviewHandler?: RollbackPreviewRouteHandler;
   deploymentRollbackHandler?: DeploymentRollbackRouteHandler;
   deploymentTimeseriesHandler?: DeploymentTimeseriesRouteHandler;
@@ -320,6 +328,8 @@ export interface ApiRoutesOptions {
   releaseListHandler?: ReleaseListRouteHandler;
   releaseMetricsReadHandler?: ReleaseMetricsReadRouteHandler;
   releasePatchHandler?: ReleasePatchRouteHandler;
+  releasePreviewHandler?: ReleasePreviewRouteHandler;
+  releaseGateCheckHandler?: ReleaseGateCheckRouteHandler;
   releasePromoteHandler?: ReleasePromoteRouteHandler;
   releaseReadHandler?: ReleaseReadRouteHandler;
   releaseUploadStorage?: StorageAdapter;

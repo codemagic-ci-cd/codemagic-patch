@@ -4,6 +4,7 @@ import {
   type MetricProvisionalFailures,
 } from "../repositories";
 import type { RuntimeLogger } from "./logger";
+import { createRecurringTask } from "./recurringTask";
 
 export interface MetricProvisionalTimer {
   start(): void;
@@ -28,87 +29,55 @@ export function createMetricProvisionalTimer(options: {
   pool: DatabasePool;
 }): MetricProvisionalTimer {
   const { intervalMs, logger, pool } = options;
-  let timer: ReturnType<typeof setInterval> | undefined;
-  let inflightRun: Promise<void> | null = null;
-  let stopping = false;
   const failures: MetricProvisionalFailures = new Map();
 
-  const runRefresh = (): void => {
-    if (inflightRun || stopping) {
-      return;
-    }
-
-    inflightRun = refreshProvisionalMetricDays(pool, {
-      failures,
-      now: new Date(),
-      onUnitFailed({ day, deploymentId, error, retryAt }) {
-        logger.error(
-          { day, deploymentId, err: error, event: "metric_provisional.unit_failed", retryAt },
-          "provisional metric refresh of a deployment's day failed; not retried before retryAt",
-        );
-      },
-      onUnitRefreshed(unit) {
-        if (unit.durationMs > SLOW_UNIT_MS) {
-          logger.info(
-            { ...unit, event: "metric_provisional.unit_refreshed" },
-            "refreshed a deployment's provisional daily metrics",
-          );
-        }
-      },
-      shouldStop: () => stopping,
-    })
-      .then(
-        (result) => {
-          if (result.outcome === "watermark_behind") {
-            logger.warn(
-              {
-                event: "metric_provisional.watermark_behind",
-                foldedBefore: result.foldedBefore,
-              },
-              "metric fold watermark is unset or behind; provisional metrics are not refreshed",
-            );
-            return;
-          }
-          logger.info(
-            {
-              durationMs: result.durationMs,
-              event: "metric_provisional.run",
-              unitsBackingOff: result.unitsBackingOff,
-              unitsFailed: result.unitsFailed,
-              unitsLocked: result.unitsLocked,
-              unitsRun: result.unitsRun,
-            },
-            "provisional metric refresh run finished",
-          );
-        },
-        (error: unknown) => {
+  return createRecurringTask({
+    intervalMs,
+    logger,
+    name: "metric_provisional",
+    async run(signal) {
+      const result = await refreshProvisionalMetricDays(pool, {
+        failures,
+        now: new Date(),
+        onUnitFailed({ day, deploymentId, error, retryAt }) {
           logger.error(
-            { err: error, event: "metric_provisional.failed" },
-            "provisional metric refresh failed; the next run retries",
+            { day, deploymentId, err: error, event: "metric_provisional.unit_failed", retryAt },
+            "provisional metric refresh of a deployment's day failed; not retried before retryAt",
           );
         },
-      )
-      .finally(() => {
-        inflightRun = null;
+        onUnitRefreshed(unit) {
+          if (unit.durationMs > SLOW_UNIT_MS) {
+            logger.info(
+              { ...unit, event: "metric_provisional.unit_refreshed" },
+              "refreshed a deployment's provisional daily metrics",
+            );
+          }
+        },
+        shouldStop: () => signal.aborted,
       });
-  };
 
-  return {
-    start() {
-      if (intervalMs <= 0 || timer) {
+      if (result.outcome === "watermark_behind") {
+        logger.warn(
+          {
+            event: "metric_provisional.watermark_behind",
+            foldedBefore: result.foldedBefore,
+          },
+          "metric fold watermark is unset or behind; provisional metrics are not refreshed",
+        );
         return;
       }
-
-      runRefresh();
-      timer = setInterval(runRefresh, intervalMs);
-      timer.unref();
+      logger.info(
+        {
+          durationMs: result.durationMs,
+          event: "metric_provisional.run",
+          unitsBackingOff: result.unitsBackingOff,
+          unitsFailed: result.unitsFailed,
+          unitsLocked: result.unitsLocked,
+          unitsRun: result.unitsRun,
+        },
+        "provisional metric refresh run finished",
+      );
     },
-
-    async stop() {
-      stopping = true;
-      clearInterval(timer);
-      timer = undefined;
-      await inflightRun;
-    },
-  };
+    runOnStart: true,
+  });
 }

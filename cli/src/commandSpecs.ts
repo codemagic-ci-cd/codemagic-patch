@@ -51,6 +51,7 @@ import {
   parseMemberRotateToken,
   parseMemberUpdate,
   parseRawArgvCommand,
+  parseReleaseCheck,
   parseReleaseCreate,
   parseReleaseFailureEvents,
   parseReleaseFailures,
@@ -162,7 +163,9 @@ import {
   summarizeMemberAdd,
   summarizeMemberInvite,
 } from "./commands/member";
+import { executeReleaseCheck } from "./commands/releaseCheck";
 import { executeReleaseCreate } from "./commands/releaseCreate";
+import { renderReleaseCheckTable } from "./commands/releasePreview";
 import { executeRoleList } from "./commands/roleList";
 import { executeServerAuth } from "./commands/serverAuth";
 import { executeReleaseInspect, renderReleaseInspectTable } from "./commands/releaseInspect";
@@ -473,7 +476,7 @@ const flagHelp = {
   },
   dryRun: {
     flag: "--dry-run",
-    summary: "Build and validate without uploading",
+    summary: "Run local checks, packaging/signing, and server release preview without uploading",
   },
   binaryDryRun: {
     flag: "--dry-run",
@@ -1859,6 +1862,7 @@ const commandSpecs: RunnableCommandSpec[] = [
     defaults: { mutatesWithoutConfirm: true, prompt: ["name"], serverUrl: true, team: "app-selector", app: "deployment" },
     execute: executeDeploymentCreate,
     kind: "deployment-create",
+    responseWarnings: true,
     help: [
       {
         description: "Create a deployment.",
@@ -1867,6 +1871,14 @@ const commandSpecs: RunnableCommandSpec[] = [
             flags: [
               ...appSelectorFlags,
               { flag: "--name <name>", summary: "Deployment name" },
+              {
+                flag: "--require-promotion",
+                summary: "Require releases to enter this deployment via promote",
+              },
+              {
+                flag: "--require-service-account",
+                summary: "Require a team service account to create or promote releases",
+              },
               ...serverFlagHelp,
             ],
           },
@@ -1899,14 +1911,103 @@ const commandSpecs: RunnableCommandSpec[] = [
         result,
         "deployments",
         "No deployments found. Create one with `cmpatch deployment create --name <name>`.",
-        ["ID", "NAME", "DEPLOYMENT_KEY"],
+        ["ID", "NAME", "PROTECTION", "DEPLOYMENT_KEY"],
         (deployment) => [
           readCell(deployment, "id", ""),
           readCell(deployment, "name", ""),
+          formatDeploymentProtection(deployment),
           readCell(deployment, "deployment_key", ""),
         ],
       ),
     routes: [{ path: ["deployment", "list"] }],
+  }),
+  commandSpec({
+    commandName: "deployment setting",
+    // The read (no setting flag) and the update both answer `{ deployment }`,
+    // so the same rows serve both: the value now, or the value just set.
+    view: {
+      fields: [
+        ["Name", "deployment.name"],
+        ["Deployment ID", "deployment.id"],
+        ["Require promotion", "deployment.require_promotion"],
+        ["Require service account", "deployment.require_service_account"],
+        ["Auto-disable", "deployment.auto_disable.enabled"],
+        ["Warning threshold", "deployment.auto_disable.warning_threshold"],
+        ["Disable threshold", "deployment.auto_disable.disable_threshold"],
+        ["Min reports", "deployment.auto_disable.min_reports"],
+        ["Min age (minutes)", "deployment.auto_disable.min_age_minutes"],
+        ["Deployment key", "deployment.deployment_key"],
+      ],
+      kind: "object",
+    },
+    defaults: {
+      mutatesWithoutConfirm: true,
+      prompt: ["app", "deployment"],
+      serverUrl: true,
+      team: "app-selector-explicit",
+    },
+    execute: executeDeploymentSetting,
+    kind: "deployment-setting",
+    responseWarnings: true,
+    help: [
+      {
+        description:
+          "View or update deployment release guardrails and auto-disable settings.",
+        examples: [
+          "cmpatch deployment setting --deployment Production",
+          "cmpatch deployment setting --deployment Production --require-promotion=true",
+          "cmpatch deployment setting --deployment Production --require-promotion=true --require-service-account=true",
+          "cmpatch deployment setting --app MyApp-iOS --deployment Production --auto-disable=true --auto-disable-warning-threshold=0.15 --auto-disable-disable-threshold=0.5",
+        ],
+        flags: [
+          {
+            flags: [
+              ...deploymentSelectorFlagHelp,
+              {
+                flag: "--require-promotion=<true|false>",
+                summary:
+                  "Require releases to arrive via promote instead of direct upload (omit all setting flags to view)",
+              },
+              {
+                flag: "--require-service-account=<true|false>",
+                summary:
+                  "Require a team service account to create or promote releases (omit all setting flags to view)",
+              },
+              {
+                flag: "--auto-disable=<true|false>",
+                summary: "Turn auto-disable on or off (omit all setting flags to view)",
+              },
+              {
+                flag: "--auto-disable-warning-threshold=<0-1|none>",
+                summary:
+                  "Crash-rollback rate fraction above 0 up to 1 to send release.health_alert once, or none to clear (default none)",
+              },
+              {
+                flag: "--auto-disable-disable-threshold=<0-1|none>",
+                summary:
+                  "Crash-rollback rate fraction above 0 up to 1 to disable the release, or none to clear (default 0.5 = 50%)",
+              },
+              {
+                flag: "--auto-disable-min-reports=<n>",
+                summary:
+                  "Minimum Applied or crash-rollback reports before judging (default 100); a device that rolls back twice counts twice",
+              },
+              {
+                flag: "--auto-disable-min-age=<minutes>",
+                summary:
+                  "Minutes since publish or re-enable before judging (default 0)",
+              },
+              ...serverFlagHelp,
+            ],
+          },
+        ],
+        group: "management",
+        usage:
+          "cmpatch deployment setting (--deployment <name> | --deployment-id <id>) [--require-promotion=<true|false>] [--require-service-account=<true|false>] [--auto-disable=<true|false>] [--auto-disable-warning-threshold=<0-1|none>] [--auto-disable-disable-threshold=<0-1|none>] [--auto-disable-min-reports=<n>] [--auto-disable-min-age=<minutes>] [flags]",
+      }
+    ],
+    parse: parseDeploymentSetting,
+    routes: [{ path: ["deployment", "setting"] }],
   }),
   commandSpec({
     commandName: "deployment metrics",
@@ -2031,7 +2132,7 @@ const commandSpecs: RunnableCommandSpec[] = [
   }),
   commandSpec({
     commandName: "deployment failures",
-    defaults: { app: "deployment", deployment: "deployment-history", serverUrl: true, team: "app-selector" },
+    defaults: { app: "deployment", deployment: "deployment-history", prompt: ["reason"], serverUrl: true, team: "app-selector" },
     execute: executeDeploymentFailures,
     kind: "deployment-failures",
     help: [
@@ -2062,7 +2163,7 @@ const commandSpecs: RunnableCommandSpec[] = [
   }),
   commandSpec({
     commandName: "deployment failure-events",
-    defaults: { app: "deployment", deployment: "deployment-history", serverUrl: true, team: "app-selector" },
+    defaults: { app: "deployment", deployment: "deployment-history", prompt: ["reason", "code"], serverUrl: true, team: "app-selector" },
     execute: executeDeploymentFailureEvents,
     kind: "deployment-failure-events",
     help: [
@@ -2146,78 +2247,6 @@ const commandSpecs: RunnableCommandSpec[] = [
     ],
     parse: parseDeploymentRename,
     routes: [{ path: ["deployment", "rename"] }],
-  }),
-  commandSpec({
-    commandName: "deployment setting",
-    view: {
-      fields: [
-        ["Name", "deployment.name"],
-        ["Deployment ID", "deployment.id"],
-        ["Auto-disable", "deployment.auto_disable.enabled"],
-        ["Warning threshold", "deployment.auto_disable.warning_threshold"],
-        ["Disable threshold", "deployment.auto_disable.disable_threshold"],
-        ["Min reports", "deployment.auto_disable.min_reports"],
-        ["Min age (minutes)", "deployment.auto_disable.min_age_minutes"],
-      ],
-      kind: "object",
-    },
-    defaults: {
-      mutatesWithoutConfirm: true,
-      prompt: ["app", "deployment"],
-      serverUrl: true,
-      team: "app-selector-explicit",
-    },
-    execute: executeDeploymentSetting,
-    kind: "deployment-setting",
-    help: [
-      {
-        description:
-          "View or update deployment auto-disable settings. Sends release.health_alert past the warning threshold and disables the newest published release past the disable threshold.",
-        examples: [
-          "cmpatch deployment setting --app MyApp-iOS --deployment Production",
-          "cmpatch deployment setting --app MyApp-iOS --deployment Production --auto-disable=true",
-          "cmpatch deployment setting --app MyApp-iOS --deployment Production --auto-disable=true --auto-disable-warning-threshold=0.15 --auto-disable-disable-threshold=0.5",
-          "cmpatch deployment setting --app MyApp-iOS --deployment Production --auto-disable-warning-threshold=0.15 --auto-disable-disable-threshold=none --auto-disable-min-reports=200 --auto-disable-min-age=30",
-        ],
-        flags: [
-          {
-            flags: [
-              ...deploymentSelectorFlagHelp,
-              {
-                flag: "--auto-disable=<true|false>",
-                summary: "Turn auto-disable on or off (omit all setting flags to view)",
-              },
-              {
-                flag: "--auto-disable-warning-threshold=<0-1|none>",
-                summary:
-                  "Crash-rollback rate fraction above 0 up to 1 to send release.health_alert once, or none to clear (default none)",
-              },
-              {
-                flag: "--auto-disable-disable-threshold=<0-1|none>",
-                summary:
-                  "Crash-rollback rate fraction above 0 up to 1 to disable the release, or none to clear (default 0.5 = 50%)",
-              },
-              {
-                flag: "--auto-disable-min-reports=<n>",
-                summary:
-                  "Minimum Applied or crash-rollback reports before judging (default 100); a device that rolls back twice counts twice",
-              },
-              {
-                flag: "--auto-disable-min-age=<minutes>",
-                summary:
-                  "Minutes since publish or re-enable before judging (default 0)",
-              },
-              ...serverFlagHelp,
-            ],
-          },
-        ],
-        group: "management",
-        usage:
-          "cmpatch deployment setting (--deployment <name> | --deployment-id <id>) [--auto-disable=<true|false>] [--auto-disable-warning-threshold=<0-1|none>] [--auto-disable-disable-threshold=<0-1|none>] [--auto-disable-min-reports=<n>] [--auto-disable-min-age=<minutes>] [flags]",
-      },
-    ],
-    parse: parseDeploymentSetting,
-    routes: [{ path: ["deployment", "setting"] }],
   }),
   commandSpec({
     commandName: "debug",
@@ -2519,6 +2548,7 @@ const commandSpecs: RunnableCommandSpec[] = [
       app: "release",
       deployment: "release",
       platformScopedApp: true,
+      prompt: ["targetBinaryVersion"],
       serverUrl: true,
       team: "app-selector",
     },
@@ -2844,7 +2874,7 @@ const commandSpecs: RunnableCommandSpec[] = [
   }),
   commandSpec({
     commandName: "member invite-revoke",
-    defaults: { serverUrl: true },
+    defaults: { prompt: ["invitationId"], serverUrl: true },
     execute: executeMemberInviteRevoke,
     kind: "member-invite-revoke",
     help: [
@@ -3000,7 +3030,7 @@ const commandSpecs: RunnableCommandSpec[] = [
       kind: "action",
       summarize: (result, command) => summarizeRelease(result, command),
     },
-    defaults: { prompt: ["bundlePath"], deployment: "release", platform: true, serverUrl: true, team: "app-selector", app: "release" },
+    defaults: { prompt: ["bundlePath", "targetBinaryVersion"], deployment: "release", platform: true, serverUrl: true, team: "app-selector", app: "release" },
     execute: executeReleaseCreate,
     kind: "release-create",
     help: [
@@ -3305,7 +3335,7 @@ const commandSpecs: RunnableCommandSpec[] = [
   }),
   commandSpec({
     commandName: "release failures",
-    defaults: { prompt: ["label"], deployment: "release", serverUrl: true, team: "app-selector", app: "release" },
+    defaults: { prompt: ["label", "reason"], deployment: "release", serverUrl: true, team: "app-selector", app: "release" },
     execute: executeReleaseFailures,
     kind: "release-failures",
     help: [
@@ -3336,7 +3366,7 @@ const commandSpecs: RunnableCommandSpec[] = [
   }),
   commandSpec({
     commandName: "release failure-events",
-    defaults: { prompt: ["label"], deployment: "release", serverUrl: true, team: "app-selector", app: "release" },
+    defaults: { prompt: ["label", "reason", "code"], deployment: "release", serverUrl: true, team: "app-selector", app: "release" },
     execute: executeReleaseFailureEvents,
     kind: "release-failure-events",
     help: [
@@ -3448,6 +3478,82 @@ const commandSpecs: RunnableCommandSpec[] = [
     parse: parseReleasePromote,
     responseWarnings: true,
     routes: [{ path: ["release", "promote"] }],
+  }),
+  commandSpec({
+    commandName: "release check",
+    defaults: {
+      app: "release-react",
+      deployment: "release-react",
+      platform: true,
+      serverUrl: true,
+      team: "app-selector",
+    },
+    execute: executeReleaseCheck,
+    help: [
+      {
+        description:
+          "Check whether a release can be deployed without building or uploading a bundle.",
+        examples: [
+          "cmpatch release check --platform ios --deployment Staging",
+          "cmpatch release check --platform ios --deployment Production --native-only --format json",
+          "cmpatch release check --app MyApp-iOS --deployment Production --target-binary-version 1.4.0",
+        ],
+        flags: [
+          {
+            flags: [
+              ...deploymentSelectorFlagHelp,
+              flagHelp.releasePlatform,
+              {
+                flag: flagHelp.targetBinaryVersion.flag,
+                summary:
+                  "Targeted binary version (default: read from the native project; optional with --native-only)",
+              },
+              {
+                flag: "--native-only",
+                summary:
+                  "Check native fingerprint compatibility only (ignore rollout, signing, promotion, and deploy-permission blockers)",
+              },
+              flagHelp.projectRoot,
+              {
+                flag: "--plist-file <path>",
+                summary: "iOS Info.plist path for binary version detection",
+              },
+              {
+                flag: "--plist-file-prefix <prefix>",
+                summary: "Prefix for Info.plist filename",
+              },
+              {
+                flag: "--gradle-file <path>",
+                summary: "Android build.gradle path for binary version detection",
+              },
+              {
+                flag: "--xcode-project-file <path>",
+                summary: "Xcode .xcodeproj path for iOS version detection",
+              },
+              {
+                flag: "--xcode-target-name <name>",
+                summary: "Xcode target name for iOS version detection",
+              },
+              {
+                flag: "--build-configuration-name <name>",
+                summary: "Xcode build configuration for iOS version detection",
+              },
+              flagHelp.privateKeyPath,
+              flagHelp.allowFingerprintMismatch,
+              ...serverFlagHelp,
+            ],
+          },
+        ],
+        group: "release",
+        usage:
+          "cmpatch release check (--platform <ios|android> | --app <name> --deployment <name> | --deployment-id <id>) [flags]",
+      },
+    ],
+    kind: "release-check",
+    parse: parseReleaseCheck,
+    renderTable: (result, _command, palette) =>
+      renderReleaseCheckTable(result, palette) ?? "",
+    routes: [{ path: ["release", "check"] }],
   }),
   commandSpec({
     commandName: "release rollback",
@@ -3750,7 +3856,7 @@ const commandSpecs: RunnableCommandSpec[] = [
   }),
   commandSpec({
     commandName: "token revoke",
-    defaults: { serverUrl: true },
+    defaults: { prompt: ["tokenId"], serverUrl: true },
     execute: executeTokenRevoke,
     kind: "token-revoke",
     help: [
@@ -3818,7 +3924,7 @@ const commandSpecs: RunnableCommandSpec[] = [
   commandSpec({
     commandName: "webhook show",
     view: { fields: WEBHOOK_FIELDS.map(([label, path]) => [label, `webhook.${path}`]), kind: "object" },
-    defaults: { serverUrl: true },
+    defaults: { prompt: ["webhookId"], serverUrl: true },
     execute: executeWebhookShow,
     kind: "webhook-show",
     help: [
@@ -3835,7 +3941,7 @@ const commandSpecs: RunnableCommandSpec[] = [
   commandSpec({
     commandName: "webhook create",
     view: { kind: "action", summarize: summarizeWebhookSecret("Created") },
-    defaults: { serverUrl: true, team: "always" },
+    defaults: { mutatesWithoutConfirm: true, prompt: ["url"], serverUrl: true, team: "always" },
     execute: executeWebhookCreate,
     kind: "webhook-create",
     help: [
@@ -3873,7 +3979,7 @@ const commandSpecs: RunnableCommandSpec[] = [
         return typeof webhook.id === "string" ? `Updated webhook ${webhook.id}` : null;
       },
     },
-    defaults: { serverUrl: true },
+    defaults: { mutatesWithoutConfirm: true, prompt: ["webhookId"], serverUrl: true },
     execute: executeWebhookUpdate,
     kind: "webhook-update",
     help: [
@@ -3910,7 +4016,7 @@ const commandSpecs: RunnableCommandSpec[] = [
   commandSpec({
     commandName: "webhook remove",
     view: { kind: "action", summarize: summarizeDeletion },
-    defaults: { serverUrl: true },
+    defaults: { prompt: ["webhookId"], serverUrl: true },
     execute: executeWebhookRemove,
     kind: "webhook-remove",
     help: [
@@ -3937,7 +4043,7 @@ const commandSpecs: RunnableCommandSpec[] = [
   commandSpec({
     commandName: "webhook rotate-secret",
     view: { kind: "action", summarize: summarizeWebhookSecret("Rotated the secret of") },
-    defaults: { serverUrl: true },
+    defaults: { prompt: ["webhookId"], serverUrl: true },
     execute: executeWebhookRotateSecret,
     kind: "webhook-rotate-secret",
     help: [
@@ -3964,7 +4070,7 @@ const commandSpecs: RunnableCommandSpec[] = [
   commandSpec({
     commandName: "webhook test",
     view: { kind: "action", summarize: summarizeWebhookQueued("Queued a ping") },
-    defaults: { serverUrl: true },
+    defaults: { mutatesWithoutConfirm: true, prompt: ["webhookId"], serverUrl: true },
     execute: executeWebhookTest,
     kind: "webhook-test",
     help: [
@@ -3981,7 +4087,7 @@ const commandSpecs: RunnableCommandSpec[] = [
   }),
   commandSpec({
     commandName: "webhook deliveries",
-    defaults: { serverUrl: true },
+    defaults: { prompt: ["webhookId"], serverUrl: true },
     execute: executeWebhookDeliveries,
     kind: "webhook-deliveries",
     help: [
@@ -4028,7 +4134,7 @@ const commandSpecs: RunnableCommandSpec[] = [
   }),
   commandSpec({
     commandName: "webhook delivery",
-    defaults: { serverUrl: true },
+    defaults: { prompt: ["webhookId", "deliveryId"], serverUrl: true },
     execute: executeWebhookDelivery,
     kind: "webhook-delivery",
     help: [
@@ -4054,7 +4160,7 @@ const commandSpecs: RunnableCommandSpec[] = [
   commandSpec({
     commandName: "webhook redeliver",
     view: { kind: "action", summarize: summarizeWebhookQueued("Queued the delivery again") },
-    defaults: { serverUrl: true },
+    defaults: { mutatesWithoutConfirm: true, prompt: ["webhookId", "deliveryId"], serverUrl: true },
     execute: executeWebhookRedeliver,
     kind: "webhook-redeliver",
     help: [
@@ -4076,6 +4182,20 @@ const commandSpecs: RunnableCommandSpec[] = [
         ["Email", "user.email"],
         ["Name", "user.display_name"],
         ["User ID", "user.id"],
+        {
+          cell: (record) => {
+            const user = isRecord(record.user) ? record.user : null;
+            if (user === null || !("owner_team_id" in user)) {
+              return undefined;
+            }
+            return typeof user.owner_team_id === "string" &&
+              user.owner_team_id.length > 0
+              ? `service account (${user.owner_team_id})`
+              : "personal";
+          },
+          label: "Account type",
+          reads: ["user.owner_team_id"],
+        },
       ],
       kind: "object",
     },
@@ -4477,6 +4597,33 @@ function summarizeRelease(
     command.platform === undefined ? target : target + " (" + command.platform + ")";
 
   if (command.dryRun === true || (isRecord(result) && result.dryRun === true)) {
+    const serverCheck = isRecord(result) && isRecord(result.serverCheck) ? result.serverCheck : null;
+    const previewBlocked =
+      serverCheck !== null &&
+      (serverCheck.eligible === false || serverCheck.can_deploy === false);
+    const gateWarnings =
+      isRecord(result) && Array.isArray(result.warnings) ? result.warnings : [];
+    if (previewBlocked) {
+      const reason =
+        serverCheck.can_deploy === false && typeof serverCheck.deploy_blocker_reason === "string"
+          ? serverCheck.deploy_blocker_reason
+          : typeof serverCheck.summary_reason === "string"
+            ? serverCheck.summary_reason
+            : "blocked";
+      const hint =
+        typeof serverCheck.hint === "string" && serverCheck.hint.length > 0
+          ? serverCheck.hint
+          : undefined;
+      return {
+        ...(hint !== undefined ? { hint } : {}),
+        summary: `Dry run blocked for ${where} (${reason}). Nothing was uploaded.`,
+      };
+    }
+    if (gateWarnings.length > 0) {
+      return {
+        summary: `Dry run blocked for ${where}. Nothing was uploaded.`,
+      };
+    }
     return {
       summary: "Dry run complete for " + where + ". Nothing was uploaded.",
     };
@@ -4806,4 +4953,15 @@ function readBooleanCell(value: Record<string, unknown>, key: string): string {
   }
 
   return cell ? "yes" : "no";
+}
+
+function formatDeploymentProtection(deployment: Record<string, unknown>): string {
+  const gates: string[] = [];
+  if (deployment.require_promotion === true) {
+    gates.push("promotion");
+  }
+  if (deployment.require_service_account === true) {
+    gates.push("service account");
+  }
+  return gates.join(", ");
 }

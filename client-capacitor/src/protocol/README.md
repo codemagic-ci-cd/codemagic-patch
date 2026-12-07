@@ -38,7 +38,6 @@ more than threading a type guard through code this is meant to be verifiably ide
 | `sync.ts` | `client/src/sync.ts` | Ported, minus the React Native-only `__DEV__` failure warning |
 | `getRunningBundleUpdateMetadata.ts` | `client/src/getRunningBundleUpdateMetadata.ts` | Ported verbatim |
 | `isNextVersionReady.ts` | `client/src/isNextVersionReady.ts` | Ported verbatim |
-| `testing.ts` | `client/src/testing.ts` | Ported verbatim |
 
 Every ported file carries a header naming the exact source path and the commit it was
 taken from. This table says *that* something changed; each adapted file's header comment

@@ -20,6 +20,83 @@ npm install -g @codemagic/patch-cli@latest
 Reference: [CLI reference](/docs/reference/cli-reference) ·
 [GitHub releases](https://github.com/codemagic-ci-cd/codemagic-patch/releases?q=patch-cli)
 
+## 0.13.0 {#v0-13-0}
+
+*7th December 2026*
+
+### Release pre-check and server-backed `--dry-run`
+
+Adds `cmpatch release check` to check release eligibility and native
+compatibility without building or uploading a bundle, and runs
+`release-preview` ahead of `release-react` and `release create`. Requires
+[server 0.13.0](/docs/releases/server#v0-13-0-release-preview) for
+`release check` and full preview.
+
+```bash
+cmpatch release check --platform ios --deployment Staging
+cmpatch release check --native-only --platform ios --deployment Production
+```
+
+- `cmpatch release check` needs only `release.view` permission (read-only API
+  tokens work), auto-detects `--target-binary-version` from the project, and
+  exits `1` when blocked. Pass `--native-only` in CI to route between an OTA
+  update and a native store build; it compares against explicitly registered
+  store builds and ignores release-policy blockers.
+- Live `release-react` and `release create` runs call `release-preview` before
+  bundling or archiving so blockers fail fast before Metro or Expo runs, and
+  interactive runs show the preview summary and any fingerprint disagreement
+  inside the confirmation prompt. Against older servers, live runs fall back to
+  deployment gate preflight and upload-time checks.
+- Breaking for offline `--dry-run` scripts: when credentials are available,
+  `release-react --dry-run` and `release create --dry-run` now contact the
+  server, attach `serverCheck` to `--format json`, fail on network or server
+  errors, and exit `1` when blocked (`release-react --dry-run` stops before
+  bundling when already blocked). `--deployment-id --dry-run` without
+  credentials stays offline with `serverCheck.status: "skipped"`.
+- Validates `--private-key-path` as a readable RSA private key upfront before
+  bundling or network calls.
+
+See [Check and rehearse before releasing](/docs/using-patch/releasing-updates#check-and-rehearse-before-releasing)
+and [Route between OTA updates and native store builds](/docs/using-patch/ci-integration#route-between-ota-updates-and-native-store-builds).
+
+### Per-deployment release gates
+
+Adds release gate flags to `cmpatch deployment setting` and
+`cmpatch deployment create`. Requires
+[server 0.13.0](/docs/releases/server#v0-13-0-release-gates).
+
+```bash
+cmpatch deployment setting --app MyApp-iOS --deployment Production \
+  --require-promotion=true --require-service-account=true
+```
+
+- `deployment setting` accepts `--require-promotion=<true|false>` and
+  `--require-service-account=<true|false>`, reads single deployments via
+  `GET /v1/deployments/:id`, prints guardrail-change warnings on stderr (and
+  keeps them in JSON), and fails without mutating if enabling a gate against an
+  older server.
+- `deployment list` adds a `PROTECTION` column (`promotion`, `service account`),
+  `whoami` shows `Account type` (personal or service account), and
+  `403 promotion-required` and `service-account-required` errors print policy
+  hints.
+
+See [Release gates](/docs/using-patch/release-gates).
+
+### Other changes
+
+- Closes interactive prompting gaps across `cmpatch`: `release create` prompts
+  for missing `--bundle-path`, `--target-binary-version`, and
+  `--rollout-percentage` (skipped under `--dry-run`), piped stdout without
+  `--format` disables missing-flag, rollout, and 401 sign-in prompts, invalid
+  flags fail before prompting for missing ones, single-option unconfirmed
+  mutations and opaque-ID pickers (`token revoke`, `member invite-revoke`)
+  always ask, and `Using:` replays boolean flags, positionals, and redacted
+  secrets in parser-accepted form. See
+  [Interactive prompts and confirmation](/docs/reference/cli-reference#cmpatch-prompts).
+
+See the [CLI reference](/docs/reference/cli-reference) and
+[CLI release](https://github.com/codemagic-ci-cd/codemagic-patch/releases/tag/%40codemagic/patch-cli%400.13.0).
+
 ## 0.12.0 {#v0-12-0}
 
 *30th November 2026*

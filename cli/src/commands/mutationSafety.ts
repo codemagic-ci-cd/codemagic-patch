@@ -10,6 +10,7 @@ import {
 
 export type MutationSafetyInput = {
   commandName: string;
+  confirmMessage?: string;
   dryRun?: boolean;
   fields: Array<[string, string | undefined]>;
   nonInteractive: boolean;
@@ -43,7 +44,7 @@ export async function enforceMutationSafety(
   if (canPrompt && deps.confirm !== undefined) {
     const confirmed = await deps.confirm({
       initial: false,
-      message: `Proceed with ${input.commandName}?`,
+      message: input.confirmMessage ?? `Proceed with ${input.commandName}?`,
     });
     if (confirmed) {
       return;
@@ -56,6 +57,18 @@ export async function enforceMutationSafety(
   throw missingYesError(input);
 }
 
+export function isMutationConfirmable(
+  deps: CommandDeps,
+  input: Pick<MutationSafetyInput, "dryRun" | "nonInteractive" | "yes">,
+): boolean {
+  return (
+    input.dryRun === true ||
+    input.yes ||
+    (canPromptOnStderr(deps, input.nonInteractive) &&
+      deps.confirm !== undefined)
+  );
+}
+
 /**
  * The same gate, asked before anything is read. A command whose note names
  * what it looked up (an app's name, the team it is in) can only call
@@ -66,14 +79,7 @@ export function assertMutationConfirmable(
   deps: CommandDeps,
   input: Omit<MutationSafetyInput, "fields">,
 ): void {
-  if (input.dryRun === true || input.yes) {
-    return;
-  }
-
-  if (
-    canPromptOnStderr(deps, input.nonInteractive) &&
-    deps.confirm !== undefined
-  ) {
+  if (isMutationConfirmable(deps, input)) {
     return;
   }
 

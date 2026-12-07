@@ -1,13 +1,19 @@
 # `@codemagic/capacitor-patch`
 
-Capacitor client SDK for [Codemagic Patch](https://github.com/codemagic-ci-cd/codemagic-patch) —
-over-the-air web-asset updates for Capacitor, Ionic and Cordova-on-Capacitor apps.
+Capacitor client SDK for [Codemagic Patch](https://github.com/codemagic-ci-cd/codemagic-patch), a self-hosted alternative to Ionic Appflow Live Updates.
+Over-the-air web-asset updates for Capacitor, Ionic and Cordova-on-Capacitor apps.
 
 This package is only the on-device side. You also need a Patch server (self-hosted) and
-the [`cmpatch-capacitor` CLI](../cli-capacitor/README.md), which sets up apps and
-deployments, publishes releases and operates them — the [monorepo](../README.md) has
+the [`cmpatch-capacitor` CLI](https://github.com/codemagic-ci-cd/codemagic-patch/blob/main/cli-capacitor/README.md), which sets up apps and
+deployments, publishes releases and operates them — the [monorepo](https://github.com/codemagic-ci-cd/codemagic-patch/blob/main/README.md) has
 both, plus a dashboard and a local evaluation stack. The React Native counterpart of this
-SDK is [`@codemagic/react-native-patch`](../client/README.md).
+SDK is [`@codemagic/react-native-patch`](https://github.com/codemagic-ci-cd/codemagic-patch/blob/main/client/README.md).
+
+If you use a coding agent, paste this into it to install the Patch setup skill:
+
+```text
+Install the patch-capacitor-setup skill from codemagic-ci-cd/codemagic-skills
+```
 
 > **Status: 0.x.** The package is on npm, but its API may still change between
 > minor versions. See [Installation](#installation).
@@ -15,7 +21,7 @@ SDK is [`@codemagic/react-native-patch`](../client/README.md).
 ## Why this exists
 
 Codemagic Patch's server, CLI and delivery protocol are framework-agnostic by design —
-[`PROTOCOL.md`](../PROTOCOL.md) states plainly that "the server and client treat the
+[`PROTOCOL.md`](https://github.com/codemagic-ci-cd/codemagic-patch/blob/main/PROTOCOL.md) states plainly that "the server and client treat the
 payload as an opaque directory tree." A Capacitor payload is exactly that: a directory of
 web assets.
 
@@ -29,15 +35,15 @@ directory. There is no bundler to integrate, no bytecode, and no New Architectur
 - **Same server.** The server needs no Capacitor-specific changes; this client speaks
   the published protocol against an unmodified deployment, and the dashboard shows a
   Capacitor app like any other.
-- **Its own CLI.** [`cmpatch-capacitor`](../cli-capacitor/README.md) covers OTA operation
+- **Its own CLI.** [`cmpatch-capacitor`](https://github.com/codemagic-ci-cd/codemagic-patch/blob/main/cli-capacitor/README.md) covers OTA operation
   from the command line — sign-in, apps, deployments, releases, promotion, rollback,
   metrics — and publishes the built web assets as they are, without analysing a native
   project. It computes no native
   fingerprint, so the native app version is what scopes a release — read
-  [its note on that](../cli-capacitor/README.md#the-binary-version-is-the-compatibility-boundary)
+  [its note on that](https://github.com/codemagic-ci-cd/codemagic-patch/blob/main/cli-capacitor/README.md#the-binary-version-is-the-compatibility-boundary)
   before your first release.
 - **Same protocol.** No new manifest format, no new hashing scheme, no new wire
-  contract. The delivery-protocol layer ([`src/protocol/`](src/protocol/README.md)) is a
+  contract. The delivery-protocol layer ([`src/protocol/`](https://github.com/codemagic-ci-cd/codemagic-patch/blob/main/client-capacitor/src/protocol/README.md)) is a
   port of the React Native client's, and the native hashing, archive extraction and
   delta patching come from the same C libraries the React Native client vendors.
 - **Not a CodePush plugin.** This targets the Patch protocol, not the retired CodePush
@@ -206,7 +212,7 @@ does: syncing the same web build again keeps the earlier time, and a changed fil
 new one. On a fresh checkout, such as a CI build, the first sync stamps the current time.
 While it runs the web build it shipped
 with, it also asks for its manifest by that hash: once the store build is registered
-(`cmpatch-capacitor binary register`, see [its README](../cli-capacitor/README.md#register-a-store-build)),
+(`cmpatch-capacitor binary register`, see [its README](https://github.com/codemagic-ci-cd/codemagic-patch/blob/main/cli-capacitor/README.md#register-a-store-build)),
 the first update is a patch from the web build the app shipped with. Without a
 registration it is a full bundle.
 
@@ -293,12 +299,12 @@ if (await isNextVersionReady()) {
 ```
 
 `restartApp`, `allowRestart`/`disallowRestart`, and `hydrate` are also exported for
-controlling reload timing. See [`src/definitions.ts`](src/definitions.ts) and
-[`src/protocol/types.ts`](src/protocol/types.ts) for the full API surface.
+controlling reload timing. See [`src/definitions.ts`](https://github.com/codemagic-ci-cd/codemagic-patch/blob/main/client-capacitor/src/definitions.ts) and
+[`src/protocol/types.ts`](https://github.com/codemagic-ci-cd/codemagic-patch/blob/main/client-capacitor/src/protocol/types.ts) for the full API surface.
 
 ## Example app
 
-[`example-app/`](example-app/README.md) is an Ionic + Angular reference app wired to this
+[`example-app/`](https://github.com/codemagic-ci-cd/codemagic-patch/blob/main/client-capacitor/example-app/README.md) is an Ionic + Angular reference app wired to this
 plugin by path. It exercises the whole cycle on a device or simulator — check, download,
 install, restart, and crash rollback — and is the quickest way to see the SDK working
 against your own Patch server.
@@ -308,12 +314,12 @@ against your own Patch server.
 | Document | What it covers |
 | --- | --- |
 | [Patch documentation](https://patch.codemagic.io/docs) | The developer docs: [setting up a Capacitor app](https://patch.codemagic.io/docs/setup/native-setup-capacitor), checking for and applying updates, releasing, production control |
-| [Root README](../README.md) | Running and self-hosting the Patch server, the dashboard, the local evaluation stack |
-| [`cmpatch-capacitor`](../cli-capacitor/README.md) | The CLI: signing in, apps and deployment keys, publishing and operating releases, and what the target binary version has to guarantee |
-| [`PROTOCOL.md`](../PROTOCOL.md) | The client ↔ server delivery contract this SDK implements |
+| [Root README](https://github.com/codemagic-ci-cd/codemagic-patch/blob/main/README.md) | Running and self-hosting the Patch server, the dashboard, the local evaluation stack |
+| [`cmpatch-capacitor`](https://github.com/codemagic-ci-cd/codemagic-patch/blob/main/cli-capacitor/README.md) | The CLI: signing in, apps and deployment keys, publishing and operating releases, and what the target binary version has to guarantee |
+| [`PROTOCOL.md`](https://github.com/codemagic-ci-cd/codemagic-patch/blob/main/PROTOCOL.md) | The client ↔ server delivery contract this SDK implements |
 | [Migrating from Appflow Live Updates](https://patch.codemagic.io/docs/migration/migrating-from-appflow) | Maps Appflow channels, config, and the JS API onto their Codemagic Patch equivalents |
-| [`example-app/`](example-app/README.md) | Running the reference app against a Patch server |
-| [`src/protocol/`](src/protocol/README.md) | How the delivery-protocol layer maps onto the React Native client's sources |
+| [`example-app/`](https://github.com/codemagic-ci-cd/codemagic-patch/blob/main/client-capacitor/example-app/README.md) | Running the reference app against a Patch server |
+| [`src/protocol/`](https://github.com/codemagic-ci-cd/codemagic-patch/blob/main/client-capacitor/src/protocol/README.md) | How the delivery-protocol layer maps onto the React Native client's sources |
 
 ## Licence
 

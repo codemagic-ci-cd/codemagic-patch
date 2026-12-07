@@ -11,15 +11,17 @@ separate API and worker services are a work in progress.
 
 - Node.js `>= 22.20.0`
 - Yarn `4.12.0` via Corepack
-- Docker Desktop or another local Docker runtime for Postgres-backed tests
+- Docker Desktop or another local Docker runtime for running local Postgres and Silo
 
 The minimum Node version is declared via the `engines` field in the root `package.json`; Yarn is pinned via Corepack (the `packageManager` field). The published Docker images build on a fixed `node:22.23.5-alpine` base for reproducibility.
 
 ## Deployment Guides
 
-For deployment, see [`docs/self-hosting-compose.md`](../docs/self-hosting-compose.md) —
-the only supported path in the initial open-source release. Operators bringing
-their own platform can consult the unsupported reference at
+For deployment, see [`docs/self-hosting-compose.md`](../docs/self-hosting-compose.md)
+(Docker Compose, driven by `cmpatch selfhost install`) or the
+[Install guide](https://patch.codemagic.io/docs/install#fly) (Fly.io via
+`cmpatch selfhost install --fly`). Operators bringing their own platform can
+consult the unsupported reference at
 [`docs/custom-deployment.md`](../docs/custom-deployment.md).
 
 ## Install
@@ -143,7 +145,7 @@ Useful optional environment variables beyond the defaults:
 - `PUBLIC_API_URL`: bare origin (`https://api.example.com`) returned as `api_url` by `GET /v1/sdk-config` when the CLI and SDKs reach the API at a different host than the dashboard.
 - `DATABASE_MAX_CONNECTIONS`: main Postgres pool size per process (default `10`; the server also opens a dedicated 2-connection pool for metric reads).
 
-Example team creation:
+Low-level API example (team creation; self-hosted installs use the pre-provisioned `default-team`):
 
 ```bash
 curl -X POST http://127.0.0.1:3000/v1/teams \
@@ -182,7 +184,8 @@ When `STORAGE_ADAPTER=s3` is set:
 | Variable                 | Required | Default                     | Notes                                                                                                                                                                              |
 | ------------------------ | -------- | --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `PUBLIC_BASE_URL`        | yes      | —                           | Client-facing base URL for public artifact keys. Required for `s3` because the API server does not serve OTA artifacts.                                                            |
-| `S3_BUCKET`              | yes      | —                           | Bucket holding both staging and published artifacts.                                                                                                                               |
+| `S3_BUCKET`              | yes      | —                           | Bucket holding published artifacts (and staging objects when `S3_INTERNAL_BUCKET` is unset).                                                                                       |
+| `S3_INTERNAL_BUCKET`     | no       | —                           | Optional private bucket for `_internal/` staging and upload objects so they stay separate from the public `S3_BUCKET`.                                                             |
 | `S3_REGION`              | no       | `us-east-1`                 | AWS region or any region literal accepted by the backend. Silo ignores it.                                                                                                         |
 | `S3_ENDPOINT`            | no       | —                           | Custom endpoint URL. Required for Silo / R2 / non-AWS backends.                                                                                                                    |
 | `S3_FORCE_PATH_STYLE`    | no       | `false`                     | Set to `true` for Silo and other backends without virtual-host-style addressing.                                                                                                   |

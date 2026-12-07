@@ -4,5 +4,7 @@ export * from "./deliveryChange";
 export * from "./failurePayload";
 export * from "./monthlyActiveDevices";
 export * from "./releaseForm";
+export * from "./releasePreview";
+export * from "./starNotice";
 export * from "./tarPath";
 export * from "./updateCheck";

@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { createTerminalConfirm, type ConfirmFn } from "./confirm";
 import type { StartLoopbackLoginServer } from "./loopbackLoginServer";
 import type { WritableStream } from "./output";
+import { createInteractivePrompt, type PromptFn } from "./prompt";
 import type { StartUpdateCheck } from "./updateNotice";
 
 /**
@@ -12,6 +13,8 @@ import type { StartUpdateCheck } from "./updateNotice";
  * tests point the command at a temp directory instead.
  */
 export interface CliDeps {
+  /** Idempotent hook called before confirmations/output to print `Using: …` once. */
+  announceResolvedFlags?: () => void;
   /** See confirm.ts: override together with `stdin`/`stderr` in tests. */
   confirm: ConfirmFn;
   env: Record<string, string | undefined>;
@@ -23,10 +26,18 @@ export interface CliDeps {
    * throws) when nothing could be opened. Injected so tests stay spawn-free.
    */
   openBrowser?: (url: string) => Promise<boolean>;
+  /** Interactive text/password/select prompt; omitted when non-interactive. */
+  prompt?: PromptFn;
   randomUUID: () => string;
   sleep: (milliseconds: number) => Promise<void>;
   /** Loopback redirect listener for the browser login; injected for tests. */
   startLoopbackLoginServer?: StartLoopbackLoginServer;
+  /**
+   * Enables the one-time GitHub star notice after a first accepted release. Only
+   * the bin supplies it, so a `runCli` test never reads or writes the machine's
+   * star-notice state by accident.
+   */
+  showStarNotice?: boolean;
   /**
    * Starts the detached npm check behind the "newer version" notice. Only the bin
    * supplies it, and only from a build: without it the notice is off, so a `runCli`
@@ -44,6 +55,7 @@ export function createDefaultDeps(): CliDeps {
     env: process.env,
     fetch: globalThis.fetch,
     now: Date.now,
+    prompt: createInteractivePrompt(),
     randomUUID,
     sleep: (milliseconds) =>
       new Promise((resolve) => setTimeout(resolve, milliseconds)),

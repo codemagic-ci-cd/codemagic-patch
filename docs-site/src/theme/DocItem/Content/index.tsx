@@ -14,12 +14,13 @@ import {
 import styles from './styles.module.css';
 
 export default function DocItemContent({children}: Props): ReactNode {
-  const {metadata, frontMatter} = useDoc();
+  const {metadata, frontMatter, contentTitle} = useDoc();
   useSelectSdkForPage(sdkFromFrontMatter(frontMatter));
   const hideTitle = frontMatter.hide_title === true;
   const hideSendToAI =
     (frontMatter as {hide_send_to_ai?: boolean}).hide_send_to_ai === true;
   const showTitleRow = !hideTitle;
+  const heading = contentTitle ?? metadata.title;
 
   return (
     <div
@@ -31,7 +32,7 @@ export default function DocItemContent({children}: Props): ReactNode {
       {showTitleRow && (
         <header className={styles.titleRow}>
           <Heading as="h1" className={styles.title}>
-            {metadata.title}
+            {heading}
           </Heading>
           {!hideSendToAI && (
             <div className={styles.titleActions}>

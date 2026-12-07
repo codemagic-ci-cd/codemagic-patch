@@ -126,12 +126,12 @@ export function CallbackPage() {
 
   return (
     <AuthBackdrop>
-      <main className="relative z-[2] text-center text-white" role="status">
-        <div className="spinner" aria-hidden="true" />
-        <h2 className="text-[20px] font-semibold tracking-[-.02em]">
+      <main className="relative z-[2] text-center" role="status">
+        <div className="spinner blue" aria-hidden="true" />
+        <h2 className="text-[20px] font-semibold tracking-[-.02em] text-fg">
           Signing you in…
         </h2>
-        <p className="mt-2 text-[14px] text-[rgba(255,255,255,.6)]">
+        <p className="mt-2 text-[14px] text-fg-3">
           Exchanging the authorization code for a session.
         </p>
       </main>

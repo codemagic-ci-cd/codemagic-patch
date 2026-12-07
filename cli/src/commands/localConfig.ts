@@ -54,7 +54,7 @@ import { parseWireFlags, WIRE_BOOLEAN_FLAGS } from "./wire";
 import {
   assertHttpUrl,
   buildApiUrl,
-  canPromptInteractively,
+  canPromptOnStderr,
   type CommandDeps,
   UsageError,
   ValidationError,
@@ -288,7 +288,7 @@ async function linkProject(
     ? null
     : parseWireFlags(args.filter((token) => !/^--skip-wire(=|$)/.test(token)), INIT_VALUE_FLAGS);
   const interactive =
-    canPromptInteractively(deps, flags.nonInteractive === true) &&
+    canPromptOnStderr(deps, flags.nonInteractive === true) &&
     !flags.yes &&
     deps.prompt !== undefined;
 

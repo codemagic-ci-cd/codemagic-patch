@@ -314,6 +314,29 @@ const releasePromoteSchema: Record<string, FlagSchema> = {
   yes: BOOLEAN_FLAG,
 };
 
+const releaseCheckSchema: Record<string, FlagSchema> = {
+  allowFingerprintMismatch: BOOLEAN_FLAG,
+  app: STRING_FLAG,
+  appId: STRING_FLAG,
+  buildConfigurationName: STRING_FLAG,
+  deployment: STRING_FLAG,
+  deploymentId: STRING_FLAG,
+  gradleFile: STRING_FLAG,
+  nativeOnly: BOOLEAN_FLAG,
+  platform: STRING_FLAG,
+  plistFile: STRING_FLAG,
+  plistFilePrefix: STRING_FLAG,
+  privateKeyPath: STRING_FLAG,
+  projectRoot: STRING_FLAG,
+  serverUrl: STRING_FLAG,
+  targetBinaryVersion: STRING_FLAG,
+  team: STRING_FLAG,
+  teamId: STRING_FLAG,
+  token: STRING_FLAG,
+  xcodeProjectFile: STRING_FLAG,
+  xcodeTargetName: STRING_FLAG,
+};
+
 const releaseRollbackSchema: Record<string, FlagSchema> = {
   expectedTargetReleaseId: STRING_FLAG,
   dryRun: BOOLEAN_FLAG,
@@ -545,6 +568,8 @@ const deploymentSettingSchema: Record<string, FlagSchema> = {
   autoDisableWarningThreshold: STRING_FLAG,
   deployment: STRING_FLAG,
   deploymentId: STRING_FLAG,
+  requirePromotion: BOOLEAN_FLAG,
+  requireServiceAccount: BOOLEAN_FLAG,
   serverUrl: STRING_FLAG,
   team: STRING_FLAG,
   teamId: STRING_FLAG,
@@ -591,6 +616,8 @@ const deploymentCreateSchema: Record<string, FlagSchema> = {
   app: STRING_FLAG,
   appId: STRING_FLAG,
   name: STRING_FLAG,
+  requirePromotion: BOOLEAN_FLAG,
+  requireServiceAccount: BOOLEAN_FLAG,
   serverUrl: STRING_FLAG,
   team: STRING_FLAG,
   teamId: STRING_FLAG,
@@ -924,6 +951,27 @@ function isParseError(value: unknown): value is ParseCliError {
     "ok" in value &&
     value.ok === false
   );
+}
+
+/**
+ * Prefers a non-promptable validation error over any promptable `missing`
+ * error so an invalid invocation (conflicting flags, bad format/status/limit)
+ * fails fast instead of triggering interactive prompts or network lookups.
+ */
+function firstParseError(
+  ...results: readonly unknown[]
+): ParseCliError | undefined {
+  let firstMissing: ParseCliError | undefined;
+  for (const result of results) {
+    if (!isParseError(result)) {
+      continue;
+    }
+    if (result.missing === undefined || result.missing.length === 0) {
+      return result;
+    }
+    firstMissing ??= result;
+  }
+  return firstMissing;
 }
 
 function parseOutputFormat(
@@ -2063,9 +2111,29 @@ function parseFingerprintArtifact(args: string[]): ParseCliResult {
 }
 
 export function parseDebug(args: string[]): ParseCliResult {
-  const platform = args[0];
+  const [first, ...rest] = args;
 
-  if (platform !== "ios" && platform !== "android") {
+  if (first === undefined || first.startsWith("-")) {
+    if (args.length > 0) {
+      const parsedFlags = parseFlags(args, debugSchema);
+      if (!parsedFlags.ok) {
+        return {
+          error: parsedFlags.error,
+          ok: false,
+          showHelp: true,
+        };
+      }
+    }
+
+    return {
+      error: "Usage: cmpatch debug <ios|android>",
+      missing: ["platform"],
+      ok: false,
+      showHelp: true,
+    };
+  }
+
+  if (first !== "ios" && first !== "android") {
     return {
       error: "Usage: cmpatch debug <ios|android>",
       ok: false,
@@ -2073,8 +2141,8 @@ export function parseDebug(args: string[]): ParseCliResult {
     };
   }
 
-  if (args.length > 1) {
-    const parsedFlags = parseFlags(args.slice(1), debugSchema);
+  if (rest.length > 0) {
+    const parsedFlags = parseFlags(rest, debugSchema);
     if (!parsedFlags.ok) {
       return {
         error: parsedFlags.error,
@@ -2087,7 +2155,7 @@ export function parseDebug(args: string[]): ParseCliResult {
   return {
     command: {
       kind: "debug",
-      platform,
+      platform: first,
     },
     ok: true,
   };
@@ -3236,32 +3304,19 @@ export function parseDeploymentFailures(
   const serverUrl = ensureString(parsedFlags.flags, "serverUrl", "server-url");
   const deployment = parseDeploymentSelector(parsedFlags.flags);
   const format = parseOutputFormat(parsedFlags.flags);
-
-  if (isParseError(serverUrl)) {
-    return serverUrl;
-  }
-
-  if (isParseError(deployment)) {
-    return deployment;
-  }
-
-  if (isParseError(format)) {
-    return format;
-  }
-
   const bucket = parseFailureBucketFlags(parsedFlags.flags, "deployment");
-
-  if (isParseError(bucket)) {
-    return bucket;
+  const error = firstParseError(serverUrl, deployment, format, bucket);
+  if (error !== undefined) {
+    return error;
   }
 
   return {
     command: {
-      ...bucket,
-      deployment,
-      ...(format !== undefined ? { format } : {}),
+      ...(bucket as FailureBucketFlags),
+      deployment: deployment as DeploymentSelector,
+      ...(format !== undefined ? { format: format as OutputFormat } : {}),
       kind: "deployment-failures",
-      serverUrl,
+      serverUrl: serverUrl as string,
       ...(typeof parsedFlags.flags.token === "string"
         ? { token: parsedFlags.flags.token }
         : {}),
@@ -3287,32 +3342,19 @@ export function parseDeploymentFailureEvents(
   const serverUrl = ensureString(parsedFlags.flags, "serverUrl", "server-url");
   const deployment = parseDeploymentSelector(parsedFlags.flags);
   const format = parseOutputFormat(parsedFlags.flags);
-
-  if (isParseError(serverUrl)) {
-    return serverUrl;
-  }
-
-  if (isParseError(deployment)) {
-    return deployment;
-  }
-
-  if (isParseError(format)) {
-    return format;
-  }
-
   const events = parseFailureEventsFlags(parsedFlags.flags, "deployment");
-
-  if (isParseError(events)) {
-    return events;
+  const error = firstParseError(serverUrl, deployment, format, events);
+  if (error !== undefined) {
+    return error;
   }
 
   return {
     command: {
-      ...events,
-      deployment,
-      ...(format !== undefined ? { format } : {}),
+      ...(events as FailureEventsFlags),
+      deployment: deployment as DeploymentSelector,
+      ...(format !== undefined ? { format: format as OutputFormat } : {}),
       kind: "deployment-failure-events",
-      serverUrl,
+      serverUrl: serverUrl as string,
       ...(typeof parsedFlags.flags.token === "string"
         ? { token: parsedFlags.flags.token }
         : {}),
@@ -3338,32 +3380,19 @@ export function parseReleaseFailures(
   const serverUrl = ensureString(parsedFlags.flags, "serverUrl", "server-url");
   const release = parseReleaseSelector(parsedFlags.flags);
   const format = parseOutputFormat(parsedFlags.flags);
-
-  if (isParseError(serverUrl)) {
-    return serverUrl;
-  }
-
-  if (isParseError(release)) {
-    return release;
-  }
-
-  if (isParseError(format)) {
-    return format;
-  }
-
   const bucket = parseFailureBucketFlags(parsedFlags.flags, "release");
-
-  if (isParseError(bucket)) {
-    return bucket;
+  const error = firstParseError(serverUrl, release, format, bucket);
+  if (error !== undefined) {
+    return error;
   }
 
   return {
     command: {
-      ...bucket,
-      ...(format !== undefined ? { format } : {}),
+      ...(bucket as FailureBucketFlags),
+      ...(format !== undefined ? { format: format as OutputFormat } : {}),
       kind: "release-failures",
-      release,
-      serverUrl,
+      release: release as ReleaseSelector,
+      serverUrl: serverUrl as string,
       ...(typeof parsedFlags.flags.token === "string"
         ? { token: parsedFlags.flags.token }
         : {}),
@@ -3389,32 +3418,19 @@ export function parseReleaseFailureEvents(
   const serverUrl = ensureString(parsedFlags.flags, "serverUrl", "server-url");
   const release = parseReleaseSelector(parsedFlags.flags);
   const format = parseOutputFormat(parsedFlags.flags);
-
-  if (isParseError(serverUrl)) {
-    return serverUrl;
-  }
-
-  if (isParseError(release)) {
-    return release;
-  }
-
-  if (isParseError(format)) {
-    return format;
-  }
-
   const events = parseFailureEventsFlags(parsedFlags.flags, "release");
-
-  if (isParseError(events)) {
-    return events;
+  const error = firstParseError(serverUrl, release, format, events);
+  if (error !== undefined) {
+    return error;
   }
 
   return {
     command: {
-      ...events,
-      ...(format !== undefined ? { format } : {}),
+      ...(events as FailureEventsFlags),
+      ...(format !== undefined ? { format: format as OutputFormat } : {}),
       kind: "release-failure-events",
-      release,
-      serverUrl,
+      release: release as ReleaseSelector,
+      serverUrl: serverUrl as string,
       ...(typeof parsedFlags.flags.token === "string"
         ? { token: parsedFlags.flags.token }
         : {}),
@@ -3451,17 +3467,18 @@ function parseFailureBucketFlags(
     }
   }
 
-  if (reason === undefined) {
+  if (code !== undefined && noCode) {
     return {
-      error: `Missing required flag --reason. Take a reason from failure_reasons in \`cmpatch ${scope} metrics --format json\`.`,
+      error: "--code cannot be combined with --no-code",
       ok: false,
       showHelp: true,
     };
   }
 
-  if (code !== undefined && noCode) {
+  if (reason === undefined) {
     return {
-      error: "--code cannot be combined with --no-code",
+      error: `Missing required flag --reason. Take a reason from failure_reasons in \`cmpatch ${scope} metrics --format json\`.`,
+      missing: ["reason"],
       ok: false,
       showHelp: true,
     };
@@ -3489,43 +3506,47 @@ function parseFailureEventsFlags(
 ): FailureEventsFlags | ParseCliError {
   const bucket = parseFailureBucketFlags(flags, scope);
 
-  if (isParseError(bucket)) {
-    return bucket;
-  }
-
-  if (bucket.codeBucket === undefined) {
-    return {
-      error: "Missing required flag --code or --no-code",
-      ok: false,
-      showHelp: true,
-    };
-  }
-
   const cursor = readStringFlag(flags, "cursor");
-
-  if (cursor !== undefined && cursor.trim().length === 0) {
-    return {
-      error: "--cursor must not be empty",
-      ok: false,
-      showHelp: true,
-    };
-  }
+  const cursorError: ParseCliError | undefined =
+    cursor !== undefined && cursor.trim().length === 0
+      ? {
+          error: "--cursor must not be empty",
+          ok: false,
+          showHelp: true,
+        }
+      : undefined;
 
   const limit = flags.limit;
+  const limitError: ParseCliError | undefined =
+    typeof limit === "number" && limit < 1
+      ? {
+          error: "--limit must be an integer greater than or equal to 1",
+          ok: false,
+          showHelp: true,
+        }
+      : undefined;
 
-  if (typeof limit === "number" && limit < 1) {
-    return {
-      error: "--limit must be an integer greater than or equal to 1",
-      ok: false,
-      showHelp: true,
-    };
+  const missingCodeError: ParseCliError | undefined =
+    !isParseError(bucket) && bucket.codeBucket === undefined
+      ? {
+          error: "Missing required flag --code or --no-code",
+          missing: ["code"],
+          ok: false,
+          showHelp: true,
+        }
+      : undefined;
+
+  const error = firstParseError(bucket, cursorError, limitError, missingCodeError);
+  if (error !== undefined) {
+    return error;
   }
 
+  const resolvedBucket = bucket as FailureBucketFlags;
   return {
-    codeBucket: bucket.codeBucket,
+    codeBucket: resolvedBucket.codeBucket!,
     ...(cursor !== undefined ? { cursor } : {}),
     ...(typeof limit === "number" ? { limit } : {}),
-    reason: bucket.reason,
+    reason: resolvedBucket.reason,
   };
 }
 
@@ -3585,17 +3606,6 @@ export function parseReleasePatch(
       ok: false,
       showHelp: true,
     };
-  }
-
-  const serverUrl = ensureString(parsedFlags.flags, "serverUrl", "server-url");
-  const release = parseReleaseSelector(parsedFlags.flags);
-
-  if (isParseError(serverUrl)) {
-    return serverUrl;
-  }
-
-  if (isParseError(release)) {
-    return release;
   }
 
   if (
@@ -3660,6 +3670,28 @@ export function parseReleasePatch(
     }
 
     patch.status = status;
+  }
+
+  // Fail fast before selector checks so interactive runs never walk through
+  // app/deployment/release pickers only to fail with no change to apply.
+  if (Object.keys(patch).length === 0) {
+    return {
+      error:
+        "Specify at least one field to change: --release-notes, --rollout-percentage, --mandatory|--not-mandatory, --target-binary-version, or --status",
+      ok: false,
+      showHelp: true,
+    };
+  }
+
+  const serverUrl = ensureString(parsedFlags.flags, "serverUrl", "server-url");
+  const release = parseReleaseSelector(parsedFlags.flags);
+
+  if (isParseError(serverUrl)) {
+    return serverUrl;
+  }
+
+  if (isParseError(release)) {
+    return release;
   }
 
   return {
@@ -4092,6 +4124,165 @@ function parsePromoteDestinationDeploymentSelector(
     missing: ["app", "destDeployment"],
     ok: false,
     showHelp: true,
+  };
+}
+
+export function parseReleaseCheck(
+  args: string[],
+  defaults: CommandDefaultFlagValues = {},
+): ParseCliResult {
+  const parsedFlags = parseFlags(args, releaseCheckSchema, defaults);
+
+  if (!parsedFlags.ok) {
+    return {
+      error: parsedFlags.error,
+      ok: false,
+      showHelp: true,
+    };
+  }
+
+  const serverUrl = ensureString(parsedFlags.flags, "serverUrl", "server-url");
+  if (isParseError(serverUrl)) {
+    return serverUrl;
+  }
+
+  const deployment = parseDeploymentSelector(parsedFlags.flags);
+  if (isParseError(deployment)) {
+    return deployment;
+  }
+
+  const platform = parseReleasePlatform(
+    parsedFlags.flags,
+    deployment.deploymentId === undefined,
+  );
+  if (isParseError(platform)) {
+    return platform;
+  }
+
+  const targetBinaryVersion =
+    typeof parsedFlags.flags.targetBinaryVersion === "string"
+      ? ensureNonBlankString(
+          parsedFlags.flags,
+          "targetBinaryVersion",
+          "target-binary-version",
+        )
+      : undefined;
+  if (isParseError(targetBinaryVersion)) {
+    return targetBinaryVersion;
+  }
+
+  const projectRoot =
+    typeof parsedFlags.flags.projectRoot === "string"
+      ? ensureNonBlankString(parsedFlags.flags, "projectRoot", "project-root")
+      : undefined;
+  if (isParseError(projectRoot)) {
+    return projectRoot;
+  }
+
+  const privateKeyPath =
+    typeof parsedFlags.flags.privateKeyPath === "string"
+      ? ensureNonBlankString(
+          parsedFlags.flags,
+          "privateKeyPath",
+          "private-key-path",
+        )
+      : undefined;
+  if (isParseError(privateKeyPath)) {
+    return privateKeyPath;
+  }
+
+  const plistFile =
+    typeof parsedFlags.flags.plistFile === "string"
+      ? ensureNonBlankString(parsedFlags.flags, "plistFile", "plist-file")
+      : undefined;
+  if (isParseError(plistFile)) {
+    return plistFile;
+  }
+
+  const plistFilePrefix =
+    typeof parsedFlags.flags.plistFilePrefix === "string"
+      ? ensureNonBlankString(
+          parsedFlags.flags,
+          "plistFilePrefix",
+          "plist-file-prefix",
+        )
+      : undefined;
+  if (isParseError(plistFilePrefix)) {
+    return plistFilePrefix;
+  }
+
+  const gradleFile =
+    typeof parsedFlags.flags.gradleFile === "string"
+      ? ensureNonBlankString(parsedFlags.flags, "gradleFile", "gradle-file")
+      : undefined;
+  if (isParseError(gradleFile)) {
+    return gradleFile;
+  }
+
+  const xcodeProjectFile =
+    typeof parsedFlags.flags.xcodeProjectFile === "string"
+      ? ensureNonBlankString(
+          parsedFlags.flags,
+          "xcodeProjectFile",
+          "xcode-project-file",
+        )
+      : undefined;
+  if (isParseError(xcodeProjectFile)) {
+    return xcodeProjectFile;
+  }
+
+  const xcodeTargetName =
+    typeof parsedFlags.flags.xcodeTargetName === "string"
+      ? ensureNonBlankString(
+          parsedFlags.flags,
+          "xcodeTargetName",
+          "xcode-target-name",
+        )
+      : undefined;
+  if (isParseError(xcodeTargetName)) {
+    return xcodeTargetName;
+  }
+
+  const buildConfigurationName =
+    typeof parsedFlags.flags.buildConfigurationName === "string"
+      ? ensureNonBlankString(
+          parsedFlags.flags,
+          "buildConfigurationName",
+          "build-configuration-name",
+        )
+      : undefined;
+  if (isParseError(buildConfigurationName)) {
+    return buildConfigurationName;
+  }
+
+  return {
+    command: {
+      ...(parsedFlags.flags.allowFingerprintMismatch === true
+        ? { allowFingerprintMismatch: true }
+        : {}),
+      ...(buildConfigurationName !== undefined
+        ? { buildConfigurationName }
+        : {}),
+      deployment,
+      ...(gradleFile !== undefined ? { gradleFile } : {}),
+      kind: "release-check",
+      ...(parsedFlags.flags.nativeOnly === true ? { nativeOnly: true } : {}),
+      ...(platform !== undefined
+        ? { platform, platformSource: platformSourceOf(args) }
+        : {}),
+      ...(plistFile !== undefined ? { plistFile } : {}),
+      ...(plistFilePrefix !== undefined ? { plistFilePrefix } : {}),
+      ...(privateKeyPath !== undefined ? { privateKeyPath } : {}),
+      ...(projectRoot !== undefined ? { projectRoot } : {}),
+      serverUrl,
+      ...(targetBinaryVersion !== undefined ? { targetBinaryVersion } : {}),
+      ...(typeof parsedFlags.flags.token === "string"
+        ? { token: parsedFlags.flags.token }
+        : {}),
+      ...(xcodeProjectFile !== undefined ? { xcodeProjectFile } : {}),
+      ...(xcodeTargetName !== undefined ? { xcodeTargetName } : {}),
+    },
+    ok: true,
   };
 }
 
@@ -4617,6 +4808,7 @@ function parseApiTokenSelector(
 
   return {
     error: "Missing required flag --token-id or --name",
+    missing: ["tokenId"],
     ok: false,
     showHelp: true,
   };
@@ -5459,10 +5651,13 @@ export function parseDeploymentSetting(
     };
   }
 
+  const gates = parseDeploymentGateFlags(parsedFlags.flags);
+
   return {
     command: {
       deployment,
       kind: "deployment-setting",
+      ...gates,
       ...(hasFlag(parsedFlags.flags, "autoDisable")
         ? { autoDisable: parsedFlags.flags.autoDisable === true }
         : {}),
@@ -5707,6 +5902,7 @@ export function parseDeploymentCreate(
   const serverUrl = ensureString(parsedFlags.flags, "serverUrl", "server-url");
   const app = parseAppSelector(parsedFlags.flags);
   const name = ensureNonBlankString(parsedFlags.flags, "name", "name");
+  const gates = parseDeploymentGateFlags(parsedFlags.flags);
 
   if (isParseError(serverUrl)) {
     return serverUrl;
@@ -5725,6 +5921,7 @@ export function parseDeploymentCreate(
       app,
       kind: "deployment-create",
       name,
+      ...gates,
       serverUrl,
       ...(typeof parsedFlags.flags.token === "string"
         ? { token: parsedFlags.flags.token }
@@ -6097,35 +6294,28 @@ export function parseBinaryRemove(
     "targetBinaryVersion",
     "target-binary-version",
   );
-
-  if (isParseError(serverUrl)) {
-    return serverUrl;
-  }
-
-  if (isParseError(deployment)) {
-    return deployment;
-  }
-
-  if (isParseError(targetBinaryVersion)) {
-    return targetBinaryVersion;
-  }
-
   const previewToken = parseBinaryRemovePreviewToken(parsedFlags.flags);
-  if (isParseError(previewToken)) {
-    return previewToken;
+  const error = firstParseError(
+    serverUrl,
+    deployment,
+    targetBinaryVersion,
+    previewToken,
+  );
+  if (error !== undefined) {
+    return error;
   }
 
   return {
     command: {
-      deployment,
+      deployment: deployment as DeploymentSelector,
       dryRun: parsedFlags.flags.dryRun === true,
       kind: "binary-remove",
       ...(parsedFlags.flags.nonInteractive === true
         ? { nonInteractive: true }
         : {}),
-      ...(previewToken !== undefined ? { previewToken } : {}),
-      serverUrl,
-      targetBinaryVersion,
+      ...(previewToken !== undefined ? { previewToken: previewToken as string } : {}),
+      serverUrl: serverUrl as string,
+      targetBinaryVersion: targetBinaryVersion as string,
       ...(typeof parsedFlags.flags.token === "string"
         ? { token: parsedFlags.flags.token }
         : {}),
@@ -6419,6 +6609,20 @@ function usageParseError(error: string): ParseCliError {
   return { error, ok: false, showHelp: true };
 }
 
+function parseDeploymentGateFlags(flags: Record<string, FlagValue>): {
+  requirePromotion?: boolean;
+  requireServiceAccount?: boolean;
+} {
+  return {
+    ...(hasFlag(flags, "requirePromotion")
+      ? { requirePromotion: flags.requirePromotion === true }
+      : {}),
+    ...(hasFlag(flags, "requireServiceAccount")
+      ? { requireServiceAccount: flags.requireServiceAccount === true }
+      : {}),
+  };
+}
+
 function tokenField(flags: Record<string, FlagValue>): { token?: string } {
   return typeof flags.token === "string" ? { token: flags.token } : {};
 }
@@ -6534,17 +6738,13 @@ export function parseWebhookCreate(
   const team = parseTeamSelector(parsedFlags.flags);
   const url = ensureNonBlankString(parsedFlags.flags, "url", "url");
   const events = parseWebhookEvents(parsedFlags.flags);
-  if (isParseError(serverUrl)) {
-    return serverUrl;
-  }
-  if (isParseError(team)) {
-    return team;
-  }
-  if (isParseError(url)) {
-    return url;
-  }
-  if (isParseError(events)) {
-    return events;
+  if (
+    isParseError(serverUrl) ||
+    isParseError(team) ||
+    isParseError(url) ||
+    isParseError(events)
+  ) {
+    return firstParseError(serverUrl, team, url, events)!;
   }
 
   const description =
@@ -6576,15 +6776,7 @@ export function parseWebhookUpdate(
   }
 
   const { flags } = parsedFlags;
-  const serverUrl = ensureString(flags, "serverUrl", "server-url");
-  const webhookId = ensureNonBlankString(flags, "webhookId", "webhook-id");
   const events = parseWebhookEvents(flags);
-  if (isParseError(serverUrl)) {
-    return serverUrl;
-  }
-  if (isParseError(webhookId)) {
-    return webhookId;
-  }
   if (isParseError(events)) {
     return events;
   }
@@ -6622,6 +6814,15 @@ export function parseWebhookUpdate(
     return usageParseError(
       "Nothing to update: pass at least one of --url, --description, --event, --all-events, --status",
     );
+  }
+
+  const serverUrl = ensureString(flags, "serverUrl", "server-url");
+  const webhookId = ensureNonBlankString(flags, "webhookId", "webhook-id");
+  if (isParseError(serverUrl)) {
+    return serverUrl;
+  }
+  if (isParseError(webhookId)) {
+    return webhookId;
   }
 
   return {
@@ -6728,38 +6929,37 @@ export function parseWebhookDeliveries(
   const webhookId = ensureNonBlankString(flags, "webhookId", "webhook-id");
   const format = parseOutputFormat(flags);
   const pagination = parsePagination(flags);
-  if (isParseError(serverUrl)) {
-    return serverUrl;
-  }
-  if (isParseError(webhookId)) {
-    return webhookId;
-  }
-  if (isParseError(format)) {
-    return format;
-  }
-  if (isParseError(pagination)) {
-    return pagination;
-  }
-
-  const status = typeof flags.status === "string" ? flags.status : undefined;
-  if (
-    status !== undefined &&
-    status !== "pending" &&
-    status !== "succeeded" &&
-    status !== "failed"
-  ) {
-    return usageParseError("--status must be one of pending, succeeded, failed");
+  const rawStatus = typeof flags.status === "string" ? flags.status : undefined;
+  const status =
+    rawStatus === "pending" ||
+    rawStatus === "succeeded" ||
+    rawStatus === "failed"
+      ? rawStatus
+      : undefined;
+  const statusError =
+    rawStatus !== undefined && status === undefined
+      ? usageParseError("--status must be one of pending, succeeded, failed")
+      : undefined;
+  const error = firstParseError(
+    serverUrl,
+    webhookId,
+    format,
+    pagination,
+    statusError,
+  );
+  if (error !== undefined) {
+    return error;
   }
 
   return {
     command: {
-      ...(format !== undefined ? { format } : {}),
+      ...(format !== undefined ? { format: format as OutputFormat } : {}),
       kind: "webhook-deliveries",
-      ...pagination,
-      serverUrl,
+      ...(pagination as { limit?: number; offset?: number }),
+      serverUrl: serverUrl as string,
       ...(status !== undefined ? { status } : {}),
       ...tokenField(flags),
-      webhookId,
+      webhookId: webhookId as string,
     },
     ok: true,
   };

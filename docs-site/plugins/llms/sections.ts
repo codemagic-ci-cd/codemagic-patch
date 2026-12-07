@@ -21,6 +21,7 @@ export const LLMS_SECTIONS: LlmsSection[] = [
       'introduction/comparison-capacitor',
       'introduction/pricing',
       'introduction/cost-at-scale',
+      'introduction/safety',
       'introduction/support',
     ],
   },
@@ -53,6 +54,7 @@ export const LLMS_SECTIONS: LlmsSection[] = [
       'using-patch/webhooks',
       'using-patch/analytics',
       'using-patch/security',
+      'using-patch/release-gates',
       'using-patch/delivery',
     ],
   },
@@ -101,6 +103,10 @@ export const LLMS_START_HERE: {label: string; docId: string}[] = [
   {
     label: 'Migrate from Expo Updates',
     docId: 'migration/migrating-from-expo-updates',
+  },
+  {
+    label: 'Migrate from Appflow Live Updates',
+    docId: 'migration/migrating-from-appflow',
   },
   {label: 'CLI reference', docId: 'reference/cli-reference'},
   {label: 'SDK reference', docId: 'reference/sdk-reference'},

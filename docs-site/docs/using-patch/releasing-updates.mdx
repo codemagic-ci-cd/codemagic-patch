@@ -1,5 +1,7 @@
 ---
-title: Releasing updates
+title: 'Publishing React Native & Capacitor OTA updates'
+sidebar_label: Releasing updates
+pagination_label: Releasing updates
 description: 'Publish and manage OTA updates from the dashboard, cmpatch CLI, or CI.'
 llmsDescription: 'Publish and manage OTA releases via CLI, dashboard, or CI pipelines.'
 ---
@@ -98,6 +100,47 @@ cmpatch-capacitor release create --bundle-path www \
 
   </TabItem>
 </SdkTabs>
+
+### Check and rehearse before releasing
+
+Before shipping an update, you can verify eligibility in two stages:
+
+<SdkTabs>
+  <TabItem value="react-native" label="React Native">
+
+1. **Fast pre-check (no bundle built):** checks native fingerprint compatibility, auto-expansion targets, active rollouts, code-signing requirements, and release gates without building or uploading a bundle (requires only `release.view` permission). Exits `1` on deployment eligibility blockers (such as `require_promotion` or an active rollout); actor deploy status (`can_deploy`, including `require_service_account`) is reported in the output without failing read-only checks:
+
+```bash
+cmpatch release check --platform ios --deployment Staging
+```
+
+2. **Full dry-run rehearsal:** checks the server before bundling on `release-react` (skipping the build and exiting `1` if blocked); when clear, bundles, archives, signs, checks for duplicate releases, and runs the server check without uploading (exits `1` on eligibility or deploy-actor blockers):
+
+```bash
+cmpatch release-react --platform ios --deployment Staging --dry-run
+```
+
+  </TabItem>
+  <TabItem value="capacitor" label="Capacitor">
+
+1. **Fast pre-check (no bundle required):** checks release gates, active rollouts, code-signing requirements, registered binary version status, and whether the current actor can deploy, using `release.view` permission. Exits `1` on deployment eligibility blockers; actor deploy status (`can_deploy`, including `require_service_account`) is reported in the output without failing read-only checks:
+
+```bash
+cmpatch-capacitor release check \
+  --app MyApp-iOS --deployment Staging --target-binary-version 1.2.3
+```
+
+2. **Full dry-run rehearsal:** archives, hashes, signs, checks for duplicate releases, and runs the server check without uploading (exits `1` on eligibility or deploy-actor blockers):
+
+```bash
+cmpatch-capacitor release create --bundle-path www \
+  --app MyApp-iOS --deployment Staging --target-binary-version 1.2.3 --dry-run
+```
+
+  </TabItem>
+</SdkTabs>
+
+With credentials available, a release `--dry-run` now contacts the server; network or server errors fail the command, and deployment blockers return exit code `1`. CI jobs that previously used it only to validate a local bundle should account for this change. A `--deployment-id --dry-run` without credentials stays offline and reports `serverCheck.status: "skipped"`; this does not establish that the server will accept the release.
 
 ## Recommended workflow: Staging → Production
 
@@ -296,7 +339,7 @@ cmpatch-capacitor release create --bundle-path www \
   --app MyApp-iOS --deployment Staging --target-binary-version 1.2.0 --dry-run
 ```
 
-`--dry-run` validates and packages the bundle and prints its package hash without uploading.
+`--dry-run` validates, archives, hashes, signs (when `--private-key-path` is given), checks for duplicate releases, and runs the server preview when credentials are available, exiting `1` on blockers without uploading.
 
   </TabItem>
 </SdkTabs>

@@ -10,6 +10,8 @@
  * file system and the child process are handed in by each CLI.
  */
 
+import { isEnabled } from "./envFlags";
+
 const SUCCESS_TTL_MS = 24 * 60 * 60 * 1000;
 const FAILURE_TTL_MS = 60 * 60 * 1000;
 const REQUEST_TIMEOUT_MS = 10_000;
@@ -117,10 +119,6 @@ function comparePrereleaseIdentifiers(left: string, right: string): number {
 }
 
 type Env = Record<string, string | undefined>;
-
-function isEnabled(value: string | undefined): boolean {
-  return value !== undefined && value !== "" && value !== "0" && value.toLowerCase() !== "false";
-}
 
 export interface UpdateNoticeRun {
   /** The command as typed, for the notice: `cmpatch`. */

@@ -64,6 +64,14 @@ function findHint(problem: ProblemDetails): string | undefined {
     return missingSignatureHint(problem);
   }
 
+  if (problem.reason === "promotion_required") {
+    return promotionRequiredHint(problem);
+  }
+
+  if (problem.reason === "service_account_required") {
+    return serviceAccountRequiredHint(problem);
+  }
+
   if (
     problem.reason === "registered_embedded_bundle_differs" ||
     problem.reason === "registered_fingerprint_differs"
@@ -87,9 +95,31 @@ function findHint(problem: ProblemDetails): string | undefined {
       return PLATFORM_MISMATCH_HINT;
     case "release-conflict":
       return ACTIVE_ROLLOUT_HINT;
+    case "promotion-required":
+      return promotionRequiredHint(problem);
+    case "service-account-required":
+      return serviceAccountRequiredHint(problem);
     default:
       return undefined;
   }
+}
+
+function promotionRequiredHint(problem: ProblemDetails): string {
+  const deploymentName = nonEmptyString(problem.deployment_name);
+  const target = deploymentName ?? "<deployment>";
+  return [
+    `Team policy protects ${deploymentName ? `"${deploymentName}"` : "this deployment"} (require_promotion=true): direct uploads are disabled.`,
+    `Publish to another deployment first (for example Staging), then promote it with \`${CLI_NAME} release promote --app <name> --source-deployment Staging --dest-deployment ${target}\`.`,
+  ].join(" ");
+}
+
+function serviceAccountRequiredHint(problem: ProblemDetails): string {
+  const deploymentName = nonEmptyString(problem.deployment_name);
+  return [
+    `Team policy protects ${deploymentName ? `"${deploymentName}"` : "this deployment"} (require_service_account=true): only a team service account may publish or promote here.`,
+    "Run this release from CI using your team's service-account token, or ask a team admin to review the deployment policy.",
+    `Check your active identity with \`${CLI_NAME} whoami\`.`,
+  ].join(" ");
 }
 
 // Names the release whose job is still queued or running, from the problem's

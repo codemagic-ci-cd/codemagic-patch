@@ -11,8 +11,22 @@ export interface InteractionContext {
   machineOutput: boolean;
 }
 
+import type { DryRunGateWarning } from "./releaseGatePreflight";
+import type { ServerCheckResult } from "./releasePreview";
+
 export interface ReleaseExecutionContext {
+  dryRunServerCheck?: ServerCheckResult;
   mutationSafety: "required" | "already-satisfied";
+  preflightWarnings?: DryRunGateWarning[];
+  /**
+   * Optional interactive rollout resolver called after local file/artifact and
+   * deployment validation and before mutation confirmation.
+   */
+  resolveRollout?: (initial: string) => Promise<number>;
+  skipGatePreflight?: true;
+  skipServerPreview?: true;
+  suppressActiveJobWarning?: true;
+  suppressFingerprintWarning?: true;
 }
 
 export function interactionContextFromCommand(command: {

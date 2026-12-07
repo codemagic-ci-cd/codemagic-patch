@@ -1,8 +1,17 @@
 import {
+  createPromotionRequiredProblem,
+  createServiceAccountRequiredProblem,
+} from "../../app/deploymentReleaseGates";
+import {
   createProblem,
   createValidationProblem,
   type ProblemDetails,
 } from "../../app/problemDetails";
+import type { ReleaseId } from "../../domain";
+import {
+  findPrimaryEligibilityBlocker,
+  type ReleasePreviewResult,
+} from "../../app/releasePreview";
 import type {
   ReleaseCreationHandlerResult,
   ReleaseLifecycleCreateHandlerResult,
@@ -322,6 +331,104 @@ export function problemForReleaseCreationFailure(
   }
 
   return null;
+}
+
+export function problemForReleasePreview(input: {
+  deployAuthProblem?: ProblemDetails | null;
+  fingerprint: string | null;
+  fingerprintEngine: string | null;
+  packageHash?: string | null;
+  preview: ReleasePreviewResult;
+  targetBinaryVersion: string | null;
+}): ProblemDetails | null {
+  const { preview } = input;
+  if (preview.eligible && preview.canDeploy) {
+    return null;
+  }
+
+  if (
+    !preview.canDeploy &&
+    preview.deployBlockerReason === "permission_denied"
+  ) {
+    return (
+      input.deployAuthProblem ??
+      createProblem({
+        detail: "principal is not authorized for this resource",
+        status: 403,
+        typeSuffix: "forbidden",
+      })
+    );
+  }
+
+  const primaryBlocker = findPrimaryEligibilityBlocker(preview.checks);
+  if (primaryBlocker?.code === "release_gate") {
+    return createPromotionRequiredProblem({
+      deploymentId: preview.deployment.id,
+      deploymentName: preview.deployment.name,
+    });
+  }
+
+  if (
+    !preview.canDeploy &&
+    preview.deployBlockerReason === "service_account_required"
+  ) {
+    return createServiceAccountRequiredProblem({
+      deploymentId: preview.deployment.id,
+      deploymentName: preview.deployment.name,
+    });
+  }
+
+  if (primaryBlocker === null) {
+    return null;
+  }
+
+  switch (primaryBlocker.code) {
+    case "platform":
+      if (primaryBlocker.appPlatform && primaryBlocker.requestPlatform) {
+        return createPlatformMismatchProblem(
+          {
+            appPlatform: primaryBlocker.appPlatform,
+            requestPlatform: primaryBlocker.requestPlatform,
+          },
+          "request",
+        );
+      }
+      return null;
+    case "active_rollout":
+      return problemForReleaseCreationFailure({
+        outcome: "conflict",
+        reason: "active_rollout_exists",
+      });
+    case "signature":
+      return problemForReleaseCreationFailure({
+        outcome: "invalid",
+        reason: "signature_required",
+      });
+    case "fingerprint":
+      return problemForReleaseCreationFailure({
+        binaryVersion:
+          primaryBlocker.binaryVersion ?? input.targetBinaryVersion ?? "",
+        outcome: "conflict",
+        reason: "fingerprint_disagreement",
+        releaseEngine: input.fingerprintEngine,
+        releaseFingerprint: input.fingerprint ?? "",
+        storedEngine: primaryBlocker.storedEngine ?? null,
+        storedFingerprint: primaryBlocker.storedFingerprint ?? "",
+        storedSource: primaryBlocker.storedSource ?? "registered",
+      });
+    case "duplicate_release":
+      return problemForReleaseCreationFailure({
+        latestRelease: {
+          releaseId: (primaryBlocker.latestReleaseId ?? "") as ReleaseId,
+          releaseLabel: primaryBlocker.latestReleaseLabel ?? "",
+          targetPackageHash: input.packageHash ?? "",
+        },
+        outcome: "conflict",
+        reason: "duplicate_release",
+      });
+    case "active_job":
+      return null;
+  }
 }
 
 function toLatestReleaseWire(latestRelease: {

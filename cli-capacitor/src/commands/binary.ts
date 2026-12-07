@@ -30,6 +30,7 @@ import {
   readFormat,
   readRequestedFormat,
   readString,
+  readValidatedInputs,
   requireString,
   YES_FLAG,
   type CommandDefinition,
@@ -123,19 +124,29 @@ const binaryRegister: CommandDefinition = {
   ],
   path: ["binary", "register"],
   run: async (values, deps) => {
-    const artifactPath = requireString(values, "artifact");
-    const selector = readDeploymentSelector(values);
-    const target = readApiTarget(values, deps);
+    const { artifactPath, selector, target } = readValidatedInputs({
+      artifactPath: () => requireString(values, "artifact"),
+      selector: () => readDeploymentSelector(values),
+      target: () => readApiTarget(values, deps),
+    });
     const format = readFormat(values);
     const dryRun = readBoolean(values, "dry-run");
+    const nonInteractive = readBoolean(values, "non-interactive");
     const yes = readBoolean(values, "yes");
     let force = readBoolean(values, "force");
 
     // Before the artifact is read: a run that can neither skip nor ask fails at once.
-    assertConsentPossible(deps, { commandName: "binary register", dryRun, format, yes });
+    assertConsentPossible(deps, {
+      commandName: "binary register",
+      dryRun,
+      format,
+      nonInteractive,
+      yes,
+    });
+    // Validate the local artifact before touching the network (spec R4 / binary register),
+    // cached per CliDeps run so a multi-team prompt retry does not re-read a large archive.
+    const registration = await readCachedRegistration(deps, artifactPath);
     await assertCanAuthenticate(deps, target);
-
-    const registration = await readRegistration(artifactPath);
     const { app, deploymentId } = await resolveDeploymentAndApp(deps, target, selector);
     assertPlatformMatches(app, registration);
     const request = { deploymentId, deps, registration, target };
@@ -176,6 +187,7 @@ const binaryRegister: CommandDefinition = {
         continue;
       }
 
+      deps.announceResolvedFlags?.();
       writeLine(deps.stderr, `binary register will update ${registration.binaryVersion}:`);
       for (const line of [
         ...describeRegistration(preview, registration, true),
@@ -218,8 +230,10 @@ const binaryList: CommandDefinition = {
   ],
   path: ["binary", "list"],
   run: async (values, deps) => {
-    const selector = readDeploymentSelector(values);
-    const target = readApiTarget(values, deps);
+    const { selector, target } = readValidatedInputs({
+      selector: () => readDeploymentSelector(values),
+      target: () => readApiTarget(values, deps),
+    });
     const deploymentId = await resolveDeploymentId(deps, target, selector);
     const result = await withRequiredRoute(
       authenticatedRequest(
@@ -263,6 +277,7 @@ const binaryRemove: CommandDefinition = {
       help: "Binary version to remove, e.g. 1.4.0",
       name: "target-binary-version",
       type: "string",
+      validate: assertExplicitBinaryVersion,
       value: "version",
     },
     ...DEPLOYMENT_SELECTOR_FLAGS,
@@ -288,16 +303,28 @@ const binaryRemove: CommandDefinition = {
   ],
   path: ["binary", "remove"],
   run: async (values, deps) => {
-    const binaryVersion = requireString(values, "target-binary-version");
-    assertExplicitBinaryVersion(binaryVersion);
-    const selector = readDeploymentSelector(values);
-    const target = readApiTarget(values, deps);
     const format = readFormat(values);
     const dryRun = readBoolean(values, "dry-run");
+    const nonInteractive = readBoolean(values, "non-interactive");
     const yes = readBoolean(values, "yes");
-    const previewToken = readRemovePreviewToken(values, { dryRun, yes });
+    const { binaryVersion, previewToken, selector, target } = readValidatedInputs({
+      selector: () => readDeploymentSelector(values),
+      binaryVersion: () => {
+        const version = requireString(values, "target-binary-version");
+        assertExplicitBinaryVersion(version);
+        return version;
+      },
+      previewToken: () => readRemovePreviewToken(values, { dryRun, yes }),
+      target: () => readApiTarget(values, deps),
+    });
 
-    assertConsentPossible(deps, { commandName: "binary remove", dryRun, format, yes });
+    assertConsentPossible(deps, {
+      commandName: "binary remove",
+      dryRun,
+      format,
+      nonInteractive,
+      yes,
+    });
     const deploymentId = await resolveDeploymentId(deps, target, selector);
     const send = (query: { dry_run?: string; preview_token?: string }) =>
       withRequiredRoute(
@@ -333,6 +360,7 @@ const binaryRemove: CommandDefinition = {
 
     for (;;) {
       const preview = await send({ dry_run: "true" });
+      deps.announceResolvedFlags?.();
       writeLine(deps.stderr, `binary remove will remove ${binaryVersion}:`);
       for (const line of [
         ...describeRemoval(preview, binaryVersion),
@@ -372,6 +400,26 @@ export const binaryCommands: readonly CommandDefinition[] = [
 // ---------------------------------------------------------------------------
 // The artifact
 // ---------------------------------------------------------------------------
+
+const registrationCacheByRun = new WeakMap<CliDeps, Map<string, Registration>>();
+
+async function readCachedRegistration(
+  deps: CliDeps,
+  artifactPath: string,
+): Promise<Registration> {
+  let byPath = registrationCacheByRun.get(deps);
+  const cached = byPath?.get(artifactPath);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const registration = await readRegistration(artifactPath);
+  if (byPath === undefined) {
+    byPath = new Map();
+    registrationCacheByRun.set(deps, byPath);
+  }
+  byPath.set(artifactPath, registration);
+  return registration;
+}
 
 async function readRegistration(artifactPath: string): Promise<Registration> {
   let artifact: StoreArtifactWithEmbeddedTree;
@@ -618,6 +666,7 @@ async function confirmReplacement(
   error: HttpProblemError,
   registration: Registration,
 ): Promise<void> {
+  deps.announceResolvedFlags?.();
   for (const line of conflictLines(error.problem, registration)) {
     writeLine(deps.stderr, line);
   }

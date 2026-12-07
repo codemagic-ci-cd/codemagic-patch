@@ -83,9 +83,13 @@ async function renderTwin(
       }
       return [line];
     });
-  // The title heading is written below; drop the page's own copy of it.
-  if (lines[0]?.trim() === `# ${doc.title}`) {
-    lines.shift();
+  // The twin's heading is the page's own H1 when it has one. A page with
+  // hide_title can have a search title (doc.title) that differs from its H1.
+  let heading = doc.title;
+  const firstLine = lines.findIndex((line) => line.trim() !== '');
+  if (firstLine >= 0 && /^# \S/.test(lines[firstLine].trim())) {
+    heading = lines[firstLine].trim().slice(2).trim();
+    lines.splice(firstLine, 1);
   }
   let body = lines
     .join('\n')
@@ -98,8 +102,8 @@ async function renderTwin(
 
   const description = frontMatterString(doc, 'description');
   const header = description
-    ? `# ${doc.title}\n\n> ${description}`
-    : `# ${doc.title}`;
+    ? `# ${heading}\n\n> ${description}`
+    : `# ${heading}`;
 
   return body
     ? `${banner}\n\n${header}\n\n${body}\n`
@@ -126,7 +130,7 @@ function renderLlmsTxt(
     '',
     `> ${options.description}`,
     '',
-    'Codemagic Patch is self-hosted over-the-air (OTA) updates for React Native (server, `cmpatch` CLI, and `@codemagic/react-native-patch` SDK). Codemagic can also host Patch on request.',
+    'Codemagic Patch is self-hosted over-the-air (OTA) updates for React Native and Capacitor (server, `cmpatch` and `cmpatch-capacitor` CLIs, and `@codemagic/react-native-patch` / `@codemagic/capacitor-patch` SDKs). Codemagic can also host Patch on request.',
     '',
     '**Where to start**',
     ...LLMS_START_HERE.map(({label, docId}) => `- [${label}](${twinUrl(docId)})`),

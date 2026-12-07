@@ -8,7 +8,7 @@
 
 import { HttpStatusError } from "./http";
 import { CLI_NAME } from "./branding";
-import { UsageError, ValidationError } from "./errors";
+import { MissingFlagError, ValidationError } from "./errors";
 import { HttpProblemError, ServerFeatureUnavailableError } from "./problem-details";
 import { readConfiguredServerUrl, UserConfigFileError } from "./userConfig";
 
@@ -36,7 +36,8 @@ export function resolveServerUrl(
     return assertHttpUrl(configured.serverUrl, `Server URL in ${configured.configPath}`);
   }
 
-  throw new UsageError(
+  throw new MissingFlagError(
+    "server-url",
     `Missing server URL. Pass --server-url <url>, set ${SERVER_URL_ENV}, or store a default with \`${CLI_NAME} config set --server-url <url>\`.`,
   );
 }

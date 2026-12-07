@@ -1,9 +1,13 @@
 import type { WriteBatcherStats } from "../repositories/writeBatcher";
 import type { RuntimeLogger } from "./logger";
+import { createRecurringTask } from "./recurringTask";
 
 export interface MetricIngestStatsTimer {
   start(): void;
-  /** Logs what is left of the current interval and stops. */
+  /**
+   * Logs what is left of the current interval and stops. Terminal: a stopped
+   * timer logs no more summaries, even after another `start()`.
+   */
   stop(): void;
 }
 
@@ -19,7 +23,6 @@ export function createMetricIngestStatsTimer(options: {
   takeStats(): WriteBatcherStats;
 }): MetricIngestStatsTimer {
   const { intervalMs, logger, takeStats } = options;
-  let timer: ReturnType<typeof setInterval> | undefined;
 
   const logSummary = (): void => {
     const stats = takeStats();
@@ -38,24 +41,33 @@ export function createMetricIngestStatsTimer(options: {
     );
   };
 
+  const task = createRecurringTask({
+    intervalMs,
+    logger,
+    name: "metric_ingest_stats",
+    run: logSummary,
+  });
+  // The task does not log on stop; this wrapper does, for a timer that ran.
+  let state: "new" | "started" | "stopped" = "new";
+
   return {
     start() {
-      if (intervalMs <= 0 || timer) {
+      if (intervalMs <= 0 || state !== "new") {
         return;
       }
 
-      timer = setInterval(logSummary, intervalMs);
-      timer.unref();
+      state = "started";
+      task.start();
     },
 
     stop() {
-      if (!timer) {
-        return;
+      const wasStarted = state === "started";
+      state = "stopped";
+      // A run is synchronous, so none is in flight to wait for.
+      void task.stop();
+      if (wasStarted) {
+        logSummary();
       }
-
-      clearInterval(timer);
-      timer = undefined;
-      logSummary();
     },
   };
 }

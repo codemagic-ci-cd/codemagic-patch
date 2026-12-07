@@ -1,5 +1,7 @@
 ---
-title: Applying updates
+title: 'Applying OTA updates: install modes & mandatory timing'
+sidebar_label: Applying updates
+pagination_label: Applying updates
 description: >-
   Control when downloaded OTA bundles become active with install modes,
   mandatory apply timing, and UX hook points.
@@ -145,7 +147,7 @@ Publishing with `--mandatory` (CLI or dashboard) marks a release mandatory on th
 
 On the client, `mandatoryInstallMode` controls when that apply happens (default: `IMMEDIATE`, as soon as the download finishes).
 
-You can toggle mandatory on an existing release with `cmpatch release patch` or `promote` with no new app binary required. See [Production control](/docs/using-patch/production-control).
+You can toggle mandatory on an existing release with `cmpatch release patch` / `promote` (or `cmpatch-capacitor release patch` / `promote` for Capacitor) with no new app binary required. See [Production control](/docs/using-patch/production-control).
 
 :::info
 If a device skipped an older mandatory release, a later compatible update may still be treated as mandatory until the user catches up.

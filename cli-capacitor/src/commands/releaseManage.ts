@@ -35,7 +35,9 @@ import {
   readPagination,
   readReleaseNotes,
   readReleaseSelector,
+  readRolloutPercentage,
   readString,
+  readValidatedInputs,
   RELEASE_SELECTOR_FLAGS,
   RELEASE_USAGE,
   YES_FLAG,
@@ -84,10 +86,13 @@ export async function releaseListOutput(
   deps: CliDeps,
   includeMetrics: boolean,
 ): Promise<CommandOutput> {
-  const selector = readDeploymentSelector(values);
-  const { limit, offset } = readPagination(values);
-  const binaryVersionFilter = readBinaryVersionFilter(values);
-  const target = readApiTarget(values, deps);
+  const { binaryVersionFilter, pagination, selector, target } = readValidatedInputs({
+    selector: () => readDeploymentSelector(values),
+    pagination: () => readPagination(values),
+    binaryVersionFilter: () => readBinaryVersionFilter(values),
+    target: () => readApiTarget(values, deps),
+  });
+  const { limit, offset } = pagination;
   const deploymentId = await resolveDeploymentId(deps, target, selector);
   const result = await authenticatedRequest(
     deps,
@@ -159,8 +164,10 @@ const releaseShow: CommandDefinition = {
   flags: [...RELEASE_SELECTOR_FLAGS, ...CONNECTION_FLAGS, FORMAT_FLAG],
   path: ["release", "show"],
   run: async (values, deps) => {
-    const selector = readReleaseSelector(values);
-    const target = readApiTarget(values, deps);
+    const { selector, target } = readValidatedInputs({
+      selector: () => readReleaseSelector(values),
+      target: () => readApiTarget(values, deps),
+    });
     const releaseId = await resolveReleaseId(deps, target, selector);
 
     return releaseRecord(await readRelease(deps, target, releaseId));
@@ -173,8 +180,10 @@ const releaseMetrics: CommandDefinition = {
   flags: [...RELEASE_SELECTOR_FLAGS, ...CONNECTION_FLAGS, FORMAT_FLAG],
   path: ["release", "metrics"],
   run: async (values, deps) => {
-    const selector = readReleaseSelector(values);
-    const target = readApiTarget(values, deps);
+    const { selector, target } = readValidatedInputs({
+      selector: () => readReleaseSelector(values),
+      target: () => readApiTarget(values, deps),
+    });
     const releaseId = await resolveReleaseId(deps, target, selector);
     const result = await authenticatedRequest(
       deps,
@@ -232,12 +241,14 @@ const releaseInspect: CommandDefinition = {
   ],
   path: ["release", "inspect"],
   run: async (values, deps) => {
-    const selector = readReleaseSelector(values);
     const wait = readBoolean(values, "wait");
-    const timeoutSeconds =
-      readInteger(values, "timeout-seconds", { min: 1 }) ?? DEFAULT_WAIT_TIMEOUT_SECONDS;
     const format = readFormat(values);
-    const target = readApiTarget(values, deps);
+    const { selector, target, timeoutSeconds } = readValidatedInputs({
+      selector: () => readReleaseSelector(values),
+      timeoutSeconds: () =>
+        readInteger(values, "timeout-seconds", { min: 1 }) ?? DEFAULT_WAIT_TIMEOUT_SECONDS,
+      target: () => readApiTarget(values, deps),
+    });
     const releaseId = await resolveReleaseId(deps, target, selector);
     const deadline = deps.now() + timeoutSeconds * 1000;
     let lastReportedStatus: string | null = null;
@@ -359,8 +370,10 @@ async function patchRelease(
   patch: Record<string, unknown>,
   verb: string,
 ): Promise<CommandOutput> {
-  const selector = readReleaseSelector(values);
-  const target = readApiTarget(values, deps);
+  const { selector, target } = readValidatedInputs({
+    selector: () => readReleaseSelector(values),
+    target: () => readApiTarget(values, deps),
+  });
   const releaseId = await resolveReleaseId(deps, target, selector);
 
   if (typeof patch.target_binary_version === "string") {
@@ -375,6 +388,7 @@ async function patchRelease(
       ...Object.entries(patch).map(([key, value]) => [key, String(value)] as const),
     ],
     format: readFormat(values),
+    nonInteractive: readBoolean(values, "non-interactive"),
     yes: readBoolean(values, "yes"),
   });
 
@@ -413,6 +427,7 @@ const releasePatch: CommandDefinition = {
     },
     ...MANDATORY_FLAGS,
     {
+      allowEmpty: true,
       help: 'Replace the release notes; "" clears them',
       name: "release-notes",
       type: "string",
@@ -422,6 +437,7 @@ const releasePatch: CommandDefinition = {
       help: "Move the release to another binary version (refused for releases this CLI uploaded)",
       name: "target-binary-version",
       type: "string",
+      validate: assertExplicitBinaryVersion,
       value: "version",
     },
     YES_FLAG,
@@ -505,6 +521,7 @@ const releasePromote: CommandDefinition = {
     ...MANDATORY_FLAGS,
     { help: "Promote without making the new release available", name: "disabled", type: "boolean" },
     {
+      allowEmpty: true,
       help: 'Notes for the new release (default: the source\'s); "" clears them',
       name: "release-notes",
       type: "string",
@@ -515,6 +532,7 @@ const releasePromote: CommandDefinition = {
       help: "Target another binary version (refused for releases this CLI uploaded)",
       name: "target-binary-version",
       type: "string",
+      validate: assertExplicitBinaryVersion,
       value: "version",
     },
     YES_FLAG,
@@ -530,17 +548,29 @@ const releasePromote: CommandDefinition = {
   ],
   path: ["release", "promote"],
   run: async (values, deps) => {
-    const source = readReleaseSelector(values, SOURCE_FLAGS);
-    const destination = readDeploymentSelector(values, DEST_FLAGS);
-    const rollout = readInteger(values, "rollout-percentage", { max: 100, min: 1 }) ?? 100;
-    const mandatory = readMandatory(values);
-    const releaseNotes = readReleaseNotes(values);
-    const targetBinaryVersion = readString(values, "target-binary-version");
-    if (targetBinaryVersion !== undefined) {
-      assertExplicitBinaryVersion(targetBinaryVersion);
-    }
-
-    const target = readApiTarget(values, deps);
+    const {
+      destination,
+      mandatory,
+      releaseNotes,
+      rollout,
+      source,
+      target,
+      targetBinaryVersion,
+    } = readValidatedInputs({
+      source: () => readReleaseSelector(values, SOURCE_FLAGS),
+      destination: () => readDeploymentSelector(values, DEST_FLAGS),
+      rollout: () => readRolloutPercentage(values, deps),
+      mandatory: () => readMandatory(values),
+      releaseNotes: () => readReleaseNotes(values),
+      targetBinaryVersion: () => {
+        const version = readString(values, "target-binary-version");
+        if (version !== undefined) {
+          assertExplicitBinaryVersion(version);
+        }
+        return version;
+      },
+      target: () => readApiTarget(values, deps),
+    });
     const sourceReleaseId = await resolveReleaseId(deps, target, source);
     const destinationDeploymentId = await resolveDeploymentId(deps, target, destination);
     if (targetBinaryVersion !== undefined) {
@@ -569,6 +599,7 @@ const releasePromote: CommandDefinition = {
         ["disabled", String(body.disabled)],
       ],
       format: readFormat(values),
+      nonInteractive: readBoolean(values, "non-interactive"),
       yes: readBoolean(values, "yes"),
     });
 
@@ -621,16 +652,24 @@ const releaseRollback: CommandDefinition = {
   ],
   path: ["release", "rollback"],
   run: async (values, deps) => {
-    const selector = readDeploymentSelector(values);
-    const label = readString(values, "label");
-    const target = readApiTarget(values, deps);
-    const page = readPagination(values);
     const dryRun = readBoolean(values, "dry-run");
-    const expected = readString(values, "expected-target-release-id");
-    if (expected && dryRun) throw new UsageError("--expected-target-release-id requires execution");
-    if (!dryRun && (page.limit !== undefined || page.offset !== undefined)) {
-      throw new UsageError("--limit and --offset require --dry-run");
-    }
+    const { expected, label, page, selector, target } = readValidatedInputs({
+      selector: () => readDeploymentSelector(values),
+      label: () => readString(values, "label"),
+      page: () => {
+        const parsedPage = readPagination(values);
+        if (!dryRun && (parsedPage.limit !== undefined || parsedPage.offset !== undefined)) {
+          throw new UsageError("--limit and --offset require --dry-run");
+        }
+        return parsedPage;
+      },
+      expected: () => {
+        const id = readString(values, "expected-target-release-id");
+        if (id && dryRun) throw new UsageError("--expected-target-release-id requires execution");
+        return id;
+      },
+      target: () => readApiTarget(values, deps),
+    });
     const deploymentId = await resolveDeploymentId(deps, target, selector);
 
     await enforceMutationSafety(deps, {
@@ -643,6 +682,7 @@ const releaseRollback: CommandDefinition = {
         ...(expected ? [["expectedTargetReleaseId", expected] as [string, string]] : []),
       ],
       format: readFormat(values),
+      nonInteractive: readBoolean(values, "non-interactive"),
       yes: readBoolean(values, "yes"),
     });
     if (dryRun || expected) {

@@ -68,6 +68,7 @@ export {
   type DeleteDeploymentOptions,
   type DeleteDeploymentResult,
   type GetAppResult,
+  type GetDeploymentResult,
   type GetTeamResult,
   type ListAppsForTeamResult,
   type ListDeploymentsForAppResult,

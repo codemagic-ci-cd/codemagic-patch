@@ -1,5 +1,7 @@
 ---
-title: Fingerprinting
+title: 'Native fingerprinting for React Native OTA updates'
+sidebar_label: Fingerprinting
+pagination_label: Fingerprinting
 description: >-
   How native fingerprints block incompatible OTAs, how to register each store
   binary with cmpatch binary register, and how to read the fingerprint a build
@@ -69,8 +71,9 @@ module.exports = { preset: 'strict' };
 
 If a new release's fingerprint disagrees with the value already stored for that binary version, the current CLI and dashboard block the publication. The block is designed to stop accidental incompatibilities, and you can override it once you have checked that the release targets the intended native binary:
 
-- In a terminal, `cmpatch release-react` and `cmpatch release create` show the stored and release fingerprints (with source and engine when recorded) and ask you to confirm before they retry.
-- In CI, or with `--yes`, there is no prompt: the command fails with a hint. If the stored fingerprint is wrong, register the built store artifact with `cmpatch binary register --artifact <path>` (add `--force` to replace a registered value). Otherwise, pass `--allow-fingerprint-mismatch` to publish anyway.
+- In a terminal, `cmpatch release-react` and `cmpatch release create` check the server preview before bundling or archiving, show the stored and release fingerprints (with source and engine when recorded) inside the confirmation prompt, and ask once whether to publish anyway.
+- In CI, or with `--yes`, there is no prompt: the command fails fast before bundling with a hint. If the stored fingerprint is wrong, register the built store artifact with `cmpatch binary register --artifact <path>` (add `--force` to replace a registered value). Otherwise, pass `--allow-fingerprint-mismatch` to publish anyway.
+- To check native compatibility and auto-expansion targets without building a bundle, run `cmpatch release check --platform <ios|android> --deployment <name>` (or add `--native-only` in CI to decide between an OTA release and a new native store build).
 
 Overriding a disagreement does not replace the stored value: every later release to that binary version is blocked again, and releases with the new value do not [expand](#expansion) to it. Registering a binary replaces an inferred value automatically, and `--force` replaces an existing registered value. When a correction withdraws a previously published release from a binary version, devices running it move to the next eligible release for that version, which can be an older one, or revert to the embedded bundle when none is left. The next compatible release reaches them either way. When the native code really changed for users in the field, ship a new binary version instead.
 

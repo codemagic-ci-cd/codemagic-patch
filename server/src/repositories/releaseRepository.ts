@@ -4,6 +4,7 @@ import type {
   AppPlatform,
   BinaryVersionFilter,
   BinaryVersionFingerprintSource,
+  BinaryVersionRegistrationValueSource,
   DeploymentId,
   Release,
   ReleaseId,
@@ -14,6 +15,11 @@ import type {
   ReleaseTargetResolutionSource,
   UserId,
 } from "../domain";
+import {
+  evaluateReleasePreview,
+  type ReleasePreviewBinaryVersionRow,
+  type ReleasePreviewResult,
+} from "../app/releasePreview";
 import {
   parseStoredAutoDisablePolicy,
   recheckAutoDisableDecision,
@@ -380,7 +386,33 @@ export interface RollbackPreview {
   candidates?: { labels: string[]; offset: number; has_more: boolean };
 }
 
+export interface PreviewCreateReleaseInput {
+  actorUserId: string | null;
+  blockOnFingerprintMismatch: boolean;
+  deploymentId: DeploymentId;
+  fingerprint: string | null;
+  fingerprintEngine: string | null;
+  noDuplicateReleaseError: boolean;
+  packageHash: string | null;
+  platform: AppPlatform | null;
+  signed: boolean;
+  targetBinaryVersion: string | null;
+}
+
+export type PreviewCreateReleaseResult =
+  | {
+      outcome: "found";
+      preview: ReleasePreviewResult;
+    }
+  | {
+      outcome: "not_found";
+      reason: "deployment_not_found";
+    };
+
 export interface ReleaseRepository {
+  previewCreateRelease(
+    input: PreviewCreateReleaseInput,
+  ): Promise<PreviewCreateReleaseResult>;
   previewRollback(input: RollbackSelection, page?: { limit: number; offset: number }): Promise<RollbackPreview>;
   createRelease(input: CreateReleaseInput): Promise<CreateReleaseResult>;
   /** Lighter variant of getReleaseById — skips the release_job lookup. */
@@ -1281,6 +1313,168 @@ export function createPostgresReleaseRepository(
           warnings,
         });
       });
+    },
+
+    async previewCreateRelease(input) {
+      return withTransaction(
+        pool,
+        async (client) => {
+          const deploymentResult = await client.query<{
+            app_id: string;
+            app_name: string;
+            app_platform: AppPlatform | null;
+            id: string;
+            name: string;
+            require_code_signing: boolean;
+            require_promotion: boolean;
+            require_service_account: boolean;
+            team_id: string;
+          }>(
+            `
+              SELECT
+                d.id,
+                d.name,
+                d.team_id,
+                d.app_id,
+                d.require_promotion,
+                d.require_service_account,
+                a.name AS app_name,
+                a.platform AS app_platform,
+                a.require_code_signing
+              FROM deployment d
+              JOIN app a ON a.id = d.app_id
+              WHERE d.id = $1
+            `,
+            [input.deploymentId],
+          );
+          const deploymentRow = deploymentResult.rows[0];
+          if (!deploymentRow) {
+            return {
+              outcome: "not_found",
+              reason: "deployment_not_found",
+            };
+          }
+
+          const binaryVersionsResult = await client.query<{
+            binary_version: string;
+            embedded_package_hash: string | null;
+            engine: string | null;
+            expansion_floor: Date | null;
+            fingerprint: string | null;
+            fingerprint_source: BinaryVersionRegistrationValueSource | null;
+            source: BinaryVersionFingerprintSource;
+            version_source: BinaryVersionRegistrationValueSource | null;
+          }>(
+            `
+              SELECT
+                binary_version,
+                fingerprint,
+                source,
+                fingerprint_source,
+                version_source,
+                expansion_floor,
+                engine,
+                embedded_package_hash
+              FROM binary_version_fingerprint
+              WHERE deployment_id = $1
+            `,
+            [input.deploymentId],
+          );
+
+          const binaryVersionRows: ReleasePreviewBinaryVersionRow[] =
+            binaryVersionsResult.rows.map((row) => ({
+              binaryVersion: row.binary_version,
+              embeddedPackageHash: row.embedded_package_hash,
+              engine: row.engine,
+              expansionFloor: row.expansion_floor,
+              fingerprint: row.fingerprint,
+              fingerprintSource: row.fingerprint_source,
+              source: row.source,
+              versionSource: row.version_source,
+            }));
+
+          const activeJob = await findActiveDeploymentJob(
+            client,
+            input.deploymentId,
+          );
+
+          const partialRolloutResult = await client.query<{
+            id: string;
+            release_label: string;
+            rollout_percentage: number;
+          }>(
+            `
+              SELECT id, release_label, rollout_percentage
+              FROM release
+              WHERE deployment_id = $1
+                AND status = 'published'
+                AND rollout_percentage < 100
+              ORDER BY created_at DESC, id DESC
+              LIMIT 1
+            `,
+            [input.deploymentId],
+          );
+          const partialRolloutRow = partialRolloutResult.rows[0];
+          const activePartialRollout = partialRolloutRow
+            ? {
+                id: partialRolloutRow.id as ReleaseId,
+                releaseLabel: partialRolloutRow.release_label,
+                rolloutPercentage: partialRolloutRow.rollout_percentage,
+              }
+            : null;
+
+          const duplicateRelease = input.packageHash
+            ? await findLatestPublishedReleaseWithPackageHash(
+                client,
+                input.deploymentId,
+                input.packageHash,
+              )
+            : null;
+
+          let actorOwnerTeamId: string | null = null;
+          if (deploymentRow.require_service_account && input.actorUserId) {
+            const actorResult = await client.query<{
+              owner_team_id: string | null;
+            }>("SELECT owner_team_id FROM user_account WHERE id = $1", [
+              input.actorUserId,
+            ]);
+            actorOwnerTeamId = actorResult.rows[0]?.owner_team_id ?? null;
+          }
+
+          const preview = evaluateReleasePreview({
+            activeJob,
+            activePartialRollout,
+            actorOwnerTeamId,
+            binaryVersionRows,
+            blockOnFingerprintMismatch: input.blockOnFingerprintMismatch,
+            deployment: {
+              appId: deploymentRow.app_id,
+              appName: deploymentRow.app_name,
+              id: deploymentRow.id as DeploymentId,
+              name: deploymentRow.name,
+              platform: deploymentRow.app_platform,
+              requireCodeSigning: deploymentRow.require_code_signing,
+              requirePromotion: deploymentRow.require_promotion,
+              requireServiceAccount: deploymentRow.require_service_account,
+              teamId: deploymentRow.team_id,
+            },
+            duplicateRelease,
+            fingerprint: input.fingerprint,
+            fingerprintEngine: input.fingerprintEngine,
+            noDuplicateReleaseError: input.noDuplicateReleaseError,
+            packageHash: input.packageHash,
+            platform: input.platform,
+            signed: input.signed,
+            targetBinaryVersion: input.targetBinaryVersion,
+          });
+
+          return {
+            outcome: "found",
+            preview,
+          };
+        },
+        "read-only-snapshot",
+      );
     },
 
     async previewRollback(input, page) {

@@ -18,7 +18,7 @@ import {
   type OAuthStoredCredential,
   type StoredCredential,
 } from "./credentials";
-import { StoredAuthenticationError, UsageError } from "./errors";
+import { NotSignedInError, StoredAuthenticationError } from "./errors";
 import { request } from "./http";
 import { isRecord } from "./output";
 import { getProblemTypeSuffix, HttpProblemError } from "./problem-details";
@@ -64,6 +64,21 @@ export async function assertCanAuthenticate(
   target: ApiTarget,
 ): Promise<void> {
   await resolveAuthSource(deps, target);
+}
+
+/** True when a flag token, env token, or stored credential is available for `target`. */
+export async function hasCredentials(
+  deps: Pick<AuthenticatedRequestDeps, "env">,
+  target: ApiTarget,
+): Promise<boolean> {
+  if (resolveOptionalString(target.token) !== undefined) {
+    return true;
+  }
+  if (resolveOptionalString(deps.env[TOKEN_ENV]) !== undefined) {
+    return true;
+  }
+  const stored = await loadStoredCredential(target.serverUrl, { env: deps.env });
+  return stored !== null;
 }
 
 export async function authenticatedRequest(
@@ -203,7 +218,8 @@ async function resolveAuthSource(
     };
   }
 
-  throw new UsageError(
+  throw new NotSignedInError(
+    target.serverUrl,
     [
       `Not signed in to ${target.serverUrl}.`,
       `Run \`${CLI_NAME} login --server-url ${target.serverUrl}\`, or set ${TOKEN_ENV} (or pass --token <token>) to an access token.`,

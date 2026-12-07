@@ -33,6 +33,7 @@ import type {
   TeamAccessRole,
   TeamScopedAction,
 } from "../../app/authorizationService";
+import type { ProblemDetails } from "../../app/problemDetails";
 import {
   autoDisablePolicyToJson,
 } from "../../app/autoDisablePolicy";
@@ -44,6 +45,10 @@ import {
   successRate,
   type DeploymentMetricsSummary,
 } from "../../app/releaseMetricsSummary";
+import type {
+  ReleasePreviewCheck,
+  ReleasePreviewResult,
+} from "../../app/releasePreview";
 import type {
   ActiveJobWire,
   ApiTokenWire,
@@ -72,6 +77,8 @@ import type {
   ReleaseJobWire,
   ReleaseMetricsRowWire,
   ReleaseMetricsWire,
+  ReleasePreviewCheckWire,
+  ReleasePreviewWire,
   ReleaseTargetWire,
   ReleaseWire,
   TimeseriesBucketWire,
@@ -116,6 +123,9 @@ export function toDeploymentWire(deployment: Deployment): DeploymentWire {
     deployment_key: deployment.deploymentKey,
     id: deployment.id,
     name: deployment.name,
+    // Defaults cover incomplete test fixtures; DB rows are NOT NULL after migration.
+    require_promotion: deployment.requirePromotion ?? false,
+    require_service_account: deployment.requireServiceAccount ?? false,
     team_id: deployment.teamId,
     updated_at: deployment.updatedAt,
   };
@@ -340,6 +350,7 @@ export function toUserWire(user: UserAccount): UserWire {
     id: user.id,
     oauth_provider: user.oauthProvider,
     oauth_subject: user.oauthSubject,
+    owner_team_id: user.ownerTeamId ?? null,
     status: user.status,
     updated_at: user.updatedAt,
   };
@@ -754,5 +765,146 @@ export function toSdkConfigWire(config: {
   return {
     api_url: config.apiUrl ?? null,
     download_base_url: config.downloadBaseUrl,
+  };
+}
+
+function toReleasePreviewCheckWire(
+  check: ReleasePreviewCheck,
+): ReleasePreviewCheckWire {
+  switch (check.code) {
+    case "fingerprint":
+      return {
+        ...(check.binaryVersion !== undefined
+          ? { binary_version: check.binaryVersion }
+          : {}),
+        code: "fingerprint",
+        ...(check.reason !== undefined ? { reason: check.reason } : {}),
+        status: check.status,
+        ...(check.storedFingerprint !== undefined
+          ? { stored_fingerprint: check.storedFingerprint }
+          : {}),
+        ...(check.storedEngine !== undefined
+          ? { stored_engine: check.storedEngine }
+          : {}),
+        ...(check.storedSource !== undefined
+          ? { stored_source: check.storedSource }
+          : {}),
+        ...(check.storedFingerprintSource !== undefined
+          ? { stored_fingerprint_source: check.storedFingerprintSource }
+          : {}),
+      };
+    case "platform":
+      return {
+        code: "platform",
+        ...(check.reason !== undefined ? { reason: check.reason } : {}),
+        status: check.status,
+        ...(check.appPlatform !== undefined
+          ? { app_platform: check.appPlatform }
+          : {}),
+        ...(check.requestPlatform !== undefined
+          ? { request_platform: check.requestPlatform }
+          : {}),
+      };
+    case "release_gate":
+      return {
+        code: "release_gate",
+        ...(check.reason !== undefined ? { reason: check.reason } : {}),
+        status: check.status,
+      };
+    case "active_rollout":
+      return {
+        code: "active_rollout",
+        ...(check.reason !== undefined ? { reason: check.reason } : {}),
+        status: check.status,
+        ...(check.releaseId !== undefined
+          ? { release_id: check.releaseId }
+          : {}),
+        ...(check.releaseLabel !== undefined
+          ? { release_label: check.releaseLabel }
+          : {}),
+        ...(check.rolloutPercentage !== undefined
+          ? { rollout_percentage: check.rolloutPercentage }
+          : {}),
+      };
+    case "signature":
+      return {
+        code: "signature",
+        ...(check.reason !== undefined ? { reason: check.reason } : {}),
+        status: check.status,
+      };
+    case "active_job":
+      return {
+        code: "active_job",
+        ...(check.reason !== undefined ? { reason: check.reason } : {}),
+        status: check.status,
+        ...(check.activeJob !== undefined
+          ? { active_job: toActiveJobWire(check.activeJob) }
+          : {}),
+      };
+    case "duplicate_release":
+      return {
+        code: "duplicate_release",
+        ...(check.reason !== undefined ? { reason: check.reason } : {}),
+        status: check.status,
+        ...(check.latestReleaseId !== undefined
+          ? { latest_release_id: check.latestReleaseId }
+          : {}),
+        ...(check.latestReleaseLabel !== undefined
+          ? { latest_release_label: check.latestReleaseLabel }
+          : {}),
+      };
+  }
+}
+
+export function toReleasePreviewWire(
+  preview: ReleasePreviewResult,
+  problem: ProblemDetails | null = null,
+): ReleasePreviewWire {
+  return {
+    binary_versions: preview.binaryVersions.map((entry) => ({
+      binary_version: entry.binaryVersion,
+      embedded_bundle: entry.embeddedBundle,
+      engine_matches: entry.engineMatches,
+      fingerprint_source: entry.fingerprintSource,
+      matches: entry.matches,
+      source: entry.source,
+      version_source: entry.versionSource,
+    })),
+    can_deploy: preview.canDeploy,
+    checks: preview.checks.map(toReleasePreviewCheckWire),
+    deploy_blocker_reason: preview.deployBlockerReason,
+    deployment: {
+      app_id: preview.deployment.appId,
+      app_name: preview.deployment.appName,
+      id: preview.deployment.id,
+      name: preview.deployment.name,
+      platform: preview.deployment.platform,
+    },
+    eligible: preview.eligible,
+    hint: preview.hint,
+    matching_binary_versions: preview.matchingBinaryVersions,
+    native_compatibility:
+      preview.nativeCompatibility === null
+        ? null
+        : {
+            compared_count: preview.nativeCompatibility.comparedCount,
+            latest_contiguous_matches:
+              preview.nativeCompatibility.latestContiguousMatches,
+            matching_binary_versions:
+              preview.nativeCompatibility.matchingBinaryVersions,
+            reason: preview.nativeCompatibility.reason,
+            scope: preview.nativeCompatibility.scope,
+            status: preview.nativeCompatibility.status,
+          },
+    problem,
+    recommended_target_binary_version: preview.recommendedTargetBinaryVersion,
+    summary_reason: preview.summaryReason,
+    target_status: preview.targetStatus,
+    targets: preview.targets.map((target) => ({
+      binary_version: target.binaryVersion,
+      embedded_bundle: target.embeddedBundle,
+      matches: target.matches,
+      resolution_source: target.resolutionSource,
+    })),
   };
 }

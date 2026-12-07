@@ -3,6 +3,7 @@ import {
   type AutoDisableEvaluation,
 } from "../repositories/autoDisable";
 import type { RuntimeLogger } from "./logger";
+import { createRecurringTask } from "./recurringTask";
 
 interface Queryable {
   query<T>(sql: string, values?: unknown[]): Promise<{ rows: T[] }>;
@@ -44,11 +45,8 @@ export function createAutoDisableTimer(options: {
 }): AutoDisableTimer {
   const intervalMs = options.intervalMs ?? AUTO_DISABLE_INTERVAL_MS;
   const { actions, logger, readPool } = options;
-  let timer: ReturnType<typeof setInterval> | undefined;
-  let inflightRun: Promise<void> | null = null;
-  let stopping = false;
 
-  const runCheck = async (): Promise<void> => {
+  const runCheck = async (signal: AbortSignal): Promise<void> => {
     const startedAt = Date.now();
     const evaluations = await evaluateAutoDisableDeployments(readPool);
 
@@ -59,7 +57,7 @@ export function createAutoDisableTimer(options: {
 
     for (const evaluation of evaluations) {
       // The rest is judged at the next run.
-      if (stopping) {
+      if (signal.aborted) {
         break;
       }
       const { candidate, decision } = evaluation;
@@ -157,37 +155,11 @@ export function createAutoDisableTimer(options: {
     );
   };
 
-  const tick = (): void => {
-    if (inflightRun || stopping) {
-      return;
-    }
-    inflightRun = runCheck()
-      .catch((error: unknown) => {
-        logger.error(
-          { err: error, event: "auto_disable.failed" },
-          "auto-disable check failed; the next run retries",
-        );
-      })
-      .finally(() => {
-        inflightRun = null;
-      });
-  };
-
-  return {
-    start() {
-      if (intervalMs <= 0 || timer || stopping) {
-        return;
-      }
-      tick();
-      timer = setInterval(tick, intervalMs);
-      timer.unref();
-    },
-
-    async stop() {
-      stopping = true;
-      clearInterval(timer);
-      timer = undefined;
-      await inflightRun;
-    },
-  };
+  return createRecurringTask({
+    intervalMs,
+    logger,
+    name: "auto_disable",
+    run: runCheck,
+    runOnStart: true,
+  });
 }
