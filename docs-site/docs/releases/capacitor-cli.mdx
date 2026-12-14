@@ -23,6 +23,46 @@ Reference: [CLI reference](/docs/reference/cli-reference) ·
 [Binary versions for Capacitor](/docs/using-patch/binary-version-capacitor) ·
 [GitHub releases](https://github.com/codemagic-ci-cd/codemagic-patch/releases?q=capacitor-patch-cli)
 
+## 0.7.0 {#v0-7-0}
+
+*14th December 2026*
+
+### Hosted or self-hosted prompt on `login`
+
+Interactive `cmpatch-capacitor login` now asks whether to use the hosted
+service (`https://ota.codemagicpatch.dev`) or a self-hosted server when no
+server URL is configured yet, and saves the chosen URL as the default after
+sign-in while preserving other config fields.
+
+See [Native setup for Capacitor](/docs/setup/native-setup-capacitor#create-apps-and-deployments).
+
+### Protected deployments
+
+Adds `--protected` to `cmpatch-capacitor deployment create`. Requires
+[server 0.14.0](/docs/releases/server#v0-14-0-protected-deployments).
+
+```bash
+cmpatch-capacitor deployment create --app MyApp-iOS --name Release --protected
+```
+
+- `deployment list` and JSON output include deployment protection, older
+  servers without the field are refused without mutating, and
+  `403 deployment-protected` errors print a hint.
+
+See [Protected deployments](/docs/using-patch/release-gates#protected-deployments).
+
+### Other changes
+
+- Prints a one-line notice on stderr with a link to the upgrade docs when a
+  self-hosted server reports a newer release available on authenticated
+  requests. Requires [server 0.14.0](/docs/releases/server#v0-14-0); suppressed
+  in CI, when output is piped, with `--format json`, or when
+  `CMPATCH_NO_UPDATE_CHECK=1`, `NO_UPDATE_NOTIFIER=1`, or server-side
+  `SERVER_UPDATE_CHECK=false` is set.
+
+See the [CLI reference](/docs/reference/cli-reference#cmpatch-capacitor) and
+[CLI release](https://github.com/codemagic-ci-cd/codemagic-patch/releases/tag/%40codemagic/capacitor-patch-cli%400.7.0).
+
 ## 0.6.0 {#v0-6-0}
 
 *7th December 2026*

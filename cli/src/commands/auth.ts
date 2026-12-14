@@ -1,5 +1,7 @@
+import { observeServerUpdateFetch } from "@codemagic/patch-shared";
 import type { LoginCommand, LogoutCommand } from "../commandTypes";
 import { PRODUCT_NAME } from "../branding";
+import { saveDefaultServerIfMissing } from "../configStore";
 import { openBrowser } from "../browserOpen";
 import {
   loadStoredCredential,
@@ -12,7 +14,7 @@ import { generateLoginPkceMaterial } from "../loginPkce";
 import { executeLogoutAll } from "./logoutAll";
 import { startLoopbackLoginServer } from "../loopbackLoginServer";
 import { request } from "../http";
-import { isRecord } from "../output";
+import { isRecord, writeLine } from "../output";
 import { HttpProblemError } from "../problem-details";
 import { createProgress } from "../progress";
 import type { PromptFn } from "../prompt";
@@ -34,6 +36,26 @@ const DEFAULT_BROWSER_LOGIN_TIMEOUT_SECONDS = 300;
 
 export interface LoginOutput {
   writeAuthorizationInstructions?: (message: string) => void;
+}
+
+/**
+ * The URL `login` just asked for, stored as this machine's default when none
+ * is set. A URL the run was given (flag, environment, project, or an existing
+ * setting) is not this function's to write: the caller only passes a URL the
+ * prompt supplied. An existing default is left alone, including every other
+ * key in the file.
+ */
+export async function rememberPromptedLoginServer(
+  deps: Pick<CommandDeps, "env" | "stderr">,
+  serverUrl: string,
+): Promise<void> {
+  const saved = await saveDefaultServerIfMissing(serverUrl, { env: deps.env });
+  if (saved && deps.stderr !== undefined) {
+    writeLine(
+      deps.stderr,
+      `Saved ${serverUrl} as the default server on this machine.`,
+    );
+  }
 }
 
 export async function executeLogin(
@@ -262,9 +284,15 @@ async function executeTokenLogin(
   deps: CommandDeps,
 ): Promise<string> {
   const normalizedToken = normalizeBearerToken(token);
+  const fetchImpl = deps.onServerUpdate
+    ? observeServerUpdateFetch(deps.fetch, {
+        expectedOrigin: command.serverUrl,
+        onUpdate: deps.onServerUpdate,
+      })
+    : deps.fetch;
   const user = parseUserProfileResponse(
     await request(
-      deps.fetch,
+      fetchImpl,
       buildApiUrl(command.serverUrl, "/v1/users/me"),
       {
         headers: {

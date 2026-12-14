@@ -22,6 +22,7 @@ import {
   listTeams,
   listTokenChoices,
   NO_CODE_CHOICE_SENTINEL,
+  promptLoginServerUrl,
   promptNamedResource,
   promptRolloutPercentage,
   promptSelect,
@@ -153,7 +154,12 @@ export async function resolveMissingFlag(input: {
 
   switch (error.flag) {
     case "server-url": {
-      const url = await promptServerUrl(deps, prompt);
+      // login is the one command that can name the hosted server. Every other
+      // missing URL stays a typed address.
+      const url =
+        cmd === "login"
+          ? await promptLoginServerUrl(deps, prompt)
+          : await promptServerUrl(deps, prompt);
       if (url.length > 0) {
         record("server-url", url);
       }

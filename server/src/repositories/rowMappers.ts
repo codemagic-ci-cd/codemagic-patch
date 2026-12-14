@@ -1,5 +1,6 @@
 import type {
   App,
+  AppId,
   AppPlatform,
   ApiTokenMetadata,
   AuditEvent,
@@ -168,6 +169,7 @@ export interface RoleBindingRow {
 export interface TeamInvitationRow {
   id: string;
   team_id: string;
+  app_id: string | null;
   email: string | null;
   github_handle: string | null;
   oauth_provider: string | null;
@@ -185,11 +187,15 @@ export interface TeamInvitationRow {
 }
 
 export interface TeamInvitationWithRoleRow extends TeamInvitationRow {
+  /** The invitation's app name; null when it has no app. */
+  app_name: string | null;
   role_key: string;
   role_display_name: string;
 }
 
 export interface TeamInvitationWithRole {
+  /** The app the invitation grants its role on; null: the whole team. */
+  app: { id: AppId; name: string } | null;
   invitation: TeamInvitation;
   role: Pick<RoleDefinition, "displayName" | "id" | "key">;
 }
@@ -214,6 +220,7 @@ export interface DeploymentRow {
   auto_disable?: StoredAutoDisablePolicy;
   require_promotion: boolean;
   require_service_account: boolean;
+  protected: boolean;
   created_at: Date;
   updated_at: Date;
 }
@@ -392,6 +399,7 @@ export function mapTeamInvitationRow(row: TeamInvitationRow): TeamInvitation {
   return {
     acceptedAt: row.accepted_at,
     acceptedBy: nullableBrand(row.accepted_by),
+    appId: nullableBrand(row.app_id),
     createdAt: row.created_at,
     createdBy: nullableBrand(row.created_by),
     email: row.email,
@@ -415,6 +423,10 @@ export function mapTeamInvitationWithRoleRow(
   const invitation = mapTeamInvitationRow(row);
 
   return {
+    app:
+      invitation.appId === null
+        ? null
+        : { id: invitation.appId, name: row.app_name ?? invitation.appId },
     invitation,
     role: {
       displayName: row.role_display_name,
@@ -498,6 +510,7 @@ export function mapDeploymentRow(row: DeploymentRow): Deployment {
     deploymentKey: row.deployment_key,
     id: asBrand(row.id),
     name: row.name,
+    protected: row.protected,
     requirePromotion: row.require_promotion,
     requireServiceAccount: row.require_service_account,
     teamId: asBrand(row.team_id),

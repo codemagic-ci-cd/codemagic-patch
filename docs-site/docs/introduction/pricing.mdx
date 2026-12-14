@@ -3,22 +3,36 @@ title: 'Self-hosted & hosted OTA pricing (free to 1M MAU)'
 sidebar_label: Pricing
 pagination_label: Pricing
 description: >-
-  Free self-hosting up to one million MAU, commercial rates above that, and
-  optional Codemagic-hosted Patch.
+  Hosted and self-host Patch rates.
 llmsDescription: >-
-  Patch pricing: free self-host to 1M MAU, commercial self-host rates, hosted
-  Patch via Codemagic pricing / sales@codemagic.io.
+  Hosted free to 100K MAU then $99 per additional 100K MAU per month; self-host
+  free to 1M MAU, then commercial bands.
 ---
 
 # Pricing
 
-Self-host Codemagic Patch for free while you stay at or below 1,000,000 Monthly Active Users (unique devices that request an update in a calendar month). Above that, you need a commercial license from Codemagic.
-
 The React Native and Capacitor SDKs and CLIs are [Apache 2.0](https://github.com/codemagic-ci-cd/codemagic-patch/blob/main/client/LICENSE). You can use them in your apps either way.
 
-## Commercial rates (self-host)
+## Hosted by Codemagic {#hosted-by-codemagic}
 
-Above 1M MAU, pricing is per million users per year. Bands stack: each slice of MAU is billed at that band's rate.
+Releases, storage, and bandwidth are included.
+
+| Monthly Active Users | Price |
+| --- | --- |
+| First 100,000 | Free |
+| Each additional 100,000 | $99 / month |
+
+MAU here means unique devices that request an update in a calendar month. An interactive estimator and the latest rates are on the [Codemagic pricing page](https://codemagic.io/pricing/).
+
+To start on the free tier, follow the [Hosted quickstart](/docs/hosted-quickstart).
+
+For enterprise options such as large user bases or compliance requirements, [contact sales](https://codemagic.io/contact-sales/).
+
+## Self-hosted
+
+Self-host for free up to 1,000,000 Monthly Active Users. Above that, you need a commercial license from Codemagic.
+
+Pricing is per million users per year. Bands stack, where each slice of MAU is billed at that band's rate.
 
 | Monthly Active Users | Price (per million users per year) |
 | --- | --- |
@@ -30,13 +44,8 @@ Example: 120 million MAU is $97,000/year (50 × $990 + 50 × $750 + 20 × $500).
 
 Commercial licenses include a dedicated Slack channel with Codemagic for support.
 
-To buy a self-host license, email [sales@codemagic.io](mailto:sales@codemagic.io).
+To buy a self-host license, [contact sales](https://codemagic.io/contact-sales/).
 
-## Hosted by Codemagic {#hosted-by-codemagic}
-
-Prefer not to run the server? Codemagic can host Patch for your company: the same product, without operating Docker, storage, or CDN yourself. Hosted rates (including a free tier) are on the [Codemagic pricing page](https://codemagic.io/pricing/).
-
-To discuss hosted Patch, email [sales@codemagic.io](mailto:sales@codemagic.io).
 
 ## License basics
 

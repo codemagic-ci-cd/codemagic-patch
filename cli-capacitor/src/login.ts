@@ -5,6 +5,8 @@
 // Progress still uses plain lines instead of a spinner.
 // See cli-capacitor-tech-spec › Provenance.
 
+import { observeServerUpdateFetch } from "@codemagic/patch-shared";
+
 import {
   assertHttpUrl,
   buildApiUrl,
@@ -14,6 +16,7 @@ import {
   TOKEN_ENV,
 } from "./api";
 import { CLI_NAME, PRODUCT_NAME } from "./branding";
+import { readConfiguredServerUrl, writeConfiguredServerUrl } from "./userConfig";
 import { openBrowser } from "./browserOpen";
 import { canPrompt } from "./confirm";
 import {
@@ -47,6 +50,24 @@ export interface LoginCommand {
 
 export interface LogoutCommand {
   serverUrl?: string;
+}
+
+/**
+ * The URL `login` just asked for, stored as this machine's default when the
+ * config file sets none. A URL the run was given is not this function's to
+ * write: the caller only passes a URL the prompt supplied. An existing
+ * `serverUrl` is left alone, and so is every other key in the file.
+ */
+export async function rememberPromptedLoginServer(
+  deps: Pick<CliDeps, "env" | "stderr">,
+  serverUrl: string,
+): Promise<void> {
+  if (readConfiguredServerUrl(deps.env) !== undefined) {
+    return;
+  }
+
+  await writeConfiguredServerUrl(deps.env, serverUrl);
+  writeLine(deps.stderr, `Saved ${serverUrl} as the default server on this machine.`);
 }
 
 export async function executeLogin(
@@ -277,10 +298,16 @@ async function executeTokenLogin(
   deps: CliDeps,
 ): Promise<StoredCredential> {
   const normalizedToken = normalizeBearerToken(token);
+  const fetchImpl = deps.onServerUpdate
+    ? observeServerUpdateFetch(deps.fetch, {
+        expectedOrigin: serverUrl,
+        onUpdate: deps.onServerUpdate,
+      })
+    : deps.fetch;
   // Looked up before anything is stored: a token the server rejects must not
   // become the stored credential.
   const user = parseUserProfileResponse(
-    await request(deps.fetch, buildApiUrl(serverUrl, "/v1/users/me"), {
+    await request(fetchImpl, buildApiUrl(serverUrl, "/v1/users/me"), {
       headers: {
         authorization: `Bearer ${normalizedToken}`,
       },

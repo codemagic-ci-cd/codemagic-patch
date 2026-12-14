@@ -30,6 +30,7 @@ export type ProblemTypeSuffix =
   | "idempotency-in-progress"
   | "idempotency-mismatch"
   | "deployment-conflict"
+  | "deployment-protected"
   | "invitation-conflict"
   | "invitation-not-pending"
   | "invalid-status-transition"
@@ -155,6 +156,10 @@ function problemTitleForType(
 
   if (typeSuffix === "deployment-conflict") {
     return "Deployment already exists";
+  }
+
+  if (typeSuffix === "deployment-protected") {
+    return "Deployment protected";
   }
 
   if (typeSuffix === "invitation-conflict") {

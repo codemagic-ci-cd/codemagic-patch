@@ -65,6 +65,12 @@ Provision a team service account for CI (recommended — survives offboarding an
 cmpatch member provision --email ci-bot@example.com --role developer
 ```
 
+To limit the token to one app, add `--app <name>` (with `--role viewer` or `developer`). The account can then release to that app only, and sees the team but no other app. You don't need a second team to keep CI apart:
+
+```bash
+cmpatch member provision --email ci-shop@example.com --role developer --app shop
+```
+
 For quick personal scripting where release gates are not enabled, `cmpatch token create --name ci` also issues a personal `cm_pat_…` token. Store the token as a CI secret; it is shown only once.
 
   </TabItem>
@@ -82,7 +88,7 @@ Your pipeline needs:
 
 The examples below install the CLI with `npm install -g @codemagic/capacitor-patch-cli`. The package is a 0.x release; its flags may still change.
 
-For CI pipelines, provision a team service account from a browser sign-in (`cmpatch member provision --email ci-bot@example.com --role developer` or the dashboard's **Members** page) so the token survives offboarding and works with [Release gates](/docs/using-patch/release-gates).
+For CI pipelines, provision a team service account from a browser sign-in (`cmpatch member provision --email ci-bot@example.com --role developer` or the dashboard's **Members** page) so the token survives offboarding and works with [Release gates](/docs/using-patch/release-gates). Add `--app <name>` (or pick one app under **Access** on the Members page) to limit the token to that app; use `--app-id` for an app `cmpatch` does not list.
 
 For personal scripting where release gates are not enabled, you can also create a personal token from the CLI or from the dashboard's **API tokens** page:
 
@@ -560,6 +566,22 @@ cmpatch-capacitor release check \
   </TabItem>
 </SdkTabs>
 
+## Per-pull-request deployments
+
+A `developer` service account can create a deployment for each pull request and remove it when the pull request closes:
+
+```bash
+# When the pull request opens
+cmpatch deployment create --app MyApp-iOS --name pr-123
+
+# When it closes
+cmpatch deployment remove --app MyApp-iOS --deployment pr-123 --yes
+```
+
+This needs the developer role on the whole team: an account limited to one app with `--app` can release to the app's deployments but not create or remove them.
+
+Protected deployments stay out of reach of that token: renaming or deleting one needs a team admin or owner, and the CLI answers `403 deployment-protected`. Staging and Production are protected when an app is created, as are deployments created with `--protected` and those that existed before your server supported protection. An admin unprotects one with `cmpatch deployment setting --deployment <name> --protected=false`.
+
 ## Release strategies
 
 On every merge to main
@@ -589,6 +611,7 @@ Developer runs the workflow when ready to ship an OTA update.
 - Restrict who can trigger release pipelines
 - Release to `Staging` first; [promote to Production](/docs/using-patch/releasing-updates) after validation
 - On each store build, register that binary's fingerprint and embedded bundle with [`cmpatch binary register`](/docs/using-patch/fingerprinting#register-each-store-build)
+- Pass `--no-duplicate-release-error` when a job may republish unchanged code (reruns, non-code commits); otherwise a bundle matching the deployment's latest published release fails with `409`
 - Run `cmpatch doctor` in CI before publishing when debugging integration issues
 - [Monitor metrics](/docs/using-patch/analytics) after deployment
 
@@ -604,6 +627,7 @@ Developer runs the workflow when ready to ship an OTA update.
 - Release to `Staging` first; [promote to Production](/docs/using-patch/releasing-updates) after validation
 - Target the binary version of the store build you are updating, and bump the native version whenever native code or configuration changes. See [Binary version compatibility](/docs/using-patch/binary-version-capacitor)
 - On each store build, [register it](#register-store-builds-in-ci) with `cmpatch-capacitor binary register`, so the first update is a patch
+- Pass `--no-duplicate-release-error` when a job may republish unchanged code (reruns, non-code commits); otherwise a bundle matching the deployment's latest published release fails with `409`
 - Run `npx codemagic-patch-check-config` in the native build job to detect a deployment key shared by iOS and Android. See [Native setup](/docs/setup/native-setup-capacitor#validate-the-config-in-ci)
 - [Monitor metrics](/docs/using-patch/analytics) after deployment
 

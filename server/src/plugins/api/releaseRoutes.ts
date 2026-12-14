@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
 
 import { createProblem, sendProblem, type ProblemDetails } from "../../app/problemDetails";
-import type { DeploymentId, TeamId } from "../../domain";
+import type { AppId, DeploymentId, TeamId } from "../../domain";
 import { parsePaginationQuery, parseReleasePreviewInput } from "./releaseInput";
 import { singleFieldValidationProblem } from "./routeValidation";
 import {
@@ -118,6 +118,7 @@ export function registerReleaseRoutes(
           principal,
           "release.deploy",
           {
+            appId: result.preview.deployment.appId as AppId,
             deploymentId: result.preview.deployment.id as DeploymentId,
             teamId: result.preview.deployment.teamId as TeamId,
             type: "deployment",

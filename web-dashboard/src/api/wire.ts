@@ -112,6 +112,8 @@ export interface DeploymentWire {
   deployment_key: string;
   id: string;
   name: string;
+  /** Absent from a server that predates protected deployments. */
+  protected?: boolean;
   team_id: string;
   updated_at: string;
 }
@@ -254,8 +256,10 @@ export interface RoleBindingWire {
   role: RoleRefWire;
   scope: {
     id: string;
-    type: "team";
+    type: "team" | "app";
   };
+  /** Absent on a server that predates app-scoped roles. */
+  app?: { id: string; name: string } | null;
   user: {
     display_name: string | null;
     email: string;
@@ -276,6 +280,8 @@ export interface InvitationWire {
   revoked_at: string | null;
   revoked_by: string | null;
   role: RoleRefWire;
+  /** Absent on a server that predates app-scoped roles. */
+  app?: { id: string; name: string } | null;
   role_binding_id: string | null;
   status: TeamInvitation["status"];
   team_id: string;
@@ -362,6 +368,13 @@ export interface TeamWireResponse {
 }
 
 export interface TeamAccessWire {
+  /** Absent on a server that predates app-scoped roles. */
+  apps?: Array<{
+    app_id: string;
+    app_name: string;
+    permissions: TeamAccess["permissions"];
+    roles: RoleRefWire[];
+  }>;
   permissions: TeamAccess["permissions"];
   roles: RoleRefWire[];
   team_id: string;
@@ -685,6 +698,12 @@ export function fromTeamWire(team: TeamWire): Team {
 
 export function fromTeamAccessWire(access: TeamAccessWire): TeamAccess {
   return {
+    apps: (access.apps ?? []).map((app) => ({
+      appId: app.app_id,
+      appName: app.app_name,
+      permissions: app.permissions,
+      roles: app.roles.map(fromRoleRefWire),
+    })),
     permissions: access.permissions,
     roles: access.roles.map(fromRoleRefWire),
     teamId: access.team_id,
@@ -742,6 +761,7 @@ export function fromDeploymentWire(deployment: DeploymentWire): Deployment {
     deploymentKey: deployment.deployment_key,
     id: deployment.id,
     name: deployment.name,
+    protected: deployment.protected ?? false,
     teamId: deployment.team_id,
     updatedAt: deployment.updated_at,
   };
@@ -887,12 +907,13 @@ export function fromRoleBindingWire(
   roleBinding: RoleBindingWire,
 ): RoleBinding {
   return {
+    app: roleBinding.app ?? null,
     createdAt: roleBinding.created_at,
     createdBy: roleBinding.created_by,
     id: roleBinding.id,
     principalType: roleBinding.principal_type,
     role: fromRoleRefWire(roleBinding.role),
-    scope: roleBinding.scope,
+    scope: { id: roleBinding.scope.id, type: roleBinding.scope.type },
     user: {
       displayName: roleBinding.user.display_name,
       email: roleBinding.user.email,
@@ -918,6 +939,7 @@ export function fromInvitationWire(invitation: InvitationWire): TeamInvitation {
   return {
     acceptedAt: invitation.accepted_at,
     acceptedBy: invitation.accepted_by,
+    app: invitation.app ?? null,
     createdAt: invitation.created_at,
     createdBy: invitation.created_by,
     email: invitation.email,
@@ -1421,6 +1443,7 @@ export function toOAuthRefreshWireBody(body: OAuthRefreshBody) {
 
 export function toIamRoleBindingWireBody(body: IamRoleBindingCreateBody) {
   return {
+    ...(body.appId !== undefined ? { app_id: body.appId } : {}),
     ...(body.email !== undefined ? { email: body.email } : {}),
     role_id: body.roleId,
     team_id: body.teamId,
@@ -1436,6 +1459,7 @@ export function toIamRoleBindingUpdateWireBody(body: IamRoleBindingUpdateBody) {
 
 export function toIamInvitationWireBody(body: IamInvitationCreateBody) {
   return {
+    ...(body.appId !== undefined ? { app_id: body.appId } : {}),
     ...(body.email !== undefined ? { email: body.email } : {}),
     ...(body.githubHandle !== undefined
       ? { github_handle: body.githubHandle }
@@ -1450,6 +1474,7 @@ export function toIamInvitationWireBody(body: IamInvitationCreateBody) {
 
 export function toIamUserProvisionWireBody(body: IamUserProvisionBody) {
   return {
+    ...(body.appId !== undefined ? { app_id: body.appId } : {}),
     ...(body.displayName !== undefined ? { display_name: body.displayName } : {}),
     email: body.email,
     ...(body.expiresInDays !== undefined

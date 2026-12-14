@@ -19,6 +19,8 @@ Patch records download, ready, applied, and failure events from the client SDK. 
 
 The client posts events to `{apiUrl}/v1/metrics/events`. Metrics failures never block the update flow; the SDK queues and retries natively.
 
+A brief download interruption may produce an app error without adding to the release’s failure count. For the same release on the same device, SDKs with the download failure budget report the third consecutive retryable download failure once. Downloading the full bundle or successfully installing the patch starts a fresh count. Errors such as a forbidden artifact (HTTP 403) still appear on the first failure.
+
 ## Dashboard
 
 The web dashboard is your team's control plane in the browser: apps, deployments, release history, New release (command builder, or `.cmpatch` upload for React Native), promote/rollback/rollout actions, members, and API tokens.

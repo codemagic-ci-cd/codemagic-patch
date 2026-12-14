@@ -61,6 +61,7 @@ import type {
   ReleasePromoteRouteHandler,
   ReleaseReadRouteHandler,
   ServerStatusRouteHandler,
+  ServerUpdateProvider,
   TeamAppsListRouteHandler,
   TeamCreateRouteHandler,
   TeamListRouteHandler,
@@ -147,6 +148,7 @@ export interface AppTransferBody {
 
 export interface DeploymentCreateBody {
   name?: unknown;
+  protected?: unknown;
   require_promotion?: unknown;
   require_service_account?: unknown;
 }
@@ -154,6 +156,7 @@ export interface DeploymentCreateBody {
 export interface DeploymentUpdateBody {
   auto_disable?: unknown;
   name?: unknown;
+  protected?: unknown;
   require_promotion?: unknown;
   require_service_account?: unknown;
 }
@@ -343,6 +346,7 @@ export interface ApiRoutesOptions {
     downloadBaseUrl: string;
   };
   serverStatusHandler?: ServerStatusRouteHandler;
+  serverUpdateProvider?: ServerUpdateProvider;
   slackConnectionHandlers?: SlackConnectionHandlers;
   teamAppsListHandler?: TeamAppsListRouteHandler;
   teamCreateHandler?: TeamCreateRouteHandler;

@@ -1,6 +1,7 @@
 import type { Pool } from "pg";
 
 import type {
+  AppId,
   ApiTokenId,
   ApiTokenMetadata,
   ControlPlaneAction,
@@ -21,6 +22,7 @@ import {
   insertApiTokenFromSession,
   revokeUserCredentials,
 } from "./credentialGeneration";
+import { isAppScopedRole } from "../app/appScope";
 import { isHonoredInTeam } from "../app/serviceAccount";
 import {
   mapApiTokenRow,
@@ -44,15 +46,25 @@ export interface IamRoleBinding {
   principalType: "user";
   user: Pick<UserAccount, "displayName" | "email" | "id" | "ownerTeamId">;
   role: Pick<RoleDefinition, "displayName" | "id" | "key">;
-  scope: {
-    type: "team";
-    id: TeamId;
-  };
+  /** The team the binding is in: its scope, or its app's team. */
+  teamId: TeamId;
+  scope:
+    | {
+        type: "team";
+        id: TeamId;
+      }
+    | {
+        type: "app";
+        id: AppId;
+        appName: string;
+      };
   createdAt: Date;
   createdBy: UserId | null;
 }
 
 export interface GrantTeamRoleBindingInput {
+  /** Grant the role on this app of the team only; null grants it team-wide. */
+  appId: AppId | null;
   bindingId: RoleBindingId;
   createdAt: Date;
   createdBy: UserId;
@@ -78,7 +90,11 @@ export type GrantTeamRoleBindingResult =
     }
   | {
       outcome: "not_found";
-      reason: "role_not_found" | "team_not_found" | "user_not_found";
+      reason:
+        | "app_not_found"
+        | "role_not_found"
+        | "team_not_found"
+        | "user_not_found";
     }
   | {
       outcome: "account_disabled";
@@ -88,11 +104,17 @@ export type GrantTeamRoleBindingResult =
       outcome: "role_not_supported";
     }
   | {
+      /** Only viewer and developer can be granted on one app. */
+      outcome: "app_scope_role_not_supported";
+    }
+  | {
       /** A service account owned by another team; see app/serviceAccount.ts. */
       outcome: "service_account_other_team";
     };
 
 export interface ProvisionUserInput {
+  /** Grant the role on this app of the team only; null grants it team-wide. */
+  appId: AppId | null;
   bindingId: RoleBindingId;
   createdAt: Date;
   /** The provisioning admin, who is also the token's issuer. */
@@ -173,7 +195,7 @@ export type RotateServiceAccountTokenResult =
 type TeamRoleRejection =
   | {
       outcome: "not_found";
-      reason: "role_not_found" | "team_not_found";
+      reason: "app_not_found" | "role_not_found" | "team_not_found";
     }
   | {
       outcome: "account_disabled";
@@ -181,6 +203,9 @@ type TeamRoleRejection =
     }
   | {
       outcome: "role_not_supported";
+    }
+  | {
+      outcome: "app_scope_role_not_supported";
     }
   | null;
 
@@ -226,6 +251,10 @@ export type UpdateTeamRoleBindingResult =
     }
   | {
       outcome: "role_not_supported";
+    }
+  | {
+      /** An app binding can only hold viewer or developer. */
+      outcome: "app_scope_role_not_supported";
     };
 
 export type GetTeamRoleBindingResult =
@@ -289,7 +318,9 @@ interface RoleWithPermissionsRow extends RoleDefinitionRow {
   permissions: ControlPlaneAction[];
 }
 
-interface RoleBindingDetailsRow extends RoleBindingRow {
+export interface RoleBindingDetailsRow extends RoleBindingRow {
+  app_name: string | null;
+  binding_team_id: string;
   role_display_name: string;
   role_key: string;
   user_display_name: string | null;
@@ -297,32 +328,80 @@ interface RoleBindingDetailsRow extends RoleBindingRow {
   user_owner_team_id: string | null;
 }
 
+/**
+ * A role binding with its role, user and, for an app binding, the app and
+ * the app's team (`binding_team_id`). An app binding whose app no longer
+ * exists is left out: it grants nothing (authorizationService joins the app
+ * the same way).
+ */
+const BINDING_TEAM_ID_SQL =
+  "CASE rb.scope_type WHEN 'app' THEN a.team_id ELSE rb.scope_id END";
+
+function roleBindingDetailsSql(extraColumns = ""): string {
+  return `
+  SELECT
+    rb.*,
+    rd.key AS role_key,
+    rd.display_name AS role_display_name,
+    u.email AS user_email,
+    u.display_name AS user_display_name,
+    u.owner_team_id AS user_owner_team_id,
+    u.status AS user_status,
+    a.name AS app_name,
+    ${BINDING_TEAM_ID_SQL} AS binding_team_id${extraColumns}
+  FROM role_binding rb
+  JOIN role_definition rd ON rd.id = rb.role_definition_id
+  JOIN user_account u ON u.id = rb.principal_id
+  LEFT JOIN app a ON rb.scope_type = 'app' AND a.id = rb.scope_id
+  WHERE rb.principal_type = 'user'
+    AND (
+      rb.scope_type = 'team'
+      OR (rb.scope_type = 'app' AND a.id IS NOT NULL)
+    )
+`;
+}
+
+const ROLE_BINDING_DETAILS_SQL = roleBindingDetailsSql();
+
 export function createPostgresIamRepository(
   pool: DatabasePool | Pool,
 ): IamRepository {
   return {
     async deleteTeamRoleBinding(bindingId) {
       return withTransaction(pool, async (client) => {
-        const existing = await getTeamRoleBindingForUpdate(client, bindingId);
+        // Lock order (see holdMembership): the membership before the binding.
+        // Read the binding unlocked to find whose membership to lock, then
+        // lock and read it again: a move or delete of its app may have
+        // removed it while this waited.
+        const unlocked = await getTeamRoleBindingById(client, bindingId);
 
-        if (!existing) {
+        if (!unlocked) {
           return {
             outcome: "not_found",
             reason: "role_binding_not_found",
           };
         }
 
-        if (
-          existing.role_definition_id === OWNER_ROLE_DEFINITION_ID &&
-          existing.user_status === "active" &&
-          isHonoredInTeam(
-            { ownerTeamId: existing.user_owner_team_id as TeamId | null },
-            existing.scope_id,
-          )
-        ) {
+        const teamId = unlocked.binding_team_id as TeamId;
+        await lockMemberships(client, {
+          teamId,
+          userIds: [unlocked.principal_id as UserId],
+        });
+        const existing = await getTeamRoleBindingForUpdate(client, bindingId);
+
+        // A binding never changes team or user; only its app's move, which
+        // deletes it, could have made it stale.
+        if (!existing || existing.binding_team_id !== teamId) {
+          return {
+            outcome: "not_found",
+            reason: "role_binding_not_found",
+          };
+        }
+
+        if (isCountedOwner(existing)) {
           const activeOwnerBindings = await lockActiveOwnerBindings(
             client,
-            existing.scope_id as TeamId,
+            teamId,
           );
 
           if (activeOwnerBindings.length <= 1) {
@@ -336,33 +415,10 @@ export function createPostgresIamRepository(
           bindingId,
         ]);
 
-        const remainingBindings = await client.query<{ id: string }>(
-          `
-            SELECT id
-            FROM role_binding
-            WHERE principal_type = 'user'
-              AND principal_id = $1
-              AND scope_type = 'team'
-              AND scope_id = $2
-            LIMIT 1
-          `,
-          [existing.principal_id, existing.scope_id],
-        );
-
-        let membershipRemoved = false;
-
-        if (!remainingBindings.rows[0]) {
-          const deletedMembership = await client.query<{ id: string }>(
-            `
-              DELETE FROM membership
-              WHERE team_id = $1
-                AND user_id = $2
-              RETURNING id
-            `,
-            [existing.scope_id, existing.principal_id],
-          );
-          membershipRemoved = deletedMembership.rows[0] !== undefined;
-        }
+        const membershipRemoved = await removeMembershipIfNoBindings(client, {
+          teamId,
+          userId: existing.principal_id as UserId,
+        });
 
         return {
           membershipRemoved,
@@ -406,7 +462,12 @@ export function createPostgresIamRepository(
           };
         }
 
-        const rejected = await checkTeamRole(client, input.teamId, input.roleId);
+        const rejected = await checkTeamRole(
+          client,
+          input.teamId,
+          input.roleId,
+          input.appId,
+        );
         if (rejected) {
           return rejected;
         }
@@ -471,6 +532,8 @@ export function createPostgresIamRepository(
 
       // The owners are counted in the same statement, without a lock: the
       // list is advice, and the mutations recount under their lock.
+      // Team bindings and bindings on the team's apps; a member's team
+      // bindings first, then theirs on apps by app name.
       const result = await pool.query<
         RoleBindingDetailsRow & {
           counted_owner: boolean;
@@ -478,22 +541,16 @@ export function createPostgresIamRepository(
         }
       >(
         `
-          SELECT
-            rb.*,
-            rd.key AS role_key,
-            rd.display_name AS role_display_name,
-            u.email AS user_email,
-            u.display_name AS user_display_name,
-            u.owner_team_id AS user_owner_team_id,
+          ${roleBindingDetailsSql(`,
             ${COUNTED_OWNER_SQL} AS counted_owner,
-            COUNT(*) FILTER (WHERE ${COUNTED_OWNER_SQL}) OVER () AS counted_owner_count
-          FROM role_binding rb
-          JOIN role_definition rd ON rd.id = rb.role_definition_id
-          JOIN user_account u ON u.id = rb.principal_id
-          WHERE rb.principal_type = 'user'
-            AND rb.scope_type = 'team'
-            AND rb.scope_id = $1
-          ORDER BY u.email ASC, rd.key ASC, rb.id ASC
+            COUNT(*) FILTER (WHERE ${COUNTED_OWNER_SQL}) OVER () AS counted_owner_count`)}
+            AND ${BINDING_TEAM_ID_SQL} = $1
+          ORDER BY
+            user_email ASC,
+            rb.scope_type DESC,
+            app_name ASC NULLS FIRST,
+            role_key ASC,
+            rb.id ASC
         `,
         [teamId, OWNER_ROLE_DEFINITION_ID],
       );
@@ -517,6 +574,7 @@ export function createPostgresIamRepository(
             client,
             input.teamId,
             input.roleId,
+            input.appId,
           );
           if (rejected) {
             return rejected;
@@ -702,16 +760,15 @@ export function createPostgresIamRepository(
           };
         }
 
-        const teamId = existing.scope_id as TeamId;
+        if (existing.scope_type === "app" && !isAppScopedRole(role.id)) {
+          return {
+            outcome: "app_scope_role_not_supported",
+          };
+        }
 
-        if (
-          existing.role_definition_id === OWNER_ROLE_DEFINITION_ID &&
-          existing.user_status === "active" &&
-          isHonoredInTeam(
-            { ownerTeamId: existing.user_owner_team_id as TeamId | null },
-            existing.scope_id,
-          )
-        ) {
+        const teamId = existing.binding_team_id as TeamId;
+
+        if (isCountedOwner(existing)) {
           const activeOwnerBindings = await lockActiveOwnerBindings(
             client,
             teamId,
@@ -726,7 +783,8 @@ export function createPostgresIamRepository(
 
         const conflicting = await getTeamRoleBindingByUnique(client, {
           roleId: input.roleId,
-          teamId,
+          scopeId: existing.scope_id,
+          scopeType: existing.scope_type,
           userId: existing.principal_id as UserId,
         });
 
@@ -766,6 +824,7 @@ async function checkTeamRole(
   client: Queryable,
   teamId: TeamId,
   roleId: RoleDefinitionId,
+  appId: AppId | null,
 ): Promise<TeamRoleRejection> {
   const team = await client.query<{ id: string; status: string }>(
     "SELECT id, status FROM team WHERE id = $1",
@@ -802,13 +861,33 @@ async function checkTeamRole(
     };
   }
 
+  if (appId === null) {
+    return null;
+  }
+
+  // The app must be one of this team's: an app binding counts only in its
+  // app's team (see authorizationService).
+  if (!(await lockAppInTeam(client, appId, teamId))) {
+    return {
+      outcome: "not_found",
+      reason: "app_not_found",
+    };
+  }
+
+  if (!isAppScopedRole(role.id)) {
+    return {
+      outcome: "app_scope_role_not_supported",
+    };
+  }
+
   return null;
 }
 
-/** After checkTeamRole accepted the team and role. */
+/** After checkTeamRole accepted the team, the role and the app. */
 async function grantCheckedTeamRole(
   client: Queryable,
   input: {
+    appId: AppId | null;
     bindingId: RoleBindingId;
     createdAt: Date;
     createdBy: UserId;
@@ -822,14 +901,22 @@ async function grantCheckedTeamRole(
   membershipCreated: boolean;
   roleBinding: IamRoleBinding;
 }> {
-  const membershipCreated = await insertMembershipIfMissing(client, {
+  const membershipCreated = await holdMembership(client, {
     createdAt: input.createdAt,
     id: input.membershipId,
     teamId: input.teamId,
     userId: input.userId,
   });
-  const bindingInserted = await insertRoleBindingIfMissing(client, input);
-  const roleBinding = await getTeamRoleBindingByUnique(client, input);
+  const scope = bindingScope(input);
+  const bindingInserted = await insertRoleBindingIfMissing(client, {
+    ...input,
+    ...scope,
+  });
+  const roleBinding = await getTeamRoleBindingByUnique(client, {
+    ...scope,
+    roleId: input.roleId,
+    userId: input.userId,
+  });
 
   return {
     bindingInserted,
@@ -838,94 +925,149 @@ async function grantCheckedTeamRole(
   };
 }
 
+export type RoleBindingScopeColumns = {
+  scopeId: string;
+  scopeType: "app" | "team";
+};
+
+export function bindingScope(input: {
+  appId: AppId | null;
+  teamId: TeamId;
+}): RoleBindingScopeColumns {
+  return input.appId === null
+    ? { scopeId: input.teamId, scopeType: "team" }
+    : { scopeId: input.appId, scopeType: "app" };
+}
+
 async function getTeamRoleBindingById(
   pool: Queryable,
   bindingId: RoleBindingId,
 ): Promise<RoleBindingDetailsRow | null> {
   const result = await pool.query<RoleBindingDetailsRow>(
-    `
-      SELECT
-        rb.*,
-        rd.key AS role_key,
-        rd.display_name AS role_display_name,
-        u.email AS user_email,
-        u.display_name AS user_display_name,
-        u.owner_team_id AS user_owner_team_id
-      FROM role_binding rb
-      JOIN role_definition rd ON rd.id = rb.role_definition_id
-      JOIN user_account u ON u.id = rb.principal_id
-      WHERE rb.id = $1
-        AND rb.principal_type = 'user'
-        AND rb.scope_type = 'team'
-    `,
+    `${ROLE_BINDING_DETAILS_SQL} AND rb.id = $1`,
     [bindingId],
   );
 
   return result.rows[0] ?? null;
 }
+
+type LockedRoleBindingRow = RoleBindingDetailsRow & {
+  user_status: UserAccount["status"];
+};
 
 async function getTeamRoleBindingForUpdate(
   pool: Queryable,
   bindingId: RoleBindingId,
-): Promise<
-  (RoleBindingDetailsRow & { user_status: UserAccount["status"] }) | null
-> {
-  const result = await pool.query<
-    RoleBindingDetailsRow & { user_status: UserAccount["status"] }
-  >(
-    `
-      SELECT
-        rb.*,
-        rd.key AS role_key,
-        rd.display_name AS role_display_name,
-        u.email AS user_email,
-        u.display_name AS user_display_name,
-        u.owner_team_id AS user_owner_team_id,
-        u.status AS user_status
-      FROM role_binding rb
-      JOIN role_definition rd ON rd.id = rb.role_definition_id
-      JOIN user_account u ON u.id = rb.principal_id
-      WHERE rb.id = $1
-        AND rb.principal_type = 'user'
-        AND rb.scope_type = 'team'
-      FOR UPDATE OF rb
-    `,
+): Promise<LockedRoleBindingRow | null> {
+  const result = await pool.query<LockedRoleBindingRow>(
+    `${ROLE_BINDING_DETAILS_SQL} AND rb.id = $1 FOR UPDATE OF rb`,
     [bindingId],
   );
 
   return result.rows[0] ?? null;
 }
 
-async function getTeamRoleBindingByUnique(
+export async function getTeamRoleBindingByUnique(
   pool: Queryable,
-  input: {
+  input: RoleBindingScopeColumns & {
     roleId: RoleDefinitionId;
-    teamId: TeamId;
     userId: UserId;
   },
 ): Promise<RoleBindingDetailsRow | null> {
   const result = await pool.query<RoleBindingDetailsRow>(
     `
-      SELECT
-        rb.*,
-        rd.key AS role_key,
-        rd.display_name AS role_display_name,
-        u.email AS user_email,
-        u.display_name AS user_display_name,
-        u.owner_team_id AS user_owner_team_id
-      FROM role_binding rb
-      JOIN role_definition rd ON rd.id = rb.role_definition_id
-      JOIN user_account u ON u.id = rb.principal_id
-      WHERE rb.principal_type = 'user'
+      ${ROLE_BINDING_DETAILS_SQL}
         AND rb.principal_id = $1
         AND rb.role_definition_id = $2
-        AND rb.scope_type = 'team'
-        AND rb.scope_id = $3
+        AND rb.scope_type = $3
+        AND rb.scope_id = $4
     `,
-    [input.userId, input.roleId, input.teamId],
+    [input.userId, input.roleId, input.scopeType, input.scopeId],
   );
 
   return result.rows[0] ?? null;
+}
+
+/**
+ * Whether the last-owner guard counts this binding: an active owner's team
+ * binding, honored in its team (COUNTED_OWNER_SQL in TypeScript). An app
+ * binding never holds the owner role.
+ */
+function isCountedOwner(existing: LockedRoleBindingRow): boolean {
+  return (
+    existing.scope_type === "team" &&
+    existing.role_definition_id === OWNER_ROLE_DEFINITION_ID &&
+    existing.user_status === "active" &&
+    isHonoredInTeam(
+      { ownerTeamId: existing.user_owner_team_id as TeamId | null },
+      existing.scope_id,
+    )
+  );
+}
+
+/**
+ * Removes the user's membership of the team once they hold no binding in it:
+ * neither a team binding nor one on any of the team's apps. Returns whether a
+ * membership row was deleted.
+ */
+/**
+ * Whether the app is in the team, holding a share lock on its row until the
+ * transaction ends. Moving or deleting an app locks the row for update first
+ * and then removes the app's bindings, so a grant on the app either sees the
+ * move and is refused, or commits first and is removed by it; it never lands
+ * after the cleanup in the app's new team.
+ */
+export async function lockAppInTeam(
+  client: Queryable,
+  appId: AppId,
+  teamId: TeamId,
+): Promise<boolean> {
+  const result = await client.query<{ id: string }>(
+    "SELECT id FROM app WHERE id = $1 AND team_id = $2 FOR SHARE",
+    [appId, teamId],
+  );
+
+  return result.rows[0] !== undefined;
+}
+
+/**
+ * Deletes the membership if the user has no binding left in the team. The
+ * caller must already hold the membership lock (lockMemberships) from before
+ * it removed the binding; this statement then runs after any grant that held
+ * the lock has committed, so it sees that grant's binding.
+ */
+export async function removeMembershipIfNoBindings(
+  client: Queryable,
+  input: { teamId: TeamId; userId: UserId },
+): Promise<boolean> {
+  const deleted = await client.query<{ id: string }>(
+    `
+      DELETE FROM membership m
+      WHERE m.team_id = $1
+        AND m.user_id = $2
+        AND NOT EXISTS (
+          SELECT 1
+          FROM role_binding rb
+          WHERE rb.principal_type = 'user'
+            AND rb.principal_id = m.user_id
+            AND (
+              (rb.scope_type = 'team' AND rb.scope_id = m.team_id)
+              OR (
+                rb.scope_type = 'app'
+                AND EXISTS (
+                  SELECT 1 FROM app a
+                  WHERE a.id = rb.scope_id
+                    AND a.team_id = m.team_id
+                )
+              )
+            )
+        )
+      RETURNING m.id
+    `,
+    [input.teamId, input.userId],
+  );
+
+  return deleted.rows[0] !== undefined;
 }
 
 async function getUserForSelector(
@@ -958,7 +1100,19 @@ async function getRoleDefinition(
   return result.rows[0] ? mapRoleDefinitionRow(result.rows[0]) : null;
 }
 
-async function insertMembershipIfMissing(
+/**
+ * Creates the user's membership in the team if it is missing, and in either
+ * case holds its row lock until the transaction ends. Every write that adds
+ * a role binding calls this before inserting the binding, and every write
+ * that removes bindings locks the same row first (lockMembership), so a
+ * grant and a cleanup of the same user in the same team run one after the
+ * other: cleanup cannot delete a membership a binding is being added under.
+ *
+ * Lock order: app row, then membership, then role binding.
+ *
+ * Returns true when the membership was created.
+ */
+export async function holdMembership(
   pool: Queryable,
   input: {
     createdAt: Date;
@@ -967,27 +1121,52 @@ async function insertMembershipIfMissing(
     userId: UserId;
   },
 ): Promise<boolean> {
-  const result = await pool.query<{ id: string }>(
+  // DO UPDATE, not DO NOTHING: it locks an existing row, and if a cleanup
+  // deleted that row first, it waits for the cleanup and inserts afresh.
+  const result = await pool.query<{ inserted: boolean }>(
     `
       INSERT INTO membership (id, team_id, user_id, created_at)
       VALUES ($1, $2, $3, $4)
-      ON CONFLICT (team_id, user_id) DO NOTHING
-      RETURNING id
+      ON CONFLICT (team_id, user_id) DO UPDATE SET team_id = EXCLUDED.team_id
+      RETURNING (xmax = 0) AS inserted
     `,
     [input.id, input.teamId, input.userId, input.createdAt],
   );
 
-  return result.rows[0] !== undefined;
+  return result.rows[0]?.inserted === true;
 }
 
-async function insertRoleBindingIfMissing(
+/**
+ * Locks the users' memberships in the team, in user id order, before any of
+ * their bindings there is removed. See holdMembership.
+ */
+export async function lockMemberships(
+  client: Queryable,
+  input: { teamId: TeamId; userIds: readonly UserId[] },
+): Promise<void> {
+  if (input.userIds.length === 0) {
+    return;
+  }
+
+  await client.query(
+    `
+      SELECT id FROM membership
+      WHERE team_id = $1 AND user_id = ANY($2::text[])
+      ORDER BY user_id
+      FOR UPDATE
+    `,
+    [input.teamId, [...input.userIds]],
+  );
+}
+
+export async function insertRoleBindingIfMissing(
   pool: Queryable,
-  input: {
+  input: RoleBindingScopeColumns & {
     bindingId: RoleBindingId;
     createdAt: Date;
-    createdBy: UserId;
+    /** Null for a binding a system-created invitation grants. */
+    createdBy: UserId | null;
     roleId: RoleDefinitionId;
-    teamId: TeamId;
     userId: UserId;
   },
 ): Promise<boolean> {
@@ -1002,7 +1181,7 @@ async function insertRoleBindingIfMissing(
         scope_id,
         created_at,
         created_by
-      ) VALUES ($1, 'user', $2, $3, 'team', $4, $5, $6)
+      ) VALUES ($1, 'user', $2, $3, $7, $4, $5, $6)
       ON CONFLICT (
         principal_type,
         principal_id,
@@ -1016,9 +1195,10 @@ async function insertRoleBindingIfMissing(
       input.bindingId,
       input.userId,
       input.roleId,
-      input.teamId,
+      input.scopeId,
       input.createdAt,
       input.createdBy,
+      input.scopeType,
     ],
   );
 
@@ -1030,12 +1210,13 @@ async function insertRoleBindingIfMissing(
  * An owner binding held by another team's service account grants nothing
  * (see app/serviceAccount.ts), so it is not an owner to be left with.
  *
- * Over a team role binding `rb` and its user `u`, with the owner role id as
+ * Over a role binding `rb` and its user `u`, with the owner role id as
  * `$2`. Both the guard (lockActiveOwnerBindings) and the member list's
  * restriction use it, so the list cannot promise what the guard refuses.
  */
 const COUNTED_OWNER_SQL = `(
-  rb.role_definition_id = $2
+  rb.scope_type = 'team'
+  AND rb.role_definition_id = $2
   AND u.status = 'active'
   AND (u.owner_team_id IS NULL OR u.owner_team_id = rb.scope_id)
 )`;
@@ -1068,8 +1249,16 @@ async function lockActiveOwnerBindings(
   return result.rows;
 }
 
-function toIamRoleBinding(row: RoleBindingDetailsRow): IamRoleBinding {
+export function toIamRoleBinding(row: RoleBindingDetailsRow): IamRoleBinding {
   const binding = mapRoleBindingRow(row);
+  const scope: IamRoleBinding["scope"] =
+    binding.scopeType === "app"
+      ? {
+          appName: requireValue(row.app_name, "app"),
+          id: binding.scopeId as AppId,
+          type: "app",
+        }
+      : { id: binding.scopeId as TeamId, type: "team" };
 
   return {
     createdAt: binding.createdAt,
@@ -1081,10 +1270,8 @@ function toIamRoleBinding(row: RoleBindingDetailsRow): IamRoleBinding {
       id: binding.roleDefinitionId,
       key: row.role_key,
     },
-    scope: {
-      id: binding.scopeId as TeamId,
-      type: "team",
-    },
+    scope,
+    teamId: row.binding_team_id as TeamId,
     user: {
       displayName: row.user_display_name,
       email: row.user_email,
@@ -1100,4 +1287,63 @@ function requireValue<T>(value: T | null, name: string): T {
   }
 
   return value;
+}
+
+/**
+ * Ends the app-scoped access to one app when it leaves its team (transfer)
+ * or is deleted: deletes the app's role bindings, revokes its pending
+ * invitations, and removes the membership of anyone left with no binding in
+ * `teamId`, the team the app was in. Run in the transaction that moves or
+ * deletes the app, after the app row has changed.
+ */
+export async function removeAppScopedAccess(
+  client: Queryable,
+  input: { appId: AppId; revokedAt: Date; teamId: TeamId },
+): Promise<{ removedRoleBindingCount: number; revokedInvitationCount: number }> {
+  const holders = await client.query<{ principal_id: string }>(
+    `
+      SELECT DISTINCT principal_id FROM role_binding
+      WHERE scope_type = 'app'
+        AND scope_id = $1
+    `,
+    [input.appId],
+  );
+  // The app row is locked FOR UPDATE, so no new binding on it can appear
+  // between this read and the delete below.
+  await lockMemberships(client, {
+    teamId: input.teamId,
+    userIds: holders.rows.map((row) => row.principal_id as UserId),
+  });
+  const removed = await client.query<{ principal_id: string }>(
+    `
+      DELETE FROM role_binding
+      WHERE scope_type = 'app'
+        AND scope_id = $1
+      RETURNING principal_id
+    `,
+    [input.appId],
+  );
+  for (const userId of new Set(removed.rows.map((row) => row.principal_id))) {
+    await removeMembershipIfNoBindings(client, {
+      teamId: input.teamId,
+      userId: userId as UserId,
+    });
+  }
+
+  const revoked = await client.query<{ id: string }>(
+    `
+      UPDATE team_invitation
+      SET status = 'revoked',
+          revoked_at = $2
+      WHERE app_id = $1
+        AND status = 'pending'
+      RETURNING id
+    `,
+    [input.appId, input.revokedAt],
+  );
+
+  return {
+    removedRoleBindingCount: removed.rows.length,
+    revokedInvitationCount: revoked.rows.length,
+  };
 }

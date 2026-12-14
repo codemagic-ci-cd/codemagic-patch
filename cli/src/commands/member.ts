@@ -1,5 +1,6 @@
 import type {
   MemberAddCommand,
+  MemberAppSelector,
   MemberInviteCommand,
   MemberInviteListCommand,
   MemberInviteRevokeCommand,
@@ -18,9 +19,10 @@ import {
   buildApiUrlWithQuery,
   type CommandDeps,
   UsageError,
+  withRequiredServerRoute,
 } from "./shared";
 import { assertMutationConfirmable, enforceMutationSafety } from "./mutationSafety";
-import { resolveTeamId } from "./resolveNames";
+import { resolveAppId, resolveTeamId } from "./resolveNames";
 
 type Role = {
   id: string;
@@ -28,6 +30,8 @@ type Role = {
 };
 
 type RoleBinding = {
+  /** The app of an app binding; null for a team-wide binding. */
+  app: { id: string; name?: string } | null;
   id: string;
   role: {
     id?: string;
@@ -74,6 +78,7 @@ export async function executeMemberAdd(
     command.token,
     deps,
   );
+  const appId = await resolveMemberAppId(command.app, teamId, command, deps);
   const roleId = await resolveRoleId(
     command.roleKey,
     command.serverUrl,
@@ -81,9 +86,10 @@ export async function executeMemberAdd(
     deps,
   );
 
-  return authenticatedRequest(deps, {
+  return assertGrantedOnApp(await authenticatedRequest(deps, {
     init: {
       body: JSON.stringify({
+        ...appIdRequestBody(appId),
         role_id: roleId,
         team_id: teamId,
         ...toUserSelectorRequestBody(command.user),
@@ -96,7 +102,7 @@ export async function executeMemberAdd(
     serverUrl: command.serverUrl,
     token: command.token,
     url: buildApiUrl(command.serverUrl, "/v1/iam/role-bindings"),
-  });
+  }), appId);
 }
 
 export async function executeMemberInvite(
@@ -109,6 +115,7 @@ export async function executeMemberInvite(
     command.token,
     deps,
   );
+  const appId = await resolveMemberAppId(command.app, teamId, command, deps);
   const roleId = await resolveRoleId(
     command.roleKey,
     command.serverUrl,
@@ -116,9 +123,10 @@ export async function executeMemberInvite(
     deps,
   );
 
-  return authenticatedRequest(deps, {
+  return assertGrantedOnApp(await authenticatedRequest(deps, {
     init: {
       body: JSON.stringify({
+        ...appIdRequestBody(appId),
         ...(command.target.email !== undefined
           ? { email: command.target.email }
           : { github_handle: command.target.githubHandle }),
@@ -136,7 +144,7 @@ export async function executeMemberInvite(
     serverUrl: command.serverUrl,
     token: command.token,
     url: buildApiUrl(command.serverUrl, "/v1/iam/invitations"),
-  });
+  }), appId);
 }
 
 export async function executeMemberProvision(
@@ -149,6 +157,7 @@ export async function executeMemberProvision(
     command.token,
     deps,
   );
+  const appId = await resolveMemberAppId(command.app, teamId, command, deps);
   const roleId = await resolveRoleId(
     command.roleKey,
     command.serverUrl,
@@ -156,9 +165,10 @@ export async function executeMemberProvision(
     deps,
   );
 
-  return authenticatedRequest(deps, {
+  return assertGrantedOnApp(await authenticatedRequest(deps, {
     init: {
       body: JSON.stringify({
+        ...appIdRequestBody(appId),
         email: command.email,
         ...(command.displayName !== undefined
           ? { display_name: command.displayName }
@@ -180,7 +190,7 @@ export async function executeMemberProvision(
     serverUrl: command.serverUrl,
     token: command.token,
     url: buildApiUrl(command.serverUrl, "/v1/iam/users"),
-  });
+  }), appId);
 }
 
 export async function executeMemberRotateToken(
@@ -334,6 +344,7 @@ export async function executeMemberRemove(
       command.team,
       command.user,
       command.roleKey,
+      command.app,
       command.serverUrl,
       command.token,
       deps,
@@ -345,6 +356,7 @@ export async function executeMemberRemove(
       ["userId", binding.user.id],
       ["email", binding.user.email],
       ["role", binding.role.key],
+      ["scope", describeBindingScope(binding)],
     ];
   }
 
@@ -418,6 +430,7 @@ export async function executeMemberUpdate(
       command.team,
       command.user,
       command.fromRoleKey,
+      command.app,
       command.serverUrl,
       command.token,
       deps,
@@ -428,6 +441,7 @@ export async function executeMemberUpdate(
       ["teamId", teamId],
       ["userId", binding.user.id],
       ["email", binding.user.email],
+      ["scope", describeBindingScope(binding)],
       ["fromRole", binding.role.key],
       ["role", command.roleKey],
     ];
@@ -461,10 +475,13 @@ export async function executeMemberUpdate(
 
 // `roleKey` narrows to a single binding when the member holds several roles.
 // It is optional for `member update`, where the caller may omit --from-role.
+// `app` narrows to the member's binding on that app; without it a team-wide
+// binding and an app binding with the same role are ambiguous.
 async function resolveRoleBinding(
   team: MemberListCommand["team"],
   user: MemberUserSelector,
   roleKey: string | undefined,
+  app: MemberAppSelector | undefined,
   serverUrl: string,
   token: string | undefined,
   deps: CommandDeps,
@@ -474,6 +491,7 @@ async function resolveRoleBinding(
   const matches = roleBindings.filter(
     (roleBinding) =>
       (roleKey === undefined || roleBinding.role.key === roleKey) &&
+      (app === undefined || appSelectorMatches(roleBinding, app)) &&
       userSelectorMatches(roleBinding, user),
   );
 
@@ -484,7 +502,12 @@ async function resolveRoleBinding(
   const userDescription =
     user.userId !== undefined ? `user "${user.userId}"` : `email "${user.email}"`;
   const roleDescription =
-    roleKey !== undefined ? ` with role "${roleKey}"` : "";
+    (roleKey !== undefined ? ` with role "${roleKey}"` : "") +
+    (app === undefined
+      ? ""
+      : app.appId !== undefined
+        ? ` on app "${app.appId}"`
+        : ` on app "${app.appName}"`);
 
   if (matches.length === 0) {
     throw new UsageError(
@@ -492,17 +515,118 @@ async function resolveRoleBinding(
     );
   }
 
-  const matchingIds = matches.map((match) => match.id).join(", ");
+  const matchingIds = matches
+    .map((match) => `${match.id} (${match.role.key}, ${describeBindingScope(match)})`)
+    .join(", ");
 
   if (roleKey === undefined) {
     throw new UsageError(
-      `Member ${userDescription} holds multiple roles in team "${teamId}". Pass --from-role or --binding-id to choose one. Matching binding IDs: ${matchingIds}`,
+      `Member ${userDescription} holds multiple roles in team "${teamId}". Pass --from-role, --app, or --binding-id to choose one. Matching bindings: ${matchingIds}`,
     );
   }
 
   throw new UsageError(
-    `Role binding for ${userDescription}${roleDescription} is ambiguous. Matching binding IDs: ${matchingIds}`,
+    `Role binding for ${userDescription}${roleDescription} is ambiguous. Pass --app or --binding-id to choose one. Matching bindings: ${matchingIds}`,
   );
+}
+
+/** `team` for a team-wide binding, `app <name>` for an app binding. */
+function describeBindingScope(binding: RoleBinding): string {
+  return binding.app === null
+    ? "team"
+    : `app ${binding.app.name ?? binding.app.id}`;
+}
+
+function appSelectorMatches(
+  roleBinding: RoleBinding,
+  app: MemberAppSelector,
+): boolean {
+  if (roleBinding.app === null) {
+    return false;
+  }
+
+  return app.appId !== undefined
+    ? roleBinding.app.id === app.appId
+    : roleBinding.app.name === app.appName;
+}
+
+export const APP_SCOPE_UNSUPPORTED_MESSAGE =
+  "This server does not support roles on one app (server too old), so --app would grant the role on the whole team. Upgrade the server to use --app or --app-id.";
+
+/**
+ * The app id a role is granted on; null grants it team-wide. A server older
+ * than app-scoped roles ignores `app_id` and grants team-wide, which for
+ * `member provision` would mint a token for every app, so the CLI asks first:
+ * only a server that reports `apps` in the caller's team access knows app
+ * scope. Nothing is granted when it does not.
+ */
+async function resolveMemberAppId(
+  app: MemberAppSelector | undefined,
+  teamId: string,
+  command: { serverUrl: string; token?: string },
+  deps: CommandDeps,
+): Promise<string | null> {
+  if (app === undefined) {
+    return null;
+  }
+
+  const access = await withRequiredServerRoute(
+    authenticatedRequest(deps, {
+      init: { method: "GET" },
+      serverUrl: command.serverUrl,
+      token: command.token,
+      url: buildApiUrl(
+        command.serverUrl,
+        `/v1/teams/${encodeURIComponent(teamId)}/access`,
+      ),
+    }),
+    APP_SCOPE_UNSUPPORTED_MESSAGE,
+    command.serverUrl,
+  );
+  if (!isRecord(access) || !isRecord(access.access) || !Array.isArray(access.access.apps)) {
+    throw new UsageError(APP_SCOPE_UNSUPPORTED_MESSAGE);
+  }
+
+  return app.appId !== undefined
+    ? app.appId
+    : resolveAppId(
+        { appName: app.appName, teamId },
+        command.serverUrl,
+        command.token,
+        deps,
+      );
+}
+
+/**
+ * After a grant with `--app`: the binding or invitation the server answered
+ * with must be on that app. The access check above makes a team-wide answer
+ * unexpected; if one comes anyway, say so instead of reporting success.
+ */
+function assertGrantedOnApp(result: unknown, appId: string | null): unknown {
+  if (appId === null || !isRecord(result)) {
+    return result;
+  }
+
+  const granted = isRecord(result.role_binding)
+    ? result.role_binding
+    : isRecord(result.invitation)
+      ? result.invitation
+      : undefined;
+  const grantedAppId =
+    granted !== undefined && isRecord(granted.app) ? granted.app.id : undefined;
+
+  if (granted !== undefined && grantedAppId !== appId) {
+    const id = typeof granted.id === "string" ? granted.id : "unknown";
+    throw new UsageError(
+      `The server did not limit the grant to app "${appId}" (${isRecord(result.role_binding) ? `role binding ${id}` : `invitation ${id}`}). Review it with \`cmpatch member list\` and remove it if it is team-wide.`,
+    );
+  }
+
+  return result;
+}
+
+function appIdRequestBody(appId: string | null): { app_id?: string } {
+  return appId === null ? {} : { app_id: appId };
 }
 
 async function listRoleBindings(
@@ -610,6 +734,7 @@ function parseRoleBindingListResponse(response: unknown): RoleBinding[] {
     }
 
     return {
+      app: parseBindingApp(roleBinding.app),
       id: roleBinding.id,
       role: {
         ...(typeof roleBinding.role.id === "string"
@@ -630,6 +755,18 @@ function parseRoleBindingListResponse(response: unknown): RoleBinding[] {
   });
 }
 
+/** An older server sends no `app`: every binding it lists is team-wide. */
+function parseBindingApp(value: unknown): RoleBinding["app"] {
+  if (!isRecord(value) || typeof value.id !== "string") {
+    return null;
+  }
+
+  return {
+    id: value.id,
+    ...(typeof value.name === "string" ? { name: value.name } : {}),
+  };
+}
+
 /**
  * `member add` in text: what the server says the call did. `created` is the
  * server's answer; without it (an older server) the sentence states the
@@ -644,15 +781,15 @@ export function summarizeMemberAdd(result: unknown): ActionSummary | null {
   if (result.created === true) {
     return {
       hint: "Run `cmpatch member list` to see the team.",
-      summary: `Added ${binding.member} as ${binding.role}`,
+      summary: `Added ${binding.member} as ${binding.role}${binding.where}`,
     };
   }
 
   if (result.created === false) {
-    return { summary: `${binding.member} already has the ${binding.role} role; nothing changed` };
+    return { summary: `${binding.member} already has the ${binding.role} role${binding.where}; nothing changed` };
   }
 
-  return { summary: `${binding.member} has the ${binding.role} role` };
+  return { summary: `${binding.member} has the ${binding.role} role${binding.where}` };
 }
 
 /**
@@ -680,16 +817,18 @@ export function summarizeMemberInvite(result: unknown): ActionSummary | null {
       return null;
     }
 
+    const where = describeSummaryApp(invitation?.app);
+
     const hint = "Access starts at their next sign-in. Run `cmpatch member invite-list` to see pending invitations.";
     if (created === true) {
-      return { hint, summary: `Invited ${target} as ${role}` };
+      return { hint, summary: `Invited ${target} as ${role}${where}` };
     }
 
     if (created === false) {
-      return { hint, summary: `${target} already has a pending invitation as ${role}; nothing changed` };
+      return { hint, summary: `${target} already has a pending invitation as ${role}${where}; nothing changed` };
     }
 
-    return { hint, summary: `${target} has a pending invitation as ${role}` };
+    return { hint, summary: `${target} has a pending invitation as ${role}${where}` };
   }
 
   const binding = readBindingSummary(result.role_binding);
@@ -698,20 +837,38 @@ export function summarizeMemberInvite(result: unknown): ActionSummary | null {
   }
 
   if (result.outcome === "already_granted" || created === false) {
-    return { summary: `${binding.member} already has the ${binding.role} role; nothing changed` };
+    return { summary: `${binding.member} already has the ${binding.role} role${binding.where}; nothing changed` };
   }
 
   if (result.outcome === "accepted_existing_user" && created === true) {
     return {
       hint: "Run `cmpatch member list` to see the team.",
-      summary: `${binding.member} has an account, so the ${binding.role} role was granted at once`,
+      summary: `${binding.member} has an account, so the ${binding.role} role${binding.where} was granted at once`,
     };
   }
 
-  return { summary: `${binding.member} has the ${binding.role} role` };
+  return { summary: `${binding.member} has the ${binding.role} role${binding.where}` };
 }
 
-function readBindingSummary(value: unknown): { member: string; role: string } | null {
+/** ` on app <name>` for an app binding or invitation; empty for team-wide. */
+function describeSummaryApp(app: unknown): string {
+  if (!isRecord(app)) {
+    return "";
+  }
+
+  const name =
+    typeof app.name === "string"
+      ? app.name
+      : typeof app.id === "string"
+        ? app.id
+        : undefined;
+
+  return name === undefined ? "" : ` on app ${name}`;
+}
+
+function readBindingSummary(
+  value: unknown,
+): { member: string; role: string; where: string } | null {
   if (!isRecord(value) || !isRecord(value.user) || !isRecord(value.role)) {
     return null;
   }
@@ -724,5 +881,7 @@ function readBindingSummary(value: unknown): { member: string; role: string } | 
         : undefined;
   const role = typeof value.role.key === "string" ? value.role.key : undefined;
 
-  return member === undefined || role === undefined ? null : { member, role };
+  return member === undefined || role === undefined
+    ? null
+    : { member, role, where: describeSummaryApp(value.app) };
 }

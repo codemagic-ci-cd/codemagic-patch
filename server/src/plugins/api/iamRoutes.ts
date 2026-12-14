@@ -172,7 +172,7 @@ export function registerIamRoutes(
             resourceId: result.roleBinding.id,
             resourceType: "role_binding",
             result: "success",
-            teamId: result.roleBinding.scope.id,
+            teamId: result.roleBinding.teamId,
           },
         );
       }
@@ -239,7 +239,7 @@ export function registerIamRoutes(
             resourceId: result.user.id,
             resourceType: "user",
             result: "success",
-            teamId: result.roleBinding.scope.id,
+            teamId: result.roleBinding.teamId,
           },
         );
       }
@@ -458,7 +458,7 @@ export function registerIamRoutes(
       "iam.manage",
       () =>
         options.authorizationService!.resolveTeamScope(
-          existing.roleBinding.scope.id,
+          existing.roleBinding.teamId,
         ),
       createRoleBindingNotFoundProblem(),
       createRoleBindingNotFoundProblem(),
@@ -485,7 +485,7 @@ export function registerIamRoutes(
           resourceId: result.roleBinding.id,
           resourceType: "role_binding",
           result: "success",
-          teamId: result.roleBinding.scope.id,
+          teamId: result.roleBinding.teamId,
         },
       );
     }
@@ -526,7 +526,7 @@ export function registerIamRoutes(
         "iam.manage",
         () =>
           options.authorizationService!.resolveTeamScope(
-            existing.roleBinding.scope.id,
+            existing.roleBinding.teamId,
           ),
         createRoleBindingNotFoundProblem(),
         createRoleBindingNotFoundProblem(),
@@ -552,7 +552,7 @@ export function registerIamRoutes(
             resourceId: result.roleBinding.id,
             resourceType: "role_binding",
             result: "success",
-            teamId: result.roleBinding.scope.id,
+            teamId: result.roleBinding.teamId,
           },
         );
       }

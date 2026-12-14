@@ -22,11 +22,11 @@ For planned work, see the [Roadmap](/docs/roadmap).
 
 | Surface | Notes | Latest | Upgrade |
 | --- | --- | --- | --- |
-| React Native SDK | [React Native](/docs/releases/react-native) | 0.9.0 | `npm install @codemagic/react-native-patch@latest` |
-| CLI (`cmpatch`) | [CLI](/docs/releases/cli) | 0.13.0 | `npm install -g @codemagic/patch-cli@latest` |
-| Server and dashboard | [Server](/docs/releases/server) | 0.13.0 | [`cmpatch selfhost upgrade`](/docs/reference/cli-reference#self-hosting) |
-| Capacitor SDK | [Capacitor SDK](/docs/releases/capacitor-sdk) | 0.2.0 | `npm install @codemagic/capacitor-patch@latest` |
-| CLI for Capacitor (`cmpatch-capacitor`) | [CLI for Capacitor](/docs/releases/capacitor-cli) | 0.6.0 | `npm install -g @codemagic/capacitor-patch-cli@latest` |
+| React Native SDK | [React Native](/docs/releases/react-native) | 0.9.1 | `npm install @codemagic/react-native-patch@latest` |
+| CLI (`cmpatch`) | [CLI](/docs/releases/cli) | 0.14.0 | `npm install -g @codemagic/patch-cli@latest` |
+| Server and dashboard | [Server](/docs/releases/server) | 0.14.0 | [`cmpatch selfhost upgrade`](/docs/reference/cli-reference#self-hosting) |
+| Capacitor SDK | [Capacitor SDK](/docs/releases/capacitor-sdk) | 0.2.1 | `npm install @codemagic/capacitor-patch@latest` |
+| CLI for Capacitor (`cmpatch-capacitor`) | [CLI for Capacitor](/docs/releases/capacitor-cli) | 0.7.0 | `npm install -g @codemagic/capacitor-patch-cli@latest` |
 
 ## Compatibility {#upgrade-order-and-compatibility}
 
@@ -34,6 +34,45 @@ A newer server works with older SDKs and CLIs, so apps on an older SDK keep
 working after you upgrade the server. The reverse is not guaranteed.
 
 ## What shipped
+
+### 14th December 2026
+
+- **Server [0.14.0](/docs/releases/server#v0-14-0)**
+  - Adds app-scoped `viewer` and `developer` role bindings and invitations so
+    members and CI service accounts can be limited to one app, managed on the
+    dashboard Members page or with `cmpatch member add`, `invite`, and
+    `provision --app`
+  - Adds protected deployments and the `deployment.manage` permission so team
+    `developer` accounts can create, rename, and delete unprotected deployments
+    (such as per-pull-request deployments), while `Staging`, `Production`,
+    existing deployments, and `--protected` deployments stay restricted to
+    admins and owners (`403 deployment-protected`)
+  - Fixes Bitbucket Cloud and GitLab invitation acceptance to match any
+    confirmed email address on the account, matching GitHub
+- **CLI [0.14.0](/docs/releases/cli#v0-14-0)**
+  - Interactive `cmpatch init` and `cmpatch login` prompt to choose between the
+    hosted service and a self-hosted server when no server URL is configured
+  - Prints a one-line notice on stderr when a self-hosted server has a newer
+    release available (requires server 0.14.0; disable with
+    `CMPATCH_NO_UPDATE_CHECK=1` or server-side `SERVER_UPDATE_CHECK=false`)
+- **React Native SDK [0.9.1](/docs/releases/react-native#v0-9-1)**
+  - Reports one `Failed` metric event on the third consecutive retryable
+    download failure per release and device instead of every transient drop,
+    while keeping immediate app errors and non-retryable failure reporting
+    unchanged
+  - Verified on React Native 0.89.0 on Android and iOS
+- **Capacitor SDK [0.2.1](/docs/releases/capacitor-sdk#v0-2-1)**
+  - Reports one `Failed` metric event on the third consecutive retryable
+    download failure per release and device instead of every transient drop,
+    while keeping immediate app errors and non-retryable failure reporting
+    unchanged
+- **CLI for Capacitor [0.7.0](/docs/releases/capacitor-cli#v0-7-0)**
+  - Interactive `cmpatch-capacitor login` prompts to choose between the hosted
+    service and a self-hosted server when no server URL is configured, saving
+    the chosen URL as the default
+  - Adds `deployment create --protected` and prints a one-line notice on stderr
+    when a self-hosted server has a newer release available. Requires server
+    0.14.0
 
 ### 7th December 2026
 

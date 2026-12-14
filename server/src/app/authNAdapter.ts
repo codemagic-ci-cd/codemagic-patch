@@ -13,7 +13,7 @@ export interface OAuthProviderIdentity {
   displayName: string | null;
   emailVerified: boolean;
   /**
-   * Provider-verified addresses available at this sign-in. When set (GitHub),
+   * Provider-verified addresses available at this sign-in. When set,
    * invite-only registration and invitation fulfillment match any of them.
    * Omitted providers fall back to `email` alone.
    */

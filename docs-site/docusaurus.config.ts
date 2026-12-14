@@ -11,12 +11,12 @@ const enablePlausible = siteUrl === "https://patch.codemagic.io";
 const llmsIndex = {
   title: "Codemagic Patch documentation",
   description:
-    "Self-hosted OTA updates for React Native and Capacitor (optional Codemagic hosting): setup, SDK, cmpatch CLI, and operations.",
+    "OTA updates for React Native and Capacitor: setup, SDK, cmpatch CLI, and operations.",
 };
 
 const config: Config = {
   title: "Codemagic Patch",
-  tagline: "Self-hosted OTA updates for React Native and Capacitor",
+  tagline: "OTA updates for React Native and Capacitor",
   favicon: "img/favicon.svg",
 
   url: siteUrl,

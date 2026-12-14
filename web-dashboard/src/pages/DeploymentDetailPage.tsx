@@ -76,6 +76,7 @@ import {
 import { TeamAccessErrorNotice } from "../rbac/TeamAccessErrorNotice";
 import { useTeamRole } from "../rbac/useTeamRole";
 import { AutoDisableSettings } from "./deployment/AutoDisableSettings";
+import { ProtectedSetting } from "./deployment/ProtectedSetting";
 import { BinaryVersionsCard } from "./deployment/BinaryVersionsCard";
 import { MonthlyActiveDevicesCard } from "./deployment/MonthlyActiveDevicesCard";
 import { OverviewCard } from "./deployment/OverviewCard";
@@ -214,7 +215,7 @@ function DeploymentDetail({
   deployment: Deployment;
 }) {
   const queryClient = useQueryClient();
-  const { can, resolved: roleResolved } = useTeamRole(teamId);
+  const { can, resolved: roleResolved } = useTeamRole(teamId, appId);
   // Resolves release authors (createdBy, an opaque user id) to member names
   // where the role bindings are readable; falls back to a shortened id.
   const resolveUser = useUserLabel(teamId);
@@ -431,6 +432,11 @@ function DeploymentDetail({
               framework={framework}
             />
             <AutoDisableSettings
+              canManage={canManage}
+              deployment={deployment}
+              manageTip={manageTip}
+            />
+            <ProtectedSetting
               canManage={canManage}
               deployment={deployment}
               manageTip={manageTip}

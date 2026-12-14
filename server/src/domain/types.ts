@@ -94,6 +94,7 @@ export type ControlPlaneAction =
   | "app.create"
   | "app.manage"
   | "app.read"
+  | "deployment.manage"
   | "release.view"
   | "release.deploy"
   | "iam.manage"
@@ -120,11 +121,15 @@ export type AuthorizationResourceScope =
     }
   | {
       type: "deployment";
+      /** The deployment's app: an app-scoped role binding on it counts. */
+      appId: AppId;
       deploymentId: DeploymentId;
       teamId: TeamId;
     }
   | {
       type: "release";
+      /** The release's app: an app-scoped role binding on it counts. */
+      appId: AppId;
       releaseId: ReleaseId;
       teamId: TeamId;
     };
@@ -204,6 +209,8 @@ export interface RoleBindingRestriction {
 export interface TeamInvitation {
   id: TeamInvitationId;
   teamId: TeamId;
+  /** The one app of the team the invitation grants its role on; null: the team. */
+  appId: AppId | null;
   // Exactly one target: an email claim, or a GitHub OAuth identity
   // (`oauthProvider`/`oauthSubject`, resolved from `githubHandle` at invite
   // time). Enforced by chk_team_invitation_target.
@@ -269,6 +276,8 @@ export interface Deployment {
   requirePromotion: boolean;
   /** When true, create and promote require a service account owned by this deployment's team. */
   requireServiceAccount: boolean;
+  /** When true, renaming or deleting the deployment needs `app.manage`, not only `deployment.manage`. */
+  protected: boolean;
   createdAt: Date;
   updatedAt: Date;
 }

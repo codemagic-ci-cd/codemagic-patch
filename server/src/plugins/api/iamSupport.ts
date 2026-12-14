@@ -127,6 +127,7 @@ export function parseIamRoleBindingCreateInput(
   | {
       kind: "success";
       value: {
+        appId: string | null;
         createdBy: string;
         roleId: string;
         teamId: string;
@@ -211,9 +212,15 @@ export function parseIamRoleBindingCreateInput(
     };
   }
 
+  const appId = parseIamAppId(body);
+  if (appId.kind === "error") {
+    return appId;
+  }
+
   return {
     kind: "success",
     value: {
+      appId: appId.value,
       createdBy,
       roleId,
       teamId,
@@ -288,6 +295,7 @@ export function parseIamInvitationCreateInput(
   | {
       kind: "success";
       value: {
+        appId: string | null;
         createdBy: string;
         expiresInDays: number | null;
         roleId: string;
@@ -356,9 +364,15 @@ export function parseIamInvitationCreateInput(
     };
   }
 
+  const appId = parseIamAppId(body);
+  if (appId.kind === "error") {
+    return appId;
+  }
+
   return {
     kind: "success",
     value: {
+      appId: appId.value,
       createdBy,
       expiresInDays: expiresInDays.value,
       roleId,
@@ -447,6 +461,7 @@ export function parseIamUserProvisionInput(
   | {
       kind: "success";
       value: {
+        appId: string | null;
         createdBy: string;
         displayName: string | null;
         email: string;
@@ -539,9 +554,15 @@ export function parseIamUserProvisionInput(
     };
   }
 
+  const appId = parseIamAppId(body);
+  if (appId.kind === "error") {
+    return appId;
+  }
+
   return {
     kind: "success",
     value: {
+      appId: appId.value,
       createdBy,
       displayName: displayName.value,
       email,
@@ -593,6 +614,22 @@ export function prepareIamUserProvisionResponse(
 
   if (result.outcome === "session_revoked") {
     const problem = createSessionRevokedProblem();
+    return {
+      body: problem,
+      status: problem.status,
+    };
+  }
+
+  if (result.outcome === "app_scope_role_not_supported") {
+    const problem = createAppScopeRoleNotSupportedProblem();
+    return {
+      body: problem,
+      status: problem.status,
+    };
+  }
+
+  if (result.outcome === "not_found" && result.reason === "app_not_found") {
+    const problem = createGrantAppNotFoundProblem();
     return {
       body: problem,
       status: problem.status,
@@ -800,6 +837,22 @@ export function prepareIamRoleBindingCreateResponse(
     };
   }
 
+  if (result.outcome === "app_scope_role_not_supported") {
+    const problem = createAppScopeRoleNotSupportedProblem();
+    return {
+      body: problem,
+      status: problem.status,
+    };
+  }
+
+  if (result.outcome === "not_found" && result.reason === "app_not_found") {
+    const problem = createGrantAppNotFoundProblem();
+    return {
+      body: problem,
+      status: problem.status,
+    };
+  }
+
   if (result.outcome === "role_not_supported") {
     const problem = createProblem({
       detail: "role is not supported for team role binding grants",
@@ -910,6 +963,14 @@ export function prepareIamRoleBindingUpdateResponse(
     };
   }
 
+  if (result.outcome === "app_scope_role_not_supported") {
+    const problem = createAppScopeRoleNotSupportedProblem();
+    return {
+      body: problem,
+      status: problem.status,
+    };
+  }
+
   if (result.outcome === "role_not_supported") {
     const problem = createProblem({
       detail: "role is not supported for team role binding updates",
@@ -977,7 +1038,7 @@ export async function writeIamInvitationAuditEvents(
       resourceId: result.roleBinding.id,
       resourceType: "role_binding",
       result: "success",
-      teamId: result.roleBinding.scope.id,
+      teamId: result.roleBinding.teamId,
     });
   }
 }
@@ -1043,6 +1104,22 @@ export function prepareIamInvitationCreateResponse(
 
   if (result.outcome === "service_account_other_team") {
     const problem = createServiceAccountOtherTeamProblem();
+    return {
+      body: problem,
+      status: problem.status,
+    };
+  }
+
+  if (result.outcome === "app_scope_role_not_supported") {
+    const problem = createAppScopeRoleNotSupportedProblem();
+    return {
+      body: problem,
+      status: problem.status,
+    };
+  }
+
+  if (result.outcome === "not_found" && result.reason === "app_not_found") {
+    const problem = createGrantAppNotFoundProblem();
     return {
       body: problem,
       status: problem.status,
@@ -1224,6 +1301,54 @@ function parseOptionalPositiveInteger(
     kind: "success",
     value,
   };
+}
+
+/**
+ * The optional `app_id` of a grant: the one app of `team_id` the role is
+ * granted on. Absent or null grants the role on the whole team.
+ */
+function parseIamAppId(body: Record<string, unknown>):
+  | { kind: "error"; problem: ProblemDetails }
+  | { kind: "success"; value: string | null } {
+  const appId = parseOptionalTrimmedString(body.app_id);
+  if (appId.kind === "error") {
+    return {
+      kind: "error",
+      problem: singleFieldValidationProblem(
+        "app_id must be a non-empty string when provided",
+        "app_id",
+        typeof body.app_id === "string" ? "required" : "invalid_type",
+      ),
+    };
+  }
+
+  return appId;
+}
+
+/** `400 role-not-supported` for a team-level role granted on one app. */
+function createAppScopeRoleNotSupportedProblem(): ProblemDetails {
+  return createProblem({
+    detail:
+      "only the viewer and developer roles can be granted on one app; grant other roles on the team",
+    extensions: {
+      reason: "app_scope_role",
+    },
+    status: 400,
+    typeSuffix: "role-not-supported",
+  });
+}
+
+/** `404 not-found` for an `app_id` that is not one of the team's apps. */
+function createGrantAppNotFoundProblem(): ProblemDetails {
+  return createProblem({
+    detail: "app was not found in this team",
+    extensions: {
+      outcome: "not_found",
+      reason: "app_not_found",
+    },
+    status: 404,
+    typeSuffix: "not-found",
+  });
 }
 
 function parseOptionalTrimmedString(value: unknown):

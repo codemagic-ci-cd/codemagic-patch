@@ -6,6 +6,13 @@ import {
   HttpProblemError,
   ServerFeatureUnavailableError,
 } from "../problem-details";
+import {
+  deploymentHasProtectedField,
+  PROTECTED_UNSUPPORTED_FALSE_WARNING,
+  PROTECTED_UNSUPPORTED_IGNORED_MESSAGE,
+  PROTECTED_UNSUPPORTED_NO_CHANGE_MESSAGE,
+  protectedUnsupportedError,
+} from "./deploymentProtection";
 import { resolveAppId } from "./resolveNames";
 import { buildApiUrl, type CommandDeps } from "./shared";
 
@@ -46,8 +53,13 @@ export async function executeDeploymentCreate(
     );
   }
 
+  if (command.protected === true) {
+    await assertServerSupportsProtectedForCreate(appId, command, deps);
+  }
+
   const body: {
     name: string;
+    protected?: boolean;
     require_promotion?: boolean;
     require_service_account?: boolean;
   } = {
@@ -58,6 +70,9 @@ export async function executeDeploymentCreate(
   }
   if (command.requireServiceAccount !== undefined) {
     body.require_service_account = command.requireServiceAccount;
+  }
+  if (command.protected !== undefined) {
+    body.protected = command.protected;
   }
 
   const response = await authenticatedRequest(deps, {
@@ -77,6 +92,7 @@ export async function executeDeploymentCreate(
     ),
   });
 
+  const warnings: Array<{ code: string; detail: string }> = [];
   if (hasGateFlags && isMissingRequestedGateFields(response, command)) {
     if (enablesGate) {
       throw releaseGatesUnsupportedError(
@@ -84,22 +100,64 @@ export async function executeDeploymentCreate(
         RELEASE_GATES_UNSUPPORTED_CREATE_IGNORED_MESSAGE,
       );
     }
-    if (isRecord(response)) {
-      const existing = Array.isArray(response.warnings) ? response.warnings : [];
-      return {
-        ...response,
-        warnings: [
-          ...existing,
-          {
-            code: "release-gates-unsupported",
-            detail: RELEASE_GATES_UNSUPPORTED_FALSE_WARNING,
-          },
-        ],
-      };
+    warnings.push({
+      code: "release-gates-unsupported",
+      detail: RELEASE_GATES_UNSUPPORTED_FALSE_WARNING,
+    });
+  }
+
+  const created = isRecord(response) ? response.deployment : undefined;
+  if (
+    command.protected !== undefined &&
+    isRecord(created) &&
+    !deploymentHasProtectedField(created)
+  ) {
+    if (command.protected) {
+      throw protectedUnsupportedError(
+        command.serverUrl,
+        PROTECTED_UNSUPPORTED_IGNORED_MESSAGE,
+      );
     }
+    warnings.push(PROTECTED_UNSUPPORTED_FALSE_WARNING);
+  }
+
+  if (warnings.length > 0 && isRecord(response)) {
+    const existing = Array.isArray(response.warnings) ? response.warnings : [];
+    return { ...response, warnings: [...existing, ...warnings] };
   }
 
   return response;
+}
+
+/**
+ * Refuses `--protected` before the POST when the app's deployments come back
+ * without `protected`. An app with no deployments proves nothing; the check
+ * on the created deployment covers that case.
+ */
+async function assertServerSupportsProtectedForCreate(
+  appId: string,
+  command: DeploymentCreateCommand,
+  deps: CommandDeps,
+): Promise<void> {
+  const listed = await authenticatedRequest(deps, {
+    init: { method: "GET" },
+    serverUrl: command.serverUrl,
+    token: command.token,
+    url: buildApiUrl(
+      command.serverUrl,
+      `/v1/apps/${encodeURIComponent(appId)}/deployments`,
+    ),
+  });
+  const deployments = isRecord(listed) ? listed.deployments : undefined;
+  if (
+    Array.isArray(deployments) &&
+    deployments.some((deployment) => !deploymentHasProtectedField(deployment))
+  ) {
+    throw protectedUnsupportedError(
+      command.serverUrl,
+      PROTECTED_UNSUPPORTED_NO_CHANGE_MESSAGE,
+    );
+  }
 }
 
 async function assertServerSupportsReleaseGatesForCreate(

@@ -193,6 +193,15 @@ enum CodemagicPatchFailure {
     )
   }
 
+  static func isRetryableDownloadError(_ error: Error) -> Bool {
+    let cause = error as NSError
+    if cause.domain == httpDomain {
+      return [408, 429, 502, 503, 504].contains(cause.code)
+    }
+    guard cause.domain == NSURLErrorDomain else { return false }
+    return [NSURLErrorTimedOut, NSURLErrorNotConnectedToInternet, NSURLErrorNetworkConnectionLost].contains(cause.code)
+  }
+
   /**
    The failed response's HTTP status, or `noResponseCode` when the request never
    got one — a `URLSession` transport error, a timeout, a cancelled request.

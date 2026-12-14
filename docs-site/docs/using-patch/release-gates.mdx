@@ -10,7 +10,7 @@ llmsDescription: 'require_promotion and require_service_account — deployment g
 
 # Release gates
 
-Each deployment has two optional guardrails that run after team permissions (`release.deploy`): one requires releases to arrive through `promote`, and the other requires a team service account instead of a personal login or personal token. Both default to `false` (open). Only team admins and owners (`app.manage`) can change them.
+Each deployment has two optional guardrails that run after team permissions (`release.deploy`): one requires releases to arrive through `promote`, and the other requires a team service account instead of a personal login or personal token. Both default to `false` (open). Only team admins and owners (`app.manage`) can change them on an existing deployment; a developer who creates a deployment can turn them on at creation.
 
 ## Choose a workflow
 
@@ -61,14 +61,22 @@ cmpatch deployment setting --app MyApp-iOS --deployment Production \
   --require-promotion=true --require-service-account=true
 ```
 
-You can also pass `--require-promotion` and `--require-service-account` when creating a deployment:
+You can also pass `--require-promotion` and `--require-service-account` when creating a deployment. Add `--protected` so that only admins can rename or delete it:
 
 ```bash
-cmpatch deployment create --app MyApp-iOS --name Production \
-  --require-promotion --require-service-account
+cmpatch deployment create --app MyApp-iOS --name Production-EU \
+  --require-promotion --require-service-account --protected
 ```
 
-`cmpatch deployment list` (and `cmpatch-capacitor deployment list`) shows active guardrails in the `PROTECTION` column (`promotion`, `service account`, or blank when unprotected). Viewing or changing release gates is not yet available in the web dashboard or `cmpatch-capacitor` (`deployment setting` and `deployment create` gate flags); use `cmpatch deployment setting` or `PATCH /v1/deployments/:id`.
+`cmpatch deployment list` (and `cmpatch-capacitor deployment list`) shows the deployment's protection and active guardrails in the `PROTECTION` column (`protected`, `promotion`, `service account`, or blank when none is set). Viewing or changing release gates is not yet available in the web dashboard or `cmpatch-capacitor` (`deployment setting` and `deployment create` gate flags); use `cmpatch deployment setting` or `PATCH /v1/deployments/:id`.
+
+## Protected deployments
+
+A protected deployment can be renamed or deleted only by a team admin or owner. Developers, including `developer` CI service accounts, can create deployments and remove the unprotected ones (see [Per-pull-request deployments](/docs/using-patch/ci-integration#per-pull-request-deployments)). The Staging and Production deployments created with an app start protected; a deployment you create later does not, unless you pass `--protected`. Only an admin or owner can turn protection on or off for an existing deployment, from the deployment page in the dashboard or with:
+
+```bash
+cmpatch deployment setting --app MyApp-iOS --deployment Production --protected=true
+```
 
 ## Service accounts for CI
 

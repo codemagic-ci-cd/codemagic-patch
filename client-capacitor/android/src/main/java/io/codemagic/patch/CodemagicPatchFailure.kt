@@ -13,6 +13,8 @@ import android.content.Context
 import android.os.Build
 import java.io.IOException
 import java.io.InputStream
+import java.net.SocketException
+import java.net.SocketTimeoutException
 
 /**
  * A download or manifest-fetch failure that reached an HTTP response, carrying that
@@ -54,6 +56,27 @@ internal object CodemagicPatchFailure {
      * extract two tags from.
      */
     private const val ERROR_BODY_MAX_BYTES = 4096
+
+    private val retryableDownloadStatuses = setOf("408", "429", "502", "503", "504")
+
+    private class DownloadConnectionLost(
+        cause: SocketException,
+    ) : IOException(cause.message, cause)
+
+    // Only a socket failure reading an established response indicates a lost transfer.
+    // A connection refusal before the response must still be reported immediately.
+    fun readDownloadChunk(
+        input: InputStream,
+        buffer: ByteArray,
+    ): Int =
+        try {
+            input.read(buffer)
+        } catch (error: SocketException) {
+            throw DownloadConnectionLost(error)
+        }
+
+    fun isRetryableDownloadError(error: Throwable): Boolean =
+        error is SocketTimeoutException || error is DownloadConnectionLost || httpStatusCode(error) in retryableDownloadStatuses
 
     /**
      * The failed response's HTTP status, or [NO_RESPONSE_CODE] when the request never

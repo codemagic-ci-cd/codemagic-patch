@@ -1,3 +1,5 @@
+import { observeServerUpdateFetch } from "@codemagic/patch-shared";
+
 import {
   loadStoredCredential,
   removeStoredCredential,
@@ -23,6 +25,7 @@ type RequestInitLike = NonNullable<Parameters<typeof globalThis.fetch>[1]>;
 // auth-only unit tests) need not provide it; when present it enables the
 // idempotent retry policy in `request()` (gated on the `Idempotency-Key` header).
 type AuthenticatedRequestDeps = Pick<CommandDeps, "env" | "fetch"> & {
+  onServerUpdate?: CommandDeps["onServerUpdate"];
   sleep?: CommandDeps["sleep"];
 };
 
@@ -171,9 +174,16 @@ async function performAuthenticatedRequest(
   options: AuthenticatedRequestOptions,
   accessToken: string | undefined,
 ): Promise<unknown> {
+  const fetchImpl =
+    accessToken && deps.onServerUpdate
+      ? observeServerUpdateFetch(deps.fetch, {
+          expectedOrigin: options.serverUrl,
+          onUpdate: deps.onServerUpdate,
+        })
+      : deps.fetch;
   try {
     return await request(
-      deps.fetch,
+      fetchImpl,
       options.url,
       withAuthorizationHeader(options.init, accessToken),
       deps.sleep ? { sleep: deps.sleep } : undefined,

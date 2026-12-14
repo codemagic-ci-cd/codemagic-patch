@@ -3,8 +3,8 @@ import { basename, isAbsolute, relative } from "node:path";
 import type { ConfigCommand, ContextCommand, InitCommand } from "../commandTypes";
 import { APP_FRAMEWORK, teamAppsPath } from "../appFramework";
 import { missingAppPlatformHint } from "../appPlatform";
-import { authenticatedRequest, isAuthenticationFailure } from "../authenticatedRequest";
-import { PRODUCT_NAME, SELFHOST_DOCS_URL } from "../branding";
+import { authenticatedRequest, hasCredentials, isAuthenticationFailure } from "../authenticatedRequest";
+import { HOSTED_SERVER_URL, PRODUCT_NAME, SELFHOST_DOCS_URL } from "../branding";
 import { normalizeServerUrl } from "../credentialStore";
 import { RequestNetworkError } from "../http";
 import {
@@ -380,39 +380,46 @@ async function linkProjectFlow(
     projectRoot,
   );
   let serverUrl: string | undefined;
-  /** Set only by the install handoff, which is the one path that owes a sign-in. */
+  /** Set only by the install handoff. */
   let installed: InstallOutcome | undefined;
+  /** The hosted choice signs in before any team listing. */
+  let useHosted = false;
   if (flags.serverUrl !== undefined) {
     serverUrl = flags.serverUrl;
   } else if (interactive && deps.prompt) {
-    // The branch point, and the only place init knows anything about
-    // self-hosting: the question is where this project's server comes from.
-    // A machine that already knows a server gets it as the first answer, but
-    // the other two stay on the menu — a second project on the same machine
-    // may well need a second server. Installing hands off wholesale to the
-    // wizard and takes back a URL — no install flag, question, or step lives
-    // here.
+    // With no server known anywhere, the first question is hosted or
+    // self-hosted. Hosted is one URL and a sign-in. A machine that already
+    // knows a server skips that question: the remembered address stays the
+    // default on offer, and the menu below is where a second project picks a
+    // second server. Installing hands off wholesale to the wizard and takes
+    // back a URL. No install flag, question, or step lives here.
     const known = effectiveContext.serverUrl;
-    const source = await chooseServerSource(deps, deps.prompt, known, flags.dryRun);
-    switch (source) {
-      case "exit":
-        if (deps.stderr !== undefined) {
-          writeClosing(deps.stderr, "Nothing was changed.");
-        }
-        return renderReadTheDocsFirst();
-      case "install":
-        if (flags.dryRun) {
-          throw new UsageError("A dry run cannot install a server. Use an existing server URL, or run again without --dry-run.");
-        }
-        installed = await installServer(deps);
-        serverUrl = installed.serverUrl ?? undefined;
-        break;
-      case "use-known":
-        serverUrl = known?.value;
-        break;
-      case "enter-url":
-        serverUrl = await askReachableServerUrl(deps, deps.prompt);
-        break;
+    if (known === undefined && (await chooseHosting(deps.prompt)) === "hosted") {
+      serverUrl = HOSTED_SERVER_URL;
+      useHosted = true;
+    }
+    if (serverUrl === undefined) {
+      const source = await chooseServerSource(deps, deps.prompt, known, flags.dryRun);
+      switch (source) {
+        case "exit":
+          if (deps.stderr !== undefined) {
+            writeClosing(deps.stderr, "Nothing was changed.");
+          }
+          return renderReadTheDocsFirst();
+        case "install":
+          if (flags.dryRun) {
+            throw new UsageError("A dry run cannot install a server. Use an existing server URL, or run again without --dry-run.");
+          }
+          installed = await installServer(deps);
+          serverUrl = installed.serverUrl ?? undefined;
+          break;
+        case "use-known":
+          serverUrl = known?.value;
+          break;
+        case "enter-url":
+          serverUrl = await askReachableServerUrl(deps, deps.prompt);
+          break;
+      }
     }
   } else {
     serverUrl = effectiveContext.serverUrl?.value;
@@ -426,6 +433,8 @@ async function linkProjectFlow(
 
   if (installed !== undefined) {
     await signInToNewServer(deps, serverUrl, installed);
+  } else if (useHosted) {
+    await signInToHostedServer(deps, serverUrl, flags);
   }
 
   const autoSelected: string[] = [];
@@ -663,16 +672,39 @@ const SERVER_SOURCE_LABELS: Record<ConfigSource, string> = {
   user: "your CLI settings",
 };
 
+type Hosting = "hosted" | "self-hosted";
+
 /**
- * Where a project gets its server.
+ * The first question, and only when nothing on this machine names a server.
+ * Hosted has one address. Anything else still has to say which server.
+ */
+async function chooseHosting(prompt: PromptFn): Promise<Hosting> {
+  const answer = await prompt({
+    choices: [
+      { title: `Codemagic hosted (${HOSTED_SERVER_URL})`, value: "hosted" },
+      { title: "A server I host myself", value: "self-hosted" },
+    ],
+    message: "Where should this project connect?",
+    type: "select",
+  });
+  const value = Array.isArray(answer) ? answer[0] : answer;
+  return value === "hosted" ? "hosted" : "self-hosted";
+}
+
+/**
+ * Where a self-hosted project gets its server.
+ *
+ * Reached after the user says they host the server themselves, and also when
+ * this machine already knows a server URL (the hosted question is skipped
+ * then).
  *
  * With nothing known there are three answers and no fourth: a URL the user
  * already has, an install performed right here, or a way out that is not an
- * error — someone who wants to read first should not have to type a URL to
+ * error. Someone who wants to read first should not have to type a URL to
  * escape a prompt.
  *
  * With a server already known to this machine the known URL takes the top
- * slot and the exit goes, but entering another URL and installing stay: a
+ * slot and the exit goes, but entering another URL and installing stay. A
  * remembered address is a default, not a decision made for every project on
  * the machine. The note says where the address came from so a stale user
  * default or an env override is recognisable before it is accepted.
@@ -928,6 +960,76 @@ function writeSignInRecovery(deps: CommandDeps, serverUrl: string): void {
   writeLine(
     deps.stderr,
     `\nThe server is installed and ready. Sign in and finish linking the project with:\n  cmpatch login --server-url ${serverUrl}\n  cmpatch init --server-url ${serverUrl}\nIf the OAuth app credentials are wrong, correct them first with:\n  cmpatch selfhost install --repair\n`,
+  );
+}
+
+/**
+ * A browser login persists credentials, so a hosted dry run requires a
+ * prior sign-in or a token supplied by the caller.
+ */
+async function signInToHostedServer(
+  deps: CommandDeps,
+  serverUrl: string,
+  { dryRun, token }: Pick<LinkFlags, "dryRun" | "token">,
+): Promise<void> {
+  if (
+    await hasCredentials(deps, {
+      serverUrl,
+      ...(token !== undefined ? { token } : {}),
+    })
+  ) {
+    return;
+  }
+
+  if (dryRun) {
+    throw new UsageError(
+      `A dry run cannot save a sign-in. Run \`cmpatch login --server-url ${serverUrl}\` first or pass --token, then retry the dry run.`,
+    );
+  }
+
+  // Ctrl-C during the browser wait would otherwise leave no idea what to run
+  // next. The wait animates a spinner, under which the press never becomes a
+  // signal, so this has to be a cleanup hook and not a signal listener.
+  const removeInterruptHook = onInterruptCleanup(async () => {
+    writeHostedSignInRecovery(deps, serverUrl);
+  });
+
+  try {
+    if (deps.stderr !== undefined) {
+      writeNote(deps.stderr, "Signing you in", [serverUrl]);
+    }
+
+    const message = await executeLogin(
+      { kind: "login", nonInteractive: true, serverUrl },
+      deps,
+      {
+        writeAuthorizationInstructions: (instructions) => {
+          if (deps.stderr !== undefined) {
+            writeLine(deps.stderr, instructions);
+          }
+        },
+      },
+    );
+
+    if (deps.stderr !== undefined) {
+      writeLine(deps.stderr, message);
+    }
+  } catch (error) {
+    writeHostedSignInRecovery(deps, serverUrl);
+    throw error;
+  } finally {
+    removeInterruptHook();
+  }
+}
+
+function writeHostedSignInRecovery(deps: CommandDeps, serverUrl: string): void {
+  if (deps.stderr === undefined) {
+    return;
+  }
+
+  writeLine(
+    deps.stderr,
+    `\nSign in and finish linking the project with:\n  cmpatch login --server-url ${serverUrl}\n  cmpatch init --server-url ${serverUrl}\n`,
   );
 }
 

@@ -1,10 +1,12 @@
 /**
- * "A newer CLI is on npm" notice, shared by `cmpatch` and `cmpatch-capacitor`.
+ * Newer-version notices shared by `cmpatch` and `cmpatch-capacitor`:
  *
- * A command never waits on the registry. It prints what an earlier run's check
- * found, and when that answer is stale it starts the next check as a detached
- * process whose result the *following* run reads. The state file is the only
- * thing the two processes share.
+ * - CLI update: a command never waits on npm. It prints what an earlier run's
+ *   check found, and when that answer is stale it starts the next check as a
+ *   detached process whose result the *following* run reads.
+ * - Server update: self-hosted servers announce an available release via
+ *   lightweight response headers on authenticated `/v1/*` routes; the CLI
+ *   observes them during the command and prints a one-line notice at exit.
  *
  * No `node:` imports here: the dashboard bundles this package's index, so the
  * file system and the child process are handed in by each CLI.
@@ -12,14 +14,20 @@
 
 import { isEnabled } from "./envFlags";
 
+export const SERVER_VERSION_HEADER = "x-codemagic-patch-server-version";
+export const SERVER_LATEST_VERSION_HEADER =
+  "x-codemagic-patch-server-latest-version";
+
 const SUCCESS_TTL_MS = 24 * 60 * 60 * 1000;
 const FAILURE_TTL_MS = 60 * 60 * 1000;
 const REQUEST_TIMEOUT_MS = 10_000;
 const REGISTRY_URL = "https://registry.npmjs.org";
 
-// Also what keeps a registry answer, or an edited state file, from putting
-// terminal control characters into the notice.
-const VERSION_PATTERN = /^(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?$/;
+// Strict SemVer 2.0.0: rejects leading zeroes in numeric identifiers and keeps
+// terminal control characters out of notices. Build metadata (+...) is accepted
+// and ignored for precedence.
+const VERSION_PATTERN =
+  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
 
 interface UpdateCheckState {
   checkedAt: number;
@@ -93,8 +101,8 @@ function isNewerVersion(candidate: string, current: string): boolean {
     return a[4] === undefined && b[4] !== undefined;
   }
 
-  const left = a[4].slice(1).split(".");
-  const right = b[4].slice(1).split(".");
+  const left = a[4].split(".");
+  const right = b[4].split(".");
   for (let index = 0; index < Math.min(left.length, right.length); index += 1) {
     const diff = comparePrereleaseIdentifiers(left[index]!, right[index]!);
     if (diff !== 0) {
@@ -150,6 +158,22 @@ export interface UpdateNoticeRun {
   writeState: (text: string) => void;
 }
 
+function isUpdateNoticeSilenced(run: {
+  env: Env;
+  jsonRequested: boolean;
+  stderr: { isTTY?: boolean };
+  stdout: { isTTY?: boolean };
+}): boolean {
+  return (
+    run.stdout.isTTY !== true ||
+    run.stderr.isTTY !== true ||
+    run.jsonRequested ||
+    isEnabled(run.env.CI) ||
+    isEnabled(run.env.CMPATCH_NO_UPDATE_CHECK) ||
+    isEnabled(run.env.NO_UPDATE_NOTIFIER)
+  );
+}
+
 /**
  * Prints the notice an earlier check earned and starts the next check when
  * one is due. Call it after the command's own output. Never throws.
@@ -160,14 +184,7 @@ export interface UpdateNoticeRun {
  * `NO_UPDATE_NOTIFIER` opts out.
  */
 export function notifyOfUpdate(run: UpdateNoticeRun): void {
-  if (
-    run.stdout.isTTY !== true ||
-    run.stderr.isTTY !== true ||
-    run.jsonRequested ||
-    isEnabled(run.env.CI) ||
-    isEnabled(run.env.CMPATCH_NO_UPDATE_CHECK) ||
-    isEnabled(run.env.NO_UPDATE_NOTIFIER)
-  ) {
+  if (isUpdateNoticeSilenced(run)) {
     return;
   }
 
@@ -244,4 +261,147 @@ export async function checkForUpdate(run: UpdateCheckRun): Promise<void> {
 
 function serializeState(state: UpdateCheckState): string {
   return `${JSON.stringify(state)}\n`;
+}
+
+export interface ServerUpdateInfo {
+  latestVersion: string;
+  runningVersion: string;
+}
+
+export interface ServerUpdateNoticeRun {
+  env: Env;
+  /** Trailing sentence telling the user how to upgrade, e.g. a CLI command or docs link. */
+  hint?: string;
+  jsonRequested: boolean;
+  stderr: { isTTY?: boolean; write: (chunk: string) => void };
+  stdout: { isTTY?: boolean };
+  /** Colours the notice; identity when absent. */
+  style?: (line: string) => string;
+  update: ServerUpdateInfo | null;
+}
+
+/**
+ * Reads the server-update headers emitted by a self-hosted server and returns
+ * validated SemVer versions only when `latest` is strictly newer than `running`.
+ */
+export function parseServerUpdateHeaders(headers: {
+  get(name: string): string | null;
+}): ServerUpdateInfo | null {
+  const runningVersion = headers.get(SERVER_VERSION_HEADER)?.trim();
+  const latestVersion = headers.get(SERVER_LATEST_VERSION_HEADER)?.trim();
+  if (
+    runningVersion === undefined ||
+    latestVersion === undefined ||
+    !VERSION_PATTERN.test(runningVersion) ||
+    !VERSION_PATTERN.test(latestVersion) ||
+    !isNewerVersion(latestVersion, runningVersion)
+  ) {
+    return null;
+  }
+  return { latestVersion, runningVersion };
+}
+
+export interface ObserveServerUpdateOptions {
+  /**
+   * URL or origin of the target Patch server. Responses whose final origin
+   * (after redirects, when available) does not match are ignored.
+   */
+  expectedOrigin: string;
+  onUpdate: (update: ServerUpdateInfo) => void;
+}
+
+function parseOrigin(url: string | null): string | null {
+  if (url === null || url.length === 0) {
+    return null;
+  }
+  try {
+    const parsed = new URL(url);
+    return parsed.origin === "null" ? null : parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+function resolveResponseUrl(
+  response: Response | undefined,
+  requestInput: Parameters<typeof globalThis.fetch>[0],
+): string | null {
+  if (typeof response?.url === "string" && response.url.length > 0) {
+    return response.url;
+  }
+  if (typeof requestInput === "string") {
+    return requestInput;
+  }
+  if (requestInput instanceof URL) {
+    return requestInput.href;
+  }
+  if (
+    typeof requestInput === "object" &&
+    requestInput !== null &&
+    typeof requestInput.url === "string"
+  ) {
+    return requestInput.url;
+  }
+  return null;
+}
+
+/**
+ * Wraps `fetch` for authenticated Patch server requests to record valid
+ * server-update headers only when the response comes from `expectedOrigin`.
+ */
+export function observeServerUpdateFetch(
+  fetchImpl: typeof globalThis.fetch,
+  options: ObserveServerUpdateOptions,
+): typeof globalThis.fetch {
+  const expectedOrigin = parseOrigin(options.expectedOrigin);
+  if (expectedOrigin === null) {
+    return fetchImpl;
+  }
+
+  return async (...args) => {
+    const response = await fetchImpl(...args);
+    const actualOrigin = parseOrigin(resolveResponseUrl(response, args[0]));
+    if (actualOrigin !== expectedOrigin) {
+      return response;
+    }
+    const headers = (response as { headers?: { get?: unknown } } | undefined)
+      ?.headers;
+    if (headers && typeof headers.get === "function") {
+      const update = parseServerUpdateHeaders(
+        headers as { get(name: string): string | null },
+      );
+      if (update !== null) {
+        options.onUpdate(update);
+      }
+    }
+    return response;
+  };
+}
+
+/**
+ * Prints a one-line notice to stderr when a self-hosted server announced a
+ * newer release during the command. Follows the same silence rules as
+ * {@link notifyOfUpdate}. Never throws.
+ */
+export function notifyOfServerUpdate(run: ServerUpdateNoticeRun): void {
+  if (isUpdateNoticeSilenced(run) || run.update === null) {
+    return;
+  }
+
+  const { latestVersion, runningVersion } = run.update;
+  if (
+    !VERSION_PATTERN.test(runningVersion) ||
+    !VERSION_PATTERN.test(latestVersion) ||
+    !isNewerVersion(latestVersion, runningVersion)
+  ) {
+    return;
+  }
+
+  try {
+    const suffix = run.hint ? ` ${run.hint}` : "";
+    const line = `A newer Patch server is available: ${runningVersion} → ${latestVersion}.${suffix}`;
+    run.stderr.write(`${run.style?.(line) ?? line}\n`);
+  } catch {
+    // The notice is a courtesy; it never fails the command it follows.
+  }
 }

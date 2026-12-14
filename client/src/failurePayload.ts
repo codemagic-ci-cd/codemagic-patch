@@ -51,6 +51,10 @@ export function commonFailurePayload(): MetricsFailurePayload | undefined {
     : { android_previous_process_exit: exitReason };
 }
 
+export function isRetryableDownloadError(error: unknown): boolean {
+  return readUserInfoString(error, "retryable_download") === "true";
+}
+
 /**
  * Builds the download-failure payload from a rejected native call.
  *

@@ -33,6 +33,8 @@ export function deriveProblemHint(problem: ProblemDetails): string | null {
       return serviceAccountRequiredHint(problem);
     case "binary-version-conflict":
       return problem.reason === "platform_differs" ? otherPlatformHint(problem) : null;
+    case "deployment-protected":
+      return deploymentProtectedHint(problem);
     case "last-owner":
       return "A team keeps at least one owner. Make another member an owner first with `cmpatch member add --email <email> --role owner` (or `cmpatch member update`), then retry.";
     default:
@@ -65,6 +67,11 @@ function serviceAccountRequiredHint(problem: ProblemDetails): string {
     "Run this release from CI using your team's service-account token, or ask a team admin to review the deployment policy.",
     `Check your active identity with \`cmpatch whoami\` and policy with \`cmpatch deployment setting --deployment ${target}\`.`,
   ].join(" ");
+}
+
+function deploymentProtectedHint(problem: ProblemDetails): string {
+  const deploymentId = readString(problem, "deployment_id") ?? "<deployment-id>";
+  return `Renaming or deleting a protected deployment needs a team admin or owner. Ask one to run this, or to unprotect it first with \`cmpatch deployment setting --deployment-id ${deploymentId} --protected=false\`.`;
 }
 
 /** The deployment holds a registered build of the other platform; `--force` does not lift that. */

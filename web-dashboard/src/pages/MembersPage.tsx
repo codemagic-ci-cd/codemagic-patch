@@ -59,6 +59,7 @@ import {
   useRotateServiceAccountToken,
   useUpdateRoleBinding,
 } from "../api/hooks/iam";
+import { useApps } from "../api/hooks/apps";
 import { useWebConfig } from "../api/hooks/webConfig";
 import { LOCAL_DEV_MODE, providerDisplayName } from "../auth/webConfig";
 import { classifyProblem, HttpProblemError } from "../api/problem";
@@ -79,9 +80,11 @@ import type {
   IamUserTokenRotateBody,
   IamUserTokenRotateResponse,
 } from "../api/types";
+import { APP_SCOPED_ROLE_KEYS } from "../model/iam";
 import type {
   RoleBinding,
   RoleDefinition,
+  ScopedApp,
   TeamInvitation,
 } from "../model/iam";
 import { formatDate } from "../model/format";
@@ -313,13 +316,21 @@ function MembersScreen({ teamId }: { teamId: string }) {
         variant="summary"
         destructive
         title="Remove member"
-        description="They immediately lose access to this team's apps and releases."
+        description={
+          pendingRemoval?.app != null
+            ? `They lose this role on ${pendingRemoval.app.name}; other roles they hold stay.`
+            : "They immediately lose access to this team's apps and releases."
+        }
         summary={
           pendingRemoval === null
             ? []
             : [
                 { label: "Member", value: pendingRemoval.user.email },
                 { label: "Role", value: pendingRemoval.role.key },
+                {
+                  label: "Access",
+                  value: pendingRemoval.app?.name ?? "All apps",
+                },
               ]
         }
         confirmLabel="Remove member"
@@ -598,6 +609,7 @@ function MemberTable({
               <tr>
                 <th className={TBL_TH}>User</th>
                 <th className={TBL_TH}>Role</th>
+                <th className={TBL_TH}>Access</th>
                 <th className={TBL_TH}>Status</th>
                 <th className={TBL_TH}>Granted</th>
                 <th className={TBL_TH}>
@@ -635,6 +647,9 @@ function MemberTable({
                           </span>
                         ) : null}
                       </div>
+                    </td>
+                    <td className={TBL_TD}>
+                      <ScopeCell app={row.binding.app} />
                     </td>
                     <td className={TBL_TD}>
                       <span className="text-[13px] text-fg">Active</span>
@@ -695,6 +710,9 @@ function InvitationRow({
         <span>{invitation.role.key}</span>
       </td>
       <td className={TBL_TD}>
+        <ScopeCell app={invitation.app} />
+      </td>
+      <td className={TBL_TD}>
         <div>
           <span className="text-[13px] text-fg">
             {pending ? "Pending" : "Expired"}
@@ -726,6 +744,15 @@ function InvitationRow({
         ) : null}
       </td>
     </tr>
+  );
+}
+
+/** Where a binding or invitation grants its role: the whole team, or one app. */
+function ScopeCell({ app }: { app: ScopedApp | null }) {
+  return app === null ? (
+    <span className="text-fg-3 text-[13px]">All apps</span>
+  ) : (
+    <span className="text-[13px] text-fg">{app.name}</span>
   );
 }
 
@@ -958,6 +985,7 @@ function ChangeRoleDialog({
       title="Change role"
       summary={[
         { label: "Member", value: binding.user.email },
+        { label: "Access", value: binding.app?.name ?? "All apps" },
         {
           label: "Role",
           value: (
@@ -980,7 +1008,7 @@ function ChangeRoleDialog({
       onConfirm={confirm}
     >
       <RoleField
-        roles={rolesQuery.data}
+        roles={rolesForScope(rolesQuery.data, binding.app !== null)}
         isError={rolesQuery.isError}
         value={roleId}
         onChange={(next) => {
@@ -988,6 +1016,7 @@ function ChangeRoleDialog({
           setRoleId(next);
         }}
         disabled={updateBinding.isPending}
+        appScoped={binding.app !== null}
       />
     </ConfirmDialog>
   );
@@ -1054,6 +1083,8 @@ function AddMemberModalContent({
   const [target, setTarget] = useState<AddTarget>("email");
   const [identifier, setIdentifier] = useState(""); // email/user ID, or handle
   const [roleId, setRoleId] = useState<string | null>(null);
+  // "" grants the role on the whole team; an app id limits it to that app.
+  const [appId, setAppId] = useState("");
   const [inviteExpires, setInviteExpires] = useState(""); // 1–90, blank → server default
   const [mintToken, setMintToken] = useState(false);
   const [tokenName, setTokenName] = useState("");
@@ -1075,8 +1106,18 @@ function AddMemberModalContent({
   const idBase = useId();
   const formId = `${idBase}-form`;
 
-  const roles = rolesQuery.data;
-  const selectedRoleId = roleId ?? defaultRoleId(roles);
+  // The apps an admin can limit the grant to (fetched once the modal opens).
+  const appsQuery = useApps(teamId);
+  const appScoped = appId !== "";
+  const scopedAppName = appsQuery.data?.find((app) => app.id === appId)?.name;
+  const roles = rolesForScope(rolesQuery.data, appScoped);
+  // A role picked for the team that an app cannot carry falls back to the
+  // default for the app.
+  const selectedRoleId =
+    roleId !== null && roles?.some((role) => role.id === roleId) === true
+      ? roleId
+      : defaultRoleId(roles);
+  const scopeBody = appScoped ? { appId } : {};
   const githubConfigured =
     webConfigQuery.data?.providers.some(
       (provider) => provider.provider === "github",
@@ -1154,6 +1195,7 @@ function AddMemberModalContent({
     }
     const body: IamInvitationCreateBody = {
       ...invitationTarget,
+      ...scopeBody,
       roleId: roleIdValue,
       teamId,
     };
@@ -1212,17 +1254,17 @@ function AddMemberModalContent({
     const isEmail = trimmed.includes("@");
     // Exactly one selector — values containing @ are emails.
     const body: IamRoleBindingCreateBody = isEmail
-      ? { teamId, roleId: roleIdValue, email: trimmed }
-      : { teamId, roleId: roleIdValue, userId: trimmed };
+      ? { teamId, roleId: roleIdValue, email: trimmed, ...scopeBody }
+      : { teamId, roleId: roleIdValue, userId: trimmed, ...scopeBody };
     addBinding.mutate(body, {
       onSuccess: ({ created, roleBinding: binding }) => {
         if (created === true) {
           toast.success("Member added", {
-            description: `${binding.user.email} is now ${binding.role.key} in this team.`,
+            description: `${binding.user.email} is now ${binding.role.key}${binding.app === null ? " in this team" : ` on ${binding.app.name}`}.`,
           });
         } else if (created === false) {
           toast.info("Already a member", {
-            description: `${binding.user.email} already holds the ${binding.role.key} role.`,
+            description: `${binding.user.email} already holds the ${binding.role.key} role${binding.app === null ? "" : ` on ${binding.app.name}`}.`,
           });
         } else {
           // The server did not say whether this call added the role.
@@ -1263,6 +1305,7 @@ function AddMemberModalContent({
       teamId,
       email: trimmedEmail,
       roleId: roleIdValue,
+      ...scopeBody,
       ...options,
     };
     provisionMember.mutate(body, {
@@ -1459,12 +1502,34 @@ function AddMemberModalContent({
             )}
           </label>
         )}
+        <label className={FIELD}>
+          <span className={FIELD_LABEL}>Access</span>
+          <select
+            className={`${INPUT} ${INPUT_STATE.normal} ${SELECT_EXTRA} select`}
+            value={appId}
+            onChange={(event) => setAppId(event.target.value)}
+            disabled={busy}
+          >
+            <option value="">All apps in the team</option>
+            {(appsQuery.data ?? []).map((app) => (
+              <option key={app.id} value={app.id}>
+                Only {app.name}
+              </option>
+            ))}
+          </select>
+          <span className={FIELD_HINT}>
+            {appScoped
+              ? `Access to ${scopedAppName ?? "this app"} only; they can see the team but no other app. Use this to limit a CI token to one app.`
+              : "Pick one app to limit access (and a CI token) to that app."}
+          </span>
+        </label>
         <RoleField
           roles={roles}
           isError={rolesQuery.isError}
           value={selectedRoleId}
           onChange={setRoleId}
           disabled={busy}
+          appScoped={appScoped}
         />
         {mintToken && target === "email" ? null : (
           <label className={FIELD}>
@@ -1610,12 +1675,15 @@ function RoleField({
   value,
   onChange,
   disabled,
+  appScoped = false,
 }: {
   roles: readonly RoleDefinition[] | undefined;
   isError: boolean;
   value: string | null;
   onChange: (roleId: string) => void;
   disabled: boolean;
+  /** True when the role is granted on one app, which takes viewer or developer. */
+  appScoped?: boolean;
 }) {
   return (
     <label className={FIELD}>
@@ -1642,10 +1710,22 @@ function RoleField({
         )}
       </select>
       <span className={FIELD_HINT}>
-        Roles apply to all apps and deployments.
+        {appScoped
+          ? "On one app: viewer or developer. Team settings and members stay with team roles."
+          : "Roles apply to all apps and deployments."}
       </span>
     </label>
   );
+}
+
+/** The roles that can be granted at this scope: viewer and developer on one app. */
+function rolesForScope(
+  roles: readonly RoleDefinition[] | undefined,
+  appScoped: boolean,
+): readonly RoleDefinition[] | undefined {
+  return appScoped
+    ? roles?.filter((role) => APP_SCOPED_ROLE_KEYS.includes(role.key))
+    : roles;
 }
 
 function defaultRoleId(

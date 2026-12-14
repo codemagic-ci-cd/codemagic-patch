@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { ServerUpdateInfo } from "@codemagic/patch-shared";
 
 import { createTerminalConfirm, type ConfirmFn } from "./confirm";
 import type { StartLoopbackLoginServer } from "./loopbackLoginServer";
@@ -21,6 +22,8 @@ export interface CliDeps {
   fetch: typeof globalThis.fetch;
   /** The clock `release inspect --wait` measures its timeout against. */
   now: () => number;
+  /** Receives validated server-update headers from authenticated Patch requests. */
+  onServerUpdate?: (update: ServerUpdateInfo) => void;
   /**
    * Best-effort default-browser launch for `login`; resolves false (never
    * throws) when nothing could be opened. Injected so tests stay spawn-free.

@@ -1,0 +1,57 @@
+---
+slug: /hosted-quickstart
+title: Hosted quickstart
+description: >-
+  Point the CLI at Codemagic-hosted Patch, run init, and wire your app.
+llmsDescription: >-
+  Codemagic-hosted Patch: cmpatch login --server-url, then cmpatch init (or
+  cmpatch-capacitor login and native setup for Capacitor). No self-host install.
+---
+
+import SdkTabs from '@site/src/components/SdkTabs';
+import TabItem from '@theme/TabItem';
+
+# Hosted quickstart
+
+<SdkTabs>
+  <TabItem value="react-native" label="React Native">
+
+The following set of commands will:
+
+- Install the cmpatch CLI
+- Sign the CLI into your account
+- Create apps and deployments in your account
+- Wire up your app to use the Patch SDK
+
+```bash
+npm install -g @codemagic/patch-cli
+cmpatch login --server-url https://ota.codemagicpatch.dev
+cmpatch init --server-url https://ota.codemagicpatch.dev
+```
+
+You will then need to build a new binary to include this new SDK, after which you can run a test release.
+
+  </TabItem>
+  <TabItem value="capacitor" label="Capacitor">
+
+The following set of commands will:
+
+- Install the `cmpatch-capacitor` CLI and the Patch plugin
+- Sign the CLI into your account
+- Create apps and deployments in your account
+
+```bash
+npm install -g @codemagic/capacitor-patch-cli
+npm install @codemagic/capacitor-patch
+export CODEMAGIC_PATCH_SERVER_URL=https://ota.codemagicpatch.dev
+cmpatch-capacitor login
+cmpatch-capacitor app create --name MyApp-iOS --platform ios
+cmpatch-capacitor app create --name MyApp-Android --platform android
+```
+
+Put the API URL, download base URL, and each platform's Staging key in `capacitor.config.ts`, then run `npx cap sync`. Details: [Native setup](/docs/setup/native-setup-capacitor).
+
+You will then need to build a new binary to include this new SDK, after which you can run a test release.
+
+  </TabItem>
+</SdkTabs>

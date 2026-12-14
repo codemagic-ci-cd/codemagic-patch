@@ -51,6 +51,15 @@ enum CodemagicPatchFailure {
         )
     }
 
+    static func isRetryableDownloadError(_ error: Error) -> Bool {
+        let cause = error as NSError
+        if cause.domain == codemagicPatchHttpErrorDomain {
+            return [408, 429, 502, 503, 504].contains(cause.code)
+        }
+        guard cause.domain == NSURLErrorDomain else { return false }
+        return [NSURLErrorTimedOut, NSURLErrorNotConnectedToInternet, NSURLErrorNetworkConnectionLost].contains(cause.code)
+    }
+
     /// The failed response's HTTP status, or `noResponseCode` when the request never
     /// got one (a transport-level failure, not an HTTP one) — only an error built by
     /// `httpError(status:message:)` carries a real status.

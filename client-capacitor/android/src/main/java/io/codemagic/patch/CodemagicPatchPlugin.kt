@@ -328,6 +328,9 @@ class CodemagicPatchPlugin : Plugin() {
         val data = JSObject()
         data.put(CodemagicPatchFailure.DETAIL_CODE_KEY, CodemagicPatchFailure.httpStatusCode(error))
         data.put(CodemagicPatchFailure.DETAIL_MESSAGE_KEY, error.message ?: "")
+        if (method == "downloadUpdate" && CodemagicPatchFailure.isRetryableDownloadError(error)) {
+            data.put("retryable_download", "true")
+        }
         for ((key, value) in context) {
             data.put(key, value)
         }

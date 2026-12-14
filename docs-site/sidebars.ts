@@ -3,6 +3,7 @@ import type {SidebarsConfig} from '@docusaurus/plugin-content-docs';
 const sidebars: SidebarsConfig = {
   guidesSidebar: [
     'intro',
+    'hosted-quickstart',
     'local-quickstart',
     {
       type: 'category',
@@ -26,16 +27,6 @@ const sidebars: SidebarsConfig = {
       items: [
         {
           type: 'category',
-          label: 'Server',
-          collapsible: false,
-          items: [
-            'setup/install',
-            'setup/infrastructure',
-            'setup/ongoing-maintenance',
-          ],
-        },
-        {
-          type: 'category',
           label: 'App & SDK',
           collapsible: false,
           items: [
@@ -46,6 +37,16 @@ const sidebars: SidebarsConfig = {
             'setup/manual-control',
             'setup/testing',
             'setup/first-release',
+          ],
+        },
+        {
+          type: 'category',
+          label: 'Self-host server',
+          collapsible: false,
+          items: [
+            'setup/install',
+            'setup/infrastructure',
+            'setup/ongoing-maintenance',
           ],
         },
       ],

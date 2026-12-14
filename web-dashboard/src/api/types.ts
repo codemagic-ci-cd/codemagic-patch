@@ -63,10 +63,11 @@ export interface DeploymentCreateBody {
   name: string;
 }
 
-/** `PATCH /v1/deployments/:deploymentId` — at least one of `name` / `auto_disable`. */
+/** `PATCH /v1/deployments/:deploymentId` — at least one of `name` / `auto_disable` / `protected`. */
 export interface DeploymentUpdateBody {
   auto_disable?: Partial<AutoDisablePolicyWire>;
   name?: string;
+  protected?: boolean;
 }
 
 /**
@@ -123,6 +124,8 @@ export interface OAuthRefreshBody {
 export interface IamRoleBindingCreateBody {
   teamId: string;
   roleId: string;
+  /** Grant the role on this app of the team only; absent grants it team-wide. */
+  appId?: string;
   userId?: string;
   email?: string;
 }
@@ -142,6 +145,8 @@ export interface IamInvitationCreateBody {
   email?: string;
   githubHandle?: string;
   roleId: string;
+  /** Invite to this app of the team only; absent invites team-wide. */
+  appId?: string;
   expiresInDays?: number;
 }
 
@@ -150,6 +155,8 @@ export interface IamUserProvisionBody {
   teamId: string;
   email: string;
   roleId: string;
+  /** Limit the account to this app of the team; absent grants team-wide. */
+  appId?: string;
   displayName?: string;
   tokenDisplayName?: string;
   expiresInDays?: number;

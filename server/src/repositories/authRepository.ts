@@ -34,6 +34,7 @@ import {
   type IssuingSession,
   type RevokedCredentialCounts,
 } from "./credentialGeneration";
+import { holdMembership } from "./iamRepository";
 import {
   mapApiTokenRow,
   mapOAuthAccessTokenRow,
@@ -512,7 +513,7 @@ export function createPostgresAuthRepository(
           };
         }
 
-        const membershipCreated = await insertMembershipIfMissing(client, {
+        const membershipCreated = await holdMembership(client, {
           createdAt: input.createdAt,
           id: input.membershipId,
           teamId: team.id,
@@ -1289,9 +1290,9 @@ async function getUserById(
   return result.rows[0] ? mapUserAccountRow(result.rows[0]) : null;
 }
 
-// The invite-only gate is satisfied by a pending invitation matching EITHER a
-// verified provider email (GitHub: any verified; others: the identity email)
-// or the signing-in OAuth identity (handle-based invitations).
+// The invite-only gate is satisfied by a pending invitation matching either a
+// verified provider email from this sign-in or the signing-in OAuth identity
+// (handle-based invitations).
 async function existsPendingTeamInvitationForIdentity(
   pool: Queryable,
   input: {
@@ -1429,23 +1430,6 @@ async function insertMembership(
     `,
     [input.id, input.teamId, input.userId, input.createdAt],
   );
-}
-
-async function insertMembershipIfMissing(
-  pool: Queryable,
-  input: CreateMembershipInput,
-): Promise<boolean> {
-  const result = await pool.query<{ id: string }>(
-    `
-      INSERT INTO membership (id, team_id, user_id, created_at)
-      VALUES ($1, $2, $3, $4)
-      ON CONFLICT (team_id, user_id) DO NOTHING
-      RETURNING id
-    `,
-    [input.id, input.teamId, input.userId, input.createdAt],
-  );
-
-  return result.rows[0] !== undefined;
 }
 
 async function insertTeamRoleBinding(

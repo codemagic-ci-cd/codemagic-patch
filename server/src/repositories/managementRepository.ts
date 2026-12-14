@@ -22,6 +22,7 @@ import {
   type DatabasePool,
 } from "../db";
 import { makeEmbeddedBundleInternalKey } from "../worker/artifactKeys";
+import { removeAppScopedAccess } from "./iamRepository";
 import {
   deleteProvisionalMetricRows,
   lockMetricProvisionalDeployment,
@@ -75,6 +76,7 @@ export interface CreateDeploymentInput {
   deploymentId: DeploymentId;
   deploymentKey: string;
   name: string;
+  protected?: boolean;
   requirePromotion?: boolean;
   requireServiceAccount?: boolean;
 }
@@ -183,8 +185,11 @@ export type UpdateAppResult =
     };
 
 export interface UpdateDeploymentInput {
+  /** False refuses a rename of a protected deployment, checked on the locked row. */
+  allowProtected: boolean;
   autoDisable?: AutoDisablePolicyPatch;
   name?: string;
+  protected?: boolean;
   requirePromotion?: boolean;
   requireServiceAccount?: boolean;
   updatedAt: Date;
@@ -209,7 +214,15 @@ export type UpdateDeploymentResult =
   | {
       outcome: "not_found";
       reason: "deployment_not_found";
-    };
+    }
+  | DeploymentProtectedRefusal;
+
+/** A rename or delete of a protected deployment by a caller without `app.manage`. */
+export interface DeploymentProtectedRefusal {
+  deployment: Deployment;
+  outcome: "protected";
+  reason: "deployment_protected";
+}
 
 export type ClearDeploymentResult =
   | {
@@ -259,6 +272,8 @@ export interface ClearDeploymentOptions {
 }
 
 export interface DeleteDeploymentOptions {
+  /** False refuses to delete a protected deployment, checked on the locked row. */
+  allowProtected: boolean;
   beforeDeleteStaticState?: (
     staticState: DeploymentDeleteStaticState,
   ) => Promise<void>;
@@ -313,7 +328,8 @@ export type DeleteDeploymentResult =
   | {
       outcome: "not_found";
       reason: "deployment_not_found";
-    };
+    }
+  | DeploymentProtectedRefusal;
 
 export type GetTeamResult =
   | {
@@ -387,7 +403,7 @@ export interface ManagementRepository {
   ): Promise<DeleteAppResult>;
   deleteDeployment(
     deploymentId: DeploymentId,
-    options?: DeleteDeploymentOptions,
+    options: DeleteDeploymentOptions,
   ): Promise<DeleteDeploymentResult>;
   getAppById(appId: AppId): Promise<GetAppResult>;
   getDeploymentById(deploymentId: DeploymentId): Promise<GetDeploymentResult>;
@@ -533,11 +549,12 @@ export function createPostgresManagementRepository(
                 team_id,
                 name,
                 deployment_key,
+                protected,
                 created_at,
                 updated_at
               ) VALUES
-                ($1, $2, $3, 'Staging', $4, $5, $5),
-                ($6, $2, $3, 'Production', $7, $5, $5)
+                ($1, $2, $3, 'Staging', $4, true, $5, $5),
+                ($6, $2, $3, 'Production', $7, true, $5, $5)
               RETURNING *
             `,
             [
@@ -613,12 +630,14 @@ export function createPostgresManagementRepository(
                 deployment_key,
                 require_promotion,
                 require_service_account,
+                protected,
                 created_at,
                 updated_at
               ) VALUES (
                 $1, $2, $3, $4, $5,
                 COALESCE($7, false),
                 COALESCE($8, false),
+                COALESCE($9, false),
                 $6, $6
               )
               RETURNING *
@@ -632,6 +651,7 @@ export function createPostgresManagementRepository(
               input.createdAt,
               input.requirePromotion ?? null,
               input.requireServiceAccount ?? null,
+              input.protected ?? null,
             ],
           );
 
@@ -817,6 +837,13 @@ export function createPostgresManagementRepository(
             ),
           );
 
+          // Access granted on the app belonged to the source team.
+          await removeAppScopedAccess(client, {
+            appId,
+            revokedAt: input.updatedAt,
+            teamId: before.team_id as TeamId,
+          });
+
           return {
             app: mapAppRow(requireRow(appResult.rows[0], "app")),
             before: mapAppRow(before),
@@ -854,6 +881,17 @@ export function createPostgresManagementRepository(
 
           const beforeDeployment = mapDeploymentRow(before);
           const nextName = input.name ?? beforeDeployment.name;
+          if (
+            nextName !== beforeDeployment.name &&
+            beforeDeployment.protected &&
+            !input.allowProtected
+          ) {
+            return {
+              deployment: beforeDeployment,
+              outcome: "protected",
+              reason: "deployment_protected",
+            } satisfies UpdateDeploymentResult;
+          }
           const nextAutoDisable =
             input.autoDisable === undefined
               ? beforeDeployment.autoDisable
@@ -881,6 +919,7 @@ export function createPostgresManagementRepository(
                 auto_disable = $3::jsonb,
                 require_promotion = COALESCE($4, require_promotion),
                 require_service_account = COALESCE($5, require_service_account),
+                protected = COALESCE($7, protected),
                 updated_at = $6
               WHERE id = $1
               RETURNING *
@@ -892,6 +931,7 @@ export function createPostgresManagementRepository(
               input.requirePromotion ?? null,
               input.requireServiceAccount ?? null,
               input.updatedAt,
+              input.protected ?? null,
             ],
           );
 
@@ -915,7 +955,7 @@ export function createPostgresManagementRepository(
       }
     },
 
-    async deleteDeployment(deploymentId, options = {}) {
+    async deleteDeployment(deploymentId, options) {
       return withTransaction(pool, async (client) => {
         await waitForMetricFold(client);
         const deploymentResult = await client.query<DeploymentRow>(
@@ -928,6 +968,14 @@ export function createPostgresManagementRepository(
           return {
             outcome: "not_found",
             reason: "deployment_not_found",
+          };
+        }
+
+        if (deploymentRow.protected && !options.allowProtected) {
+          return {
+            deployment: mapDeploymentRow(deploymentRow),
+            outcome: "protected",
+            reason: "deployment_protected",
           };
         }
 
@@ -1036,6 +1084,11 @@ export function createPostgresManagementRepository(
           client,
           deploymentResult.rows.map((deployment) => deployment.id),
         );
+        await removeAppScopedAccess(client, {
+          appId,
+          revokedAt: new Date(),
+          teamId: appRow.team_id as TeamId,
+        });
         // Cascades into `metric_event` and the daily aggregate tables.
         await client.query(
           queryWithTimeout("DELETE FROM app WHERE id = $1", QUERY_TIMEOUT_MS.bulk, [appId]),

@@ -3,7 +3,7 @@ import {
   DEFAULT_GITLAB_OAUTH_BASE_URL,
   defaultGitlabApiBaseUrl,
   fetchGitlabUser,
-  fetchGitlabVerifiedPrimaryEmail,
+  fetchGitlabVerifiedEmails,
   hasGitlabReadUserScope,
 } from "./gitlabApi";
 import {
@@ -120,7 +120,7 @@ export function createGitlabAuthNAdapter(
         return user;
       }
 
-      const email = await fetchGitlabVerifiedPrimaryEmail(
+      const email = await fetchGitlabVerifiedEmails(
         fetchImpl,
         apiBaseUrl,
         accessToken,
@@ -147,6 +147,7 @@ export function createGitlabAuthNAdapter(
           emailVerified: true,
           provider: "gitlab",
           subject: user.subject,
+          verifiedEmails: email.verifiedEmails,
         },
         outcome: "success",
       };

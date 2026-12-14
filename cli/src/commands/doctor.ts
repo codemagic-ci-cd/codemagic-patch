@@ -1,3 +1,4 @@
+import { parseServerUpdateHeaders } from "@codemagic/patch-shared";
 import { teamAppsPath } from "../appFramework";
 import { prepareDoctorFix, applyDoctorFix, type DoctorFix } from "../doctor/fixes";
 import { readSdkApiUrl } from "./localConfig";
@@ -1747,7 +1748,7 @@ class DoctorRedirectError extends Error {
 }
 
 async function doctorGet(
-  deps: Pick<CommandDeps, "fetch">,
+  deps: Pick<CommandDeps, "fetch" | "onServerUpdate">,
   serverUrl: string,
   pathname: string,
   token: string | undefined,
@@ -1763,6 +1764,12 @@ async function doctorGet(
     let target: string | undefined;
     try { target = location ? safeUrl(new URL(location, buildApiUrl(serverUrl, pathname)).toString()) : undefined; } catch { /* unavailable */ }
     throw new DoctorRedirectError(target);
+  }
+  if (token !== undefined && deps.onServerUpdate) {
+    const update = parseServerUpdateHeaders(response.headers);
+    if (update !== null) {
+      deps.onServerUpdate(update);
+    }
   }
   return request(async () => response, buildApiUrl(serverUrl, pathname), { method: "GET" });
 }

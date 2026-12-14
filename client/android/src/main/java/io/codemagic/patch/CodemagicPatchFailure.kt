@@ -8,6 +8,9 @@ import android.os.Build
 import android.util.Log
 import org.json.JSONObject
 import java.io.IOException
+import java.io.InputStream
+import java.net.SocketException
+import java.net.SocketTimeoutException
 
 /**
  * A download failure that reached an HTTP response, carrying that response's
@@ -96,6 +99,22 @@ internal object CodemagicPatchFailure {
    */
   private const val ERROR_BODY_MAX_BYTES = 4096
 
+  private val retryableDownloadStatuses = setOf("408", "429", "502", "503", "504")
+
+  private class DownloadConnectionLost(cause: SocketException) : IOException(cause.message, cause)
+
+  // Only a socket failure reading an established response indicates a lost transfer.
+  // A connection refusal before the response must still be reported immediately.
+  fun readDownloadChunk(input: InputStream, buffer: ByteArray): Int =
+    try {
+      input.read(buffer)
+    } catch (error: SocketException) {
+      throw DownloadConnectionLost(error)
+    }
+
+  fun isRetryableDownloadError(error: Throwable): Boolean =
+    error is SocketTimeoutException || error is DownloadConnectionLost || httpStatusCode(error) in retryableDownloadStatuses
+
   /**
    * The failed response's HTTP status, or [NO_RESPONSE_CODE] when the request
    * never got one. Follows the cause chain one level, since the executor may
@@ -145,7 +164,7 @@ internal object CodemagicPatchFailure {
   }
 
   /** Reads at most [ERROR_BODY_MAX_BYTES] of a failed response body. */
-  fun readErrorBody(stream: java.io.InputStream?): String? {
+  fun readErrorBody(stream: InputStream?): String? {
     if (stream == null) {
       return null
     }

@@ -58,7 +58,7 @@ internal class CodemagicPatchStorage(
       val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
       var written = 0L
       while (true) {
-        val read = input.read(buffer)
+        val read = CodemagicPatchFailure.readDownloadChunk(input, buffer)
         if (read < 0) break
         output.write(buffer, 0, read)
         written += read.toLong()

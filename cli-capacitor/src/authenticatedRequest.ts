@@ -7,6 +7,11 @@
 // command learn that before it asks the user anything. And the messages name this
 // CLI's `login`. See cli-capacitor-tech-spec › Provenance.
 
+import {
+  observeServerUpdateFetch,
+  type ServerUpdateInfo,
+} from "@codemagic/patch-shared";
+
 import { buildApiUrl, normalizeBearerToken, TOKEN_ENV } from "./api";
 import { CLI_NAME, PRODUCT_NAME } from "./branding";
 import {
@@ -32,6 +37,7 @@ export type AuthenticatedRequestInit = Omit<RequestInitLike, "headers"> & {
 export interface AuthenticatedRequestDeps {
   env: Record<string, string | undefined>;
   fetch: typeof globalThis.fetch;
+  onServerUpdate?: (update: ServerUpdateInfo) => void;
   sleep: (milliseconds: number) => Promise<void>;
 }
 
@@ -163,9 +169,15 @@ async function performAuthenticatedRequest(
   init: AuthenticatedRequestInit,
   accessToken: string,
 ): Promise<unknown> {
+  const fetchImpl = deps.onServerUpdate
+    ? observeServerUpdateFetch(deps.fetch, {
+        expectedOrigin: target.serverUrl,
+        onUpdate: deps.onServerUpdate,
+      })
+    : deps.fetch;
   try {
     return await request(
-      deps.fetch,
+      fetchImpl,
       buildApiUrl(target.serverUrl, pathname),
       {
         ...init,

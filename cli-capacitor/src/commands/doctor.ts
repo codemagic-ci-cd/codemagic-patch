@@ -15,6 +15,8 @@
 import { readFile, stat } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 
+import { parseServerUpdateHeaders } from "@codemagic/patch-shared";
+
 import {
   buildApiUrl,
   isServerCredential,
@@ -1566,7 +1568,7 @@ class DoctorRedirectError extends Error {
 
 /** An authenticated GET that refuses redirects, so a token is never forwarded elsewhere. */
 async function doctorGet(
-  deps: Pick<CliDeps, "fetch">,
+  deps: Pick<CliDeps, "fetch" | "onServerUpdate">,
   serverUrl: string,
   pathname: string,
   token: string | undefined,
@@ -1588,6 +1590,12 @@ async function doctorGet(
       /* unavailable */
     }
     throw new DoctorRedirectError(target);
+  }
+  if (token !== undefined && deps.onServerUpdate) {
+    const update = parseServerUpdateHeaders(response.headers);
+    if (update !== null) {
+      deps.onServerUpdate(update);
+    }
   }
   return request(async () => response, url, { method: "GET" });
 }

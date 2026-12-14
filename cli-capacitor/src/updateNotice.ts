@@ -5,9 +5,13 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import { notifyOfUpdate } from "@codemagic/patch-shared";
+import {
+  notifyOfServerUpdate,
+  notifyOfUpdate,
+  type ServerUpdateInfo,
+} from "@codemagic/patch-shared";
 
-import { CLI_NAME } from "./branding";
+import { CLI_NAME, SERVER_UPGRADE_DOCS_URL } from "./branding";
 import type { CliDeps } from "./deps";
 import { resolveUserConfigPath } from "./userConfig";
 import { getCliVersion } from "./version";
@@ -79,5 +83,20 @@ export function writeUpdateNotice(
       mkdirSync(dirname(statePath()), { mode: 0o700, recursive: true });
       writeFileSync(statePath(), text);
     },
+  });
+}
+
+export function writeServerUpdateNotice(
+  deps: Pick<CliDeps, "env" | "stderr" | "stdout">,
+  jsonRequested: boolean,
+  update: ServerUpdateInfo | null,
+): void {
+  notifyOfServerUpdate({
+    env: deps.env,
+    hint: `See ${SERVER_UPGRADE_DOCS_URL}.`,
+    jsonRequested,
+    stderr: deps.stderr,
+    stdout: deps.stdout,
+    update,
   });
 }

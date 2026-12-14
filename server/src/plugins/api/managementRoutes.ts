@@ -1,6 +1,11 @@
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyRequest } from "fastify";
 
-import { createProblem, sendProblem } from "../../app/problemDetails";
+import {
+  createProblem,
+  sendProblem,
+  type ProblemDetails,
+} from "../../app/problemDetails";
+import type { ControlPlaneAction } from "../../domain";
 import {
   parseAppCreateInput,
   parseAppTransferInput,
@@ -28,6 +33,7 @@ import {
   createTeamNotFoundProblem,
   listVisibleTeamsForPrincipal,
   parseIdempotencyKey,
+  readableAppIds,
   requireControlPlanePrincipal,
   sendPreparedJsonResponse,
   startIdempotentRequestIfPresent,
@@ -63,6 +69,21 @@ export function registerManagementRoutes(
   controlPlane: FastifyInstance,
   options: ApiRoutesOptions,
 ): void {
+  const authorizeDeploymentAction = (
+    request: FastifyRequest<{ Params: DeploymentParams }>,
+    action: ControlPlaneAction,
+  ) =>
+    authorizeResourceAccess(
+      options.authorizationService,
+      request.controlPlanePrincipal,
+      action,
+      () =>
+        options.authorizationService!.resolveDeploymentScope(
+          request.params.deploymentId,
+        ),
+      createDeploymentNotFoundProblem(),
+    );
+
   // Authenticated, no further RBAC: any signed-in dashboard user can read the
   // public client download origin (PUBLIC_BASE_URL; not a secret).
   controlPlane.get("/sdk-config", async (_request, reply) => {
@@ -376,10 +397,13 @@ export function registerManagementRoutes(
         return sendProblem(reply, createManagementNotEnabledProblem());
       }
 
+      // Anyone who sees the team may list it; the list holds the apps the
+      // caller may read: all of them with a team-wide app.read, otherwise
+      // the apps an app-scoped binding grants app.read on.
       const authorization = await authorizeResourceAccess(
         options.authorizationService,
         request.controlPlanePrincipal,
-        "app.read",
+        "team.read",
         () =>
           options.authorizationService!.resolveTeamScope(
             request.params.teamId,
@@ -393,6 +417,15 @@ export function registerManagementRoutes(
         return sendProblem(reply, authorization.problem);
       }
 
+      const readable = await readableAppIds(
+        options.authorizationService,
+        request,
+        request.params.teamId,
+      );
+      if (readable.kind === "error") {
+        return sendProblem(reply, readable.problem);
+      }
+
       const filter = parseTeamAppsListFilter(request.query);
       if (filter.kind === "error") {
         return sendProblem(reply, filter.problem);
@@ -404,8 +437,11 @@ export function registerManagementRoutes(
       );
 
       if (result.outcome === "found") {
+        const { appIds } = readable;
         return {
-          apps: result.apps.map(toAppWire),
+          apps: result.apps
+            .filter((app) => appIds === "all" || appIds.has(app.id))
+            .map(toAppWire),
         };
       }
 
@@ -704,7 +740,7 @@ export function registerManagementRoutes(
     const authorization = await authorizeResourceAccess(
       options.authorizationService,
       request.controlPlanePrincipal,
-      "app.create",
+      "deployment.manage",
       () =>
         options.authorizationService!.resolveAppScope(
           request.params.appId,
@@ -842,21 +878,37 @@ export function registerManagementRoutes(
       return sendProblem(reply, input.problem);
     }
 
-    const authorization = await authorizeResourceAccess(
-      options.authorizationService,
-      request.controlPlanePrincipal,
-      "app.manage",
-      () =>
-        options.authorizationService!.resolveDeploymentScope(
-          request.params.deploymentId,
-        ),
-      createDeploymentNotFoundProblem(),
-    );
-    if (authorization.kind === "error") {
-      return sendProblem(reply, authorization.problem);
+    const { autoDisable, name, requirePromotion, requireServiceAccount } =
+      input.value;
+    if (name !== undefined) {
+      const authorization = await authorizeDeploymentAction(
+        request,
+        "deployment.manage",
+      );
+      if (authorization.kind === "error") {
+        return sendProblem(reply, authorization.problem);
+      }
     }
 
-    const result = await options.deploymentUpdateHandler(input.value);
+    // Gate fields and `protected` need app.manage; a rename needs it only
+    // when the deployment is protected, which the repository checks.
+    const appManage = await authorizeDeploymentAction(request, "app.manage");
+    const changesSettings =
+      autoDisable !== undefined ||
+      requirePromotion !== undefined ||
+      requireServiceAccount !== undefined ||
+      input.value.protected !== undefined;
+    if (
+      appManage.kind === "error" &&
+      (changesSettings || !isForbiddenProblem(appManage.problem))
+    ) {
+      return sendProblem(reply, appManage.problem);
+    }
+
+    const result = await options.deploymentUpdateHandler({
+      ...input.value,
+      allowProtected: appManage.kind === "authorized",
+    });
     if (result.outcome === "updated") {
       await writeAuditEventIfConfigured(
         options.auditEventWriteHandler,
@@ -887,22 +939,24 @@ export function registerManagementRoutes(
         return sendProblem(reply, createManagementNotEnabledProblem());
       }
 
-      const authorization = await authorizeResourceAccess(
-        options.authorizationService,
-        request.controlPlanePrincipal,
-        "app.manage",
-        () =>
-          options.authorizationService!.resolveDeploymentScope(
-            request.params.deploymentId,
-          ),
-        createDeploymentNotFoundProblem(),
+      const authorization = await authorizeDeploymentAction(
+        request,
+        "deployment.manage",
       );
       if (authorization.kind === "error") {
         return sendProblem(reply, authorization.problem);
       }
 
+      const appManage = await authorizeDeploymentAction(request, "app.manage");
+      if (
+        appManage.kind === "error" &&
+        !isForbiddenProblem(appManage.problem)
+      ) {
+        return sendProblem(reply, appManage.problem);
+      }
       const result = await options.deploymentDeleteHandler(
         request.params.deploymentId,
+        { allowProtected: appManage.kind === "authorized" },
       );
 
       if (result.outcome === "deleted") {
@@ -1003,4 +1057,9 @@ export function registerManagementRoutes(
       );
     },
   );
+}
+
+// A plain RBAC denial; account-disabled and not-found end the request instead.
+function isForbiddenProblem(problem: ProblemDetails): boolean {
+  return problem.type.endsWith("/forbidden");
 }

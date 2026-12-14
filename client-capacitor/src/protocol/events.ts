@@ -10,6 +10,7 @@ import CodemagicPatch from '../nativeCodemagicPatch';
 
 import { nowIso, nowMs, state } from './runtime';
 import type { MetricsEvent, RuntimePackage } from './types';
+import { isRetryableDownloadError, networkFailurePayload } from './failurePayload';
 
 const ACTIVE_DEDUPE_WINDOW_MS = 24 * 60 * 60 * 1000;
 
@@ -26,7 +27,7 @@ function createMetricEvent(name: string, fields: MetricEventFields): MetricsEven
   };
 }
 
-function serializeMetricEvent(event: MetricsEvent): string {
+function serializeMetricEvent(event: MetricsEvent, retryableDownload = false): string {
   const attributes: Record<string, string> = {};
   const binaryVersion = event.binaryVersion !== undefined ? event.binaryVersion : state.binaryVersion;
   const runningPackageHash =
@@ -41,6 +42,7 @@ function serializeMetricEvent(event: MetricsEvent): string {
   if (event.payload) attributes.payload = JSON.stringify(event.payload);
 
   return JSON.stringify({
+    ...(retryableDownload ? { retryable_download: true } : {}),
     event_id: `${event.name}-${event.at.replace(/[^A-Za-z0-9._-]/g, '_')}-${Math.random().toString(16).slice(2)}`,
     event_name: event.name,
     emitted_at: event.at,
@@ -54,20 +56,40 @@ function serializeMetricEvent(event: MetricsEvent): string {
   });
 }
 
-export async function enqueueMetricEvent(event: MetricsEvent): Promise<void> {
+export async function enqueueMetricEvent(event: MetricsEvent, retryableDownload = false): Promise<void> {
   try {
-    await CodemagicPatch.enqueueMetricEvent({ eventJson: serializeMetricEvent(event) });
+    await CodemagicPatch.enqueueMetricEvent({ eventJson: serializeMetricEvent(event, retryableDownload) });
   } catch {
     // Metrics are observability only; enqueue failures must not affect SDK flow.
   }
 }
 
-export async function recordEvent(name: string, fields: MetricEventFields): Promise<MetricsEvent> {
+export async function recordEvent(
+  name: string,
+  fields: MetricEventFields,
+  retryableDownload = false,
+): Promise<MetricsEvent> {
   const event = createMetricEvent(name, fields);
 
-  await enqueueMetricEvent(event);
+  await enqueueMetricEvent(event, retryableDownload);
   state.events.push(event);
   return event;
+}
+
+export function recordDownloadFailure(
+  fields: Pick<MetricEventFields, 'packageHash' | 'deploymentKey' | 'deliveryType'>,
+  error: unknown,
+): Promise<MetricsEvent> {
+  return recordEvent(
+    'Failed',
+    {
+      ...fields,
+      status: 'download',
+      reason: 'network',
+      payload: networkFailurePayload(error),
+    },
+    isRetryableDownloadError(error),
+  );
 }
 
 export function packageMetricFields(

@@ -62,7 +62,7 @@ export interface DeploymentCreateVariables {
 }
 
 /**
- * `POST /v1/apps/:appId/deployments` (`app.create`) — the returned
+ * `POST /v1/apps/:appId/deployments` (`deployment.manage`) — the returned
  * `deploymentKey` is revealed prominently after creation. 409
  * `deployment-conflict` propagates for inline display.
  */
@@ -91,7 +91,10 @@ export interface DeploymentUpdateVariables {
   body: DeploymentUpdateBody;
 }
 
-/** `PATCH /v1/deployments/:deploymentId` (`app.manage`) — rename or auto-disable. */
+/**
+ * `PATCH /v1/deployments/:deploymentId` — rename (`deployment.manage`, plus
+ * `app.manage` for a protected deployment), auto-disable or `protected` (`app.manage`).
+ */
 export function useUpdateDeployment() {
   const queryClient = useQueryClient();
   return useMutation({
@@ -122,7 +125,10 @@ export interface DeploymentDeleteVariables {
   appId: string;
 }
 
-/** `DELETE /v1/deployments/:deploymentId` (`app.manage`) — 409 `active-release-job` propagates. */
+/**
+ * `DELETE /v1/deployments/:deploymentId` (`deployment.manage`, plus `app.manage`
+ * for a protected deployment) — 409 `active-release-job` propagates.
+ */
 export function useDeleteDeployment() {
   const queryClient = useQueryClient();
   return useMutation({

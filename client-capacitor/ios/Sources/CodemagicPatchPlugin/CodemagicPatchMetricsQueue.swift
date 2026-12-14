@@ -12,12 +12,8 @@ struct CodemagicPatchMetricEvent {
     let envelope: [String: Any]
 }
 
-/// The on-device write-ahead log for metric events. Every operation here treats an event
-/// envelope as opaque JSON — parsed only far enough to read `event_id` (for the filename)
-/// and, on flush, to build the batch request body — so a `reason`/`attributes` value this
-/// SDK version does not recognize is stored and forwarded unchanged. That is what makes
-/// "tolerate future reason codes" (specs/IMPLEMENTATION-PLAN.md Phase 5) true by
-/// construction rather than by an allowlist check.
+/// The write-ahead log admits final download outcomes through the failure budget.
+/// Other envelopes are stored verbatim, including unknown failure reasons.
 ///
 /// Called from two threads without a lock: `enqueue` on Capacitor's plugin-call dispatch
 /// queue, `listPendingForFlush` and `remove` on the metrics queue. This class performs no
@@ -44,7 +40,14 @@ final class CodemagicPatchMetricsQueue {
               let eventId = event["event_id"] as? String, isSafeEventId(eventId) else {
             return
         }
-        try? storage.writeBytes("events/\(eventId).json", data)
+        try? CodemagicPatchDownloadFailureBudget.persist(event, storage: storage) { committed in
+            if event["retryable_download"] != nil {
+                let id = committed["event_id"] as? String ?? eventId
+                try storage.writeJson("events/\(id).json", committed)
+            } else {
+                try storage.writeBytes("events/\(eventId).json", data)
+            }
+        }
         applyMetricMetadataSideEffect(event)
         storage.enforceEventQueueCap(maxEvents: Self.maxQueueSize)
     }

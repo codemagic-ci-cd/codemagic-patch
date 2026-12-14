@@ -263,7 +263,7 @@ class CodemagicPatchModule(private val reactContext: ReactApplicationContext) :
 
   @ReactMethod
   override fun downloadUpdate(request: ReadableMap, promise: Promise) {
-    runOnNetwork(promise, "NETWORK_ERROR") {
+    runOnNetwork(promise, "NETWORK_ERROR", download = true) {
       val hash = request.getString("packageHash") ?: error("packageHash is required")
       require(storage.isSafePackageHash(hash)) { "unsafe packageHash" }
       val artifactType = request.getString("artifactType") ?: error("artifactType is required")
@@ -661,6 +661,7 @@ class CodemagicPatchModule(private val reactContext: ReactApplicationContext) :
   private fun runOnNetwork(
     promise: Promise,
     rejectCode: String = "INTEGRITY_ERROR",
+    download: Boolean = false,
     work: () -> Any?
   ) {
     CodemagicPatchExecutors.network.execute {
@@ -675,6 +676,9 @@ class CodemagicPatchModule(private val reactContext: ReactApplicationContext) :
             CodemagicPatchFailure.DETAIL_CODE_KEY,
             CodemagicPatchFailure.httpStatusCode(error)
           )
+          if (download && CodemagicPatchFailure.isRetryableDownloadError(error)) {
+            putString("retryable_download", "true")
+          }
           putString(CodemagicPatchFailure.DETAIL_MESSAGE_KEY, error.message ?: "")
         }
         promise.reject(rejectCode, error.message, error, userInfo)
@@ -699,7 +703,10 @@ class CodemagicPatchModule(private val reactContext: ReactApplicationContext) :
       val event = JSONObject(eventJson)
       val eventId = event.optString("event_id", System.nanoTime().toString())
       require(isSafeEventId(eventId)) { "unsafe metric event_id" }
-      storage.writeJson("events/$eventId.json", event)
+      CodemagicPatchDownloadFailureBudget.persist(event, storage) { committed ->
+        val id = committed.optString("event_id", eventId)
+        storage.writeJson("events/$id.json", committed)
+      }
       applyMetricMetadataSideEffect(event)
       storage.enforceEventQueueCap()
     } catch (_: Exception) {}

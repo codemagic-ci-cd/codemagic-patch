@@ -99,6 +99,8 @@ function findHint(problem: ProblemDetails): string | undefined {
       return promotionRequiredHint(problem);
     case "service-account-required":
       return serviceAccountRequiredHint(problem);
+    case "deployment-protected":
+      return "Renaming or deleting a protected deployment needs a team admin or owner: ask one to run this, or to unprotect the deployment first.";
     default:
       return undefined;
   }

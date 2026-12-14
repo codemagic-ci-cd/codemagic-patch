@@ -21,8 +21,8 @@ import {
   nativeUpdateMetadata,
   positiveByteCount,
 } from './downloadUpdate';
-import { createMetricEvent, enqueueMetricEvent, recordEvent } from './events';
-import { commonFailurePayload, networkFailurePayload } from './failurePayload';
+import { createMetricEvent, enqueueMetricEvent, recordDownloadFailure, recordEvent } from './events';
+import { commonFailurePayload } from './failurePayload';
 import {
   activatePendingPackageOrReload,
   clearSuspendActivationTimer,
@@ -130,14 +130,14 @@ async function installNativeDownloadedPackage(
       );
     } catch (downloadError) {
       forgetDownloadedPackage(remotePackage);
-      await recordEvent('Failed', {
-        packageHash: localPackage.packageHash,
-        deploymentKey,
-        deliveryType: 'full_bundle',
-        status: 'download',
-        reason: 'network',
-        payload: networkFailurePayload(downloadError),
-      });
+      await recordDownloadFailure(
+        {
+          packageHash: localPackage.packageHash,
+          deploymentKey,
+          deliveryType: 'full_bundle',
+        },
+        downloadError,
+      );
       throw downloadError;
     }
 

@@ -276,21 +276,37 @@ export async function readProcessDisk(
 // Version comparison
 // ---------------------------------------------------------------------------
 
+// Strict SemVer 2.0.0: rejects leading zeroes on numeric identifiers, parses
+// prerelease identifiers for precedence, and ignores build metadata (+...).
+const STRICT_SEMVER_PATTERN =
+  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
+
+interface ParsedSemver {
+  core: [number, number, number];
+  prerelease: string[] | null;
+}
+
 export function compareRunningToLatest(
   running: string | null,
   latest: string | null,
 ): boolean | null {
-  const runningVersion = parseSemver(running);
-  const latestVersion = parseSemver(latest);
+  const runningVersion = parseStrictSemver(running);
+  const latestVersion = parseStrictSemver(latest);
   if (runningVersion === null || latestVersion === null) {
     return null;
   }
-  return compareSemver(runningVersion, latestVersion) < 0;
+  return compareParsedSemver(runningVersion, latestVersion) < 0;
 }
 
 export function parseSemver(
   raw: string | null | undefined,
 ): [number, number, number] | null {
+  return parseStrictSemver(raw)?.core ?? null;
+}
+
+function parseStrictSemver(
+  raw: string | null | undefined,
+): ParsedSemver | null {
   if (raw === null || raw === undefined) {
     return null;
   }
@@ -300,21 +316,53 @@ export function parseSemver(
   } else if (value.startsWith("v")) {
     value = value.slice(1);
   }
-  const match = /^(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/.exec(value);
+  const match = STRICT_SEMVER_PATTERN.exec(value);
   if (match === null) {
     return null;
   }
-  return [Number(match[1]), Number(match[2]), Number(match[3])];
+  return {
+    core: [Number(match[1]), Number(match[2]), Number(match[3])],
+    prerelease: match[4] !== undefined ? match[4].split(".") : null,
+  };
 }
 
-function compareSemver(
-  left: [number, number, number],
-  right: [number, number, number],
-): number {
+function compareParsedSemver(left: ParsedSemver, right: ParsedSemver): number {
   for (let index = 0; index < 3; index += 1) {
-    if (left[index] !== right[index]) {
-      return left[index] - right[index];
+    if (left.core[index] !== right.core[index]) {
+      return left.core[index]! - right.core[index]!;
     }
   }
-  return 0;
+  if (left.prerelease === null && right.prerelease === null) {
+    return 0;
+  }
+  // A release has higher precedence than any prerelease of the same core version.
+  if (left.prerelease === null) {
+    return 1;
+  }
+  if (right.prerelease === null) {
+    return -1;
+  }
+  const length = Math.min(left.prerelease.length, right.prerelease.length);
+  for (let index = 0; index < length; index += 1) {
+    const diff = comparePrereleaseIdentifiers(
+      left.prerelease[index]!,
+      right.prerelease[index]!,
+    );
+    if (diff !== 0) {
+      return diff;
+    }
+  }
+  return left.prerelease.length - right.prerelease.length;
+}
+
+function comparePrereleaseIdentifiers(left: string, right: string): number {
+  const leftIsNumber = /^\d+$/.test(left);
+  const rightIsNumber = /^\d+$/.test(right);
+  if (leftIsNumber && rightIsNumber) {
+    return Number(left) - Number(right);
+  }
+  if (leftIsNumber !== rightIsNumber) {
+    return leftIsNumber ? -1 : 1;
+  }
+  return left < right ? -1 : left > right ? 1 : 0;
 }

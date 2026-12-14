@@ -34,8 +34,7 @@ import {
 } from '../definitions';
 import CodemagicPatch from '../nativeCodemagicPatch';
 
-import { recordEvent } from './events';
-import { networkFailurePayload } from './failurePayload';
+import { recordDownloadFailure, recordEvent } from './events';
 import { ensureHydrated, nowIso, state } from './runtime';
 import type { DownloadProgress, LocalPackage, RemotePackage, RuntimeRemotePackage } from './types';
 
@@ -219,14 +218,14 @@ export async function downloadUpdate(
     } catch (error) {
       if (firstArtifactType !== 'patch' || !remotePackage.fullBundleUrl) {
         forgetDownloadedPackage(selectedRemotePackage);
-        await recordEvent('Failed', {
-          packageHash: remotePackage.packageHash,
-          deploymentKey,
-          deliveryType: firstArtifactType,
-          status: 'download',
-          reason: 'network',
-          payload: networkFailurePayload(error),
-        });
+        await recordDownloadFailure(
+          {
+            packageHash: remotePackage.packageHash,
+            deploymentKey,
+            deliveryType: firstArtifactType,
+          },
+          error,
+        );
         throw error;
       }
 
@@ -235,14 +234,14 @@ export async function downloadUpdate(
         await downloadNativeArtifact('full_bundle');
       } catch (fullBundleError) {
         forgetDownloadedPackage(selectedRemotePackage);
-        await recordEvent('Failed', {
-          packageHash: remotePackage.packageHash,
-          deploymentKey,
-          deliveryType: 'full_bundle',
-          status: 'download',
-          reason: 'network',
-          payload: networkFailurePayload(fullBundleError),
-        });
+        await recordDownloadFailure(
+          {
+            packageHash: remotePackage.packageHash,
+            deploymentKey,
+            deliveryType: 'full_bundle',
+          },
+          fullBundleError,
+        );
         throw fullBundleError;
       }
     }

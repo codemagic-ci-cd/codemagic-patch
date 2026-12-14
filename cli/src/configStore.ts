@@ -184,17 +184,13 @@ export function resolvePackageConfigPath(projectRoot: string): string {
   return join(projectRoot, "package.json");
 }
 
-export async function loadCliConfig(
-  options: CliConfigOptions = {},
-): Promise<CliConfig> {
-  const path = resolveConfigPath(options.env);
-
+async function readCliConfigFile(path: string): Promise<CliConfigFile> {
   let raw: string;
   try {
     raw = await readFile(path, "utf8");
   } catch (error) {
     if (isNodeError(error) && error.code === "ENOENT") {
-      return {};
+      return { version: 1 };
     }
 
     throw error;
@@ -204,7 +200,13 @@ export async function loadCliConfig(
   if (!isCliConfigFile(parsed)) {
     throw new Error(`Invalid ${PRODUCT_NAME} config file: ${path}`);
   }
+  return parsed;
+}
 
+export async function loadCliConfig(
+  options: CliConfigOptions = {},
+): Promise<CliConfig> {
+  const parsed = await readCliConfigFile(resolveConfigPath(options.env));
   return stripEmptyConfig({
     // Read leniently, like a selfhost entry: a value this field cannot hold
     // must not make every command refuse the config file.
@@ -474,16 +476,32 @@ export async function saveCliConfig(
   config: CliConfig,
   options: CliConfigOptions = {},
 ): Promise<void> {
+  await writeCliConfigFile(resolveConfigPath(options.env), {
+    ...stripEmptyConfig(config),
+    version: 1,
+  });
+}
+
+export async function saveDefaultServerIfMissing(
+  serverUrl: string,
+  options: CliConfigOptions = {},
+): Promise<boolean> {
   const path = resolveConfigPath(options.env);
+  // Login only owns serverUrl. The normalized view drops fields added by newer CLIs.
+  const document = await readCliConfigFile(path);
+  if (resolveOptionalString(document.serverUrl) !== undefined) {
+    return false;
+  }
+  await writeCliConfigFile(path, { ...document, serverUrl });
+  return true;
+}
+
+async function writeCliConfigFile(path: string, next: CliConfigFile): Promise<void> {
   await mkdir(dirname(path), {
     mode: 0o700,
     recursive: true,
   });
 
-  const next: CliConfigFile = {
-    ...stripEmptyConfig(config),
-    version: 1,
-  };
   const tempPath = `${path}.${process.pid}.${Date.now()}.tmp`;
   await writeFile(tempPath, `${JSON.stringify(next, null, 2)}\n`, {
     mode: 0o600,

@@ -1,4 +1,5 @@
 import { assertHttpUrl, buildApiUrlWithQuery } from "./api";
+import { HOSTED_SERVER_URL } from "./branding";
 import { teamAppsPath } from "./appFramework";
 import { authenticatedRequest, type ApiTarget } from "./authenticatedRequest";
 import { assertExplicitBinaryVersion } from "./binaryVersion";
@@ -45,6 +46,30 @@ export async function promptServerUrl(
       initial = value;
     }
   }
+}
+
+/**
+ * `login` with nothing naming a server. Hosted has one address. A server the
+ * user hosts still has to be typed. Anything other than the hosted choice
+ * falls through to that prompt, so a stray answer cannot sign in to the
+ * hosted service.
+ */
+export async function promptLoginServerUrl(
+  deps: Pick<CliDeps, "stderr">,
+  prompt: PromptFn,
+): Promise<string> {
+  const answer = await prompt({
+    choices: [
+      { title: `Codemagic hosted (${HOSTED_SERVER_URL})`, value: "hosted" },
+      { title: "A server I host myself", value: "self-hosted" },
+    ],
+    message: "Where do you want to sign in?",
+    type: "select",
+  });
+  if (answer === "hosted") {
+    return HOSTED_SERVER_URL;
+  }
+  return promptServerUrl(deps, prompt);
 }
 
 export async function promptTargetBinaryVersion(

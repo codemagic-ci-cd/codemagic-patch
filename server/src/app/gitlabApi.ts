@@ -113,15 +113,14 @@ export async function fetchGitlabUser(
 }
 
 /**
- * Resolves the account's verified email. A confirmed primary address from
- * `/user` wins outright — `/user/emails` excludes the primary, so an account
- * with no secondary addresses would otherwise be rejected. Only when the
- * primary is missing or unconfirmed is the secondary list consulted: an entry
- * matching the primary first, then the first confirmed entry. Accounts with
- * no confirmed address resolve to `verified_email_required`, matching the
- * GitHub/Bitbucket adapters.
+ * Confirmed addresses for this sign-in. `/user/emails` lists secondaries
+ * only, so a confirmed primary from `/user` is unioned with that list. The
+ * account email is the confirmed primary when there is one. Otherwise it is
+ * a confirmed secondary that matches the primary address, or the first
+ * confirmed secondary. No confirmed address resolves to
+ * `verified_email_required`.
  */
-export async function fetchGitlabVerifiedPrimaryEmail(
+export async function fetchGitlabVerifiedEmails(
   fetchImpl: typeof globalThis.fetch,
   apiBaseUrl: string,
   accessToken: string,
@@ -129,7 +128,10 @@ export async function fetchGitlabVerifiedPrimaryEmail(
 ): Promise<
   | {
       outcome: "success";
+      /** Confirmed primary, or a confirmed secondary when the primary is not. */
       email: string;
+      /** Every confirmed address on the account (includes `email`). */
+      verifiedEmails: string[];
     }
   | {
       outcome: "email_scope_required";
@@ -142,13 +144,6 @@ export async function fetchGitlabVerifiedPrimaryEmail(
       message: string;
     }
 > {
-  if (primary.email !== null && primary.confirmed) {
-    return {
-      email: primary.email,
-      outcome: "success",
-    };
-  }
-
   const response = await getGitlabJson(
     fetchImpl,
     `${apiBaseUrl}/user/emails?per_page=100`,
@@ -172,7 +167,7 @@ export async function fetchGitlabVerifiedPrimaryEmail(
     return providerError("GitLab email lookup returned an invalid response");
   }
 
-  const confirmed = body.filter(
+  const confirmedSecondaries = body.filter(
     (entry): entry is { email: string; confirmed_at: string } =>
       typeof entry.email === "string" &&
       entry.email.length > 0 &&
@@ -180,35 +175,40 @@ export async function fetchGitlabVerifiedPrimaryEmail(
       entry.confirmed_at.length > 0,
   );
 
-  if (confirmed.length === 0) {
+  const confirmedPrimary =
+    primary.email !== null && primary.confirmed ? primary.email : null;
+  let accountEmail = confirmedPrimary;
+  if (accountEmail === null && primary.email !== null) {
+    const preferred = primary.email;
+    accountEmail =
+      confirmedSecondaries.find(
+        (entry) => entry.email.toLowerCase() === preferred.toLowerCase(),
+      )?.email ?? null;
+  }
+  if (accountEmail === null) {
+    accountEmail = confirmedSecondaries[0]?.email ?? null;
+  }
+  if (accountEmail === null) {
     return {
       outcome: "verified_email_required",
     };
   }
 
-  const preferredEmail = primary.email;
-  if (preferredEmail !== null) {
-    const match = confirmed.find(
-      (entry) => entry.email.toLowerCase() === preferredEmail.toLowerCase(),
-    );
-    if (match) {
-      return {
-        email: match.email,
-        outcome: "success",
-      };
-    }
-  }
-
-  const first = confirmed[0];
-  if (!first) {
-    return {
-      outcome: "verified_email_required",
-    };
-  }
+  const verifiedEmails = [
+    ...(confirmedPrimary !== null ? [confirmedPrimary] : []),
+    ...confirmedSecondaries
+      .map((entry) => entry.email)
+      .filter(
+        (email) =>
+          confirmedPrimary === null ||
+          email.toLowerCase() !== confirmedPrimary.toLowerCase(),
+      ),
+  ];
 
   return {
-    email: first.email,
+    email: accountEmail,
     outcome: "success",
+    verifiedEmails,
   };
 }
 

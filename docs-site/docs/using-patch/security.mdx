@@ -19,7 +19,7 @@ Patch separates who can publish updates (CLI and dashboard auth) from whether cl
 
 ### Dashboard sign-in
 
-Sign-in uses GitHub, Bitbucket Cloud, or GitLab OAuth. Installs with domains require at least one configured provider; the first admin email (`INITIAL_ADMIN_EMAILS`) must match the verified primary address on that account when `REGISTRATION_MODE=invite_only`. Team invitations match **any verified email address** on a GitHub account, and the confirmed primary email on Bitbucket Cloud or GitLab.
+Sign-in uses GitHub, Bitbucket Cloud, or GitLab OAuth. Installs with domains require at least one configured provider; the first admin email (`INITIAL_ADMIN_EMAILS`) must match the verified primary address on that account when `REGISTRATION_MODE=invite_only`. Team invitations match **any verified email address** on the GitHub, Bitbucket Cloud, or GitLab account.
 
 The [installer](/docs/install) walks you through creating the OAuth app.
 
@@ -106,6 +106,8 @@ Treat `cm_pat_…` tokens like production credentials. Scope pipeline access and
 ### Team access and roles
 
 Check your own effective roles and permissions on a team with `cmpatch team access` (`GET /v1/teams/:teamId/access`), and list the role catalogue with `cmpatch role list`. Every team keeps at least one owner: the sole owner is marked `last_owner` on `cmpatch member list` and the dashboard's **Members** page, and cannot be removed or given another role (`409 last-owner`) until another owner is added.
+
+A role can also be granted on one app instead of the whole team: `viewer` or `developer`, with `--app <name>` on `cmpatch member add`, `invite` and `provision`, or **Access** on the **Members** page. The member or CI token then sees the team and can read and release that app only; team settings, other apps, and members stay out of reach. Roles add up, so a team `viewer` can be a `developer` on one app. Moving an app to another team, or deleting it, removes the roles granted on it.
 
 ## Code signing (update integrity)
 

@@ -18,12 +18,8 @@ internal data class CodemagicPatchMetricEvent(
 )
 
 /**
- * The on-device write-ahead log for metric events. Every operation here treats an event
- * envelope as opaque JSON — parsed only far enough to read `event_id` (for the filename)
- * and, on flush, to build the batch request body — so a `reason`/`attributes` value this
- * SDK version does not recognize is stored and forwarded unchanged. That is what makes
- * "tolerate future reason codes" (specs/IMPLEMENTATION-PLAN.md Phase 5) true by
- * construction rather than by an allowlist check.
+ * The write-ahead log admits final download outcomes through the failure budget.
+ * Other envelopes are stored verbatim, including unknown failure reasons.
  *
  * Called from two threads without a lock: [enqueue] on Capacitor's plugin-call thread,
  * [listPendingForFlush] and [remove] on the metrics executor. This class performs no
@@ -50,7 +46,14 @@ internal class CodemagicPatchMetricsQueue(
         try {
             val event = JSONObject(eventJson)
             val eventId = event.optString("event_id").takeIf(::isSafeEventId) ?: return
-            storage.writeText("events/$eventId.json", eventJson)
+            val hasLocalMarker = event.has("retryable_download")
+            CodemagicPatchDownloadFailureBudget.persist(event, storage) { committed ->
+                if (hasLocalMarker) {
+                    storage.writeJson("events/${committed.getString("event_id")}.json", committed)
+                } else {
+                    storage.writeText("events/$eventId.json", eventJson)
+                }
+            }
             applyMetricMetadataSideEffect(event)
             storage.enforceEventQueueCap(MAX_QUEUE_SIZE)
         } catch (_: Exception) {

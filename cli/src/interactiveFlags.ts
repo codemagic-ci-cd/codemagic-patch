@@ -52,6 +52,7 @@ import {
   promptName,
   promptPlatform,
   promptResource,
+  promptLoginServerUrl,
   promptSelect,
   promptServerUrl,
   promptTargetBinaryVersion,
@@ -260,7 +261,12 @@ async function askFor(
   }
 
   if (wanted.has("serverUrl")) {
-    answers.serverUrl = await promptServerUrl(deps, prompt, current.serverUrl);
+    // login is the one command that can name the hosted server. Every other
+    // missing URL stays a typed address.
+    answers.serverUrl =
+      commandKind === "login" && current.serverUrl === undefined
+        ? await promptLoginServerUrl(deps, prompt)
+        : await promptServerUrl(deps, prompt, current.serverUrl);
   }
 
   // The server-side selectors have to be walked in order: apps belong to a

@@ -276,3 +276,51 @@ export function createAuthorizationProblem(
     typeSuffix: "forbidden",
   });
 }
+
+/**
+ * The apps of a team the caller may read (`app.read`): `"all"` with a
+ * team-wide grant (or without an authorization service), otherwise the apps
+ * an app-scoped role binding grants it on. Read through `resolveTeamAccess`,
+ * so a managed-instance adapter's grants count. Call after the team itself
+ * was authorized.
+ */
+export async function readableAppIds(
+  authorizationService: AuthorizationService | undefined,
+  request: FastifyRequest,
+  teamId: string,
+): Promise<
+  | { appIds: "all" | Set<string>; kind: "success" }
+  | { kind: "error"; problem: ProblemDetails }
+> {
+  if (!authorizationService) {
+    return { appIds: "all", kind: "success" };
+  }
+
+  const access = await authorizationService.resolveTeamAccess(
+    requireControlPlanePrincipal(request),
+    teamId,
+  );
+  if (access.outcome === "account_disabled") {
+    return {
+      kind: "error",
+      problem: createAccountDisabledProblem(access.reason),
+    };
+  }
+
+  if (access.outcome === "not_found") {
+    return { appIds: new Set(), kind: "success" };
+  }
+
+  if (access.permissions.includes("app.read")) {
+    return { appIds: "all", kind: "success" };
+  }
+
+  return {
+    appIds: new Set(
+      access.apps
+        .filter((app) => app.permissions.includes("app.read"))
+        .map((app) => app.appId),
+    ),
+    kind: "success",
+  };
+}

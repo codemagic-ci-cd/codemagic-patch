@@ -1,6 +1,10 @@
 import type { FastifyInstance, FastifyPluginAsync } from "fastify";
 
 import type { ControlPlaneAuthHandler } from "../../app/controlPlaneAuth";
+import {
+  SERVER_LATEST_VERSION_HEADER,
+  SERVER_VERSION_HEADER,
+} from "../../app/latestServerRelease";
 
 import { createProblem, sendProblem } from "../../app/problemDetails";
 import {
@@ -72,6 +76,23 @@ export const apiRoutes: FastifyPluginAsync<ApiRoutesOptions> = async (
         controlPlane,
         options.controlPlaneAuthHandler,
       );
+
+      if (options.serverUpdateProvider) {
+        const readServerUpdate = options.serverUpdateProvider;
+        controlPlane.addHook("onSend", async (request, reply) => {
+          // Only emit after control-plane auth has succeeded; unauthenticated
+          // 401 responses never reveal server versions or trigger lookups.
+          if (!request.controlPlanePrincipal) {
+            return;
+          }
+          const update = readServerUpdate();
+          if (update === null) {
+            return;
+          }
+          reply.header(SERVER_VERSION_HEADER, update.runningVersion);
+          reply.header(SERVER_LATEST_VERSION_HEADER, update.latestVersion);
+        });
+      }
 
       registerManagementRoutes(controlPlane, options);
       registerBinaryVersionRoutes(controlPlane, options);

@@ -10,7 +10,7 @@ export type LlmsSection = {label: string; docIds: string[]};
 export const LLMS_SECTIONS: LlmsSection[] = [
   {
     label: 'Overview',
-    docIds: ['intro', 'local-quickstart'],
+    docIds: ['intro', 'hosted-quickstart', 'local-quickstart'],
   },
   {
     label: 'Introduction',
@@ -96,7 +96,8 @@ export const LLMS_SECTIONS: LlmsSection[] = [
 export const LLMS_START_HERE: {label: string; docId: string}[] = [
   {label: 'Docs home', docId: 'intro'},
   {label: 'Install the Patch skill', docId: 'intro'},
-  {label: 'Try Patch locally', docId: 'local-quickstart'},
+  {label: 'Hosted quickstart', docId: 'hosted-quickstart'},
+  {label: 'Self-hosted quickstart', docId: 'local-quickstart'},
   {label: 'How it works', docId: 'introduction/how-it-works'},
   {label: 'Install for production', docId: 'setup/install'},
   {label: 'Migrate from CodePush', docId: 'migration/migrating-from-codepush'},

@@ -28,6 +28,7 @@ import type {
   IamRoleBindingRouteModel,
   IamRoleRouteModel,
 } from "../../app/types";
+import type { AppScopedAction } from "../../app/appScope";
 import type { TeamScopedAction } from "../../app/authorizationService";
 
 // These types describe the pre-JSON response objects. Date values are serialized
@@ -66,6 +67,7 @@ export interface DeploymentWire {
   deployment_key: string;
   id: Deployment["id"];
   name: string;
+  protected: boolean;
   require_promotion: boolean;
   require_service_account: boolean;
   team_id: Deployment["teamId"];
@@ -308,6 +310,13 @@ export interface RoleRefWire {
 
 /** The caller's own roles and effective permissions on one team. */
 export interface TeamAccessWire {
+  /** One entry per app the caller holds an app-scoped role on. */
+  apps: Array<{
+    app_id: string;
+    app_name: string;
+    permissions: AppScopedAction[];
+    roles: RoleRefWire[];
+  }>;
   permissions: TeamScopedAction[];
   roles: RoleRefWire[];
   team_id: string;
@@ -321,8 +330,12 @@ export interface RoleBindingWire {
   role: RoleRefWire;
   scope: {
     id: string;
-    type: "team";
+    type: "app" | "team";
   };
+  /** The binding's app for an app-scoped binding; null for a team binding. */
+  app: { id: string; name: string } | null;
+  /** The team the binding is in (for an app binding, the app's team). */
+  team_id: string;
   user: {
     display_name: string | null;
     email: string;
@@ -345,6 +358,8 @@ export interface ListedRoleBindingWire extends RoleBindingWire {
 }
 
 export interface InvitationWire {
+  /** The one app the invitation grants its role on; null: the whole team. */
+  app: { id: string; name: string } | null;
   accepted_at: Date | null;
   accepted_by: string | null;
   created_at: Date;

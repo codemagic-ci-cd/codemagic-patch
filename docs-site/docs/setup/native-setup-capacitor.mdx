@@ -69,7 +69,7 @@ cmpatch-capacitor deployment list --app MyApp-Android
 
 Use a separate deployment key for each platform. The manifest path has no platform segment, so a shared key causes iOS and Android releases to overwrite each other.
 
-To set the server, use `CODEMAGIC_PATCH_SERVER_URL`, the `--server-url` flag, or a stored default (`cmpatch-capacitor config set --server-url <url>`). `login` does not set a default server.
+If no server is configured, an interactive `cmpatch-capacitor login` asks you to choose a server and saves it as the default after you sign in. Use `cmpatch-capacitor config set --server-url <url>` to change the default, or override it with `CODEMAGIC_PATCH_SERVER_URL` or `--server-url`.
 
 You can also create apps in the [web dashboard](/docs/using-patch/dashboard). Set the framework to **Capacitor**, then copy the deployment key and SDK URLs from the deployment's SDK configuration panel.
 

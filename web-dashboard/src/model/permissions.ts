@@ -9,6 +9,7 @@ export type ControlPlaneAction =
   | "app.read"
   | "app.create"
   | "app.manage"
+  | "deployment.manage"
   | "release.view"
   | "release.deploy"
   | "iam.manage"

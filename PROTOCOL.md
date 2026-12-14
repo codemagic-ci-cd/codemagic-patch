@@ -584,6 +584,25 @@ the OS provoked.
 Exactly one exit reason is reported: the most recent. Older records describe
 launches the failure cannot be about.
 
+### Reporting repeated artifact download failures
+
+For one app installation, deployment key, binary version and target package hash,
+a client with a download failure budget emits one `Failed` event on the third
+consecutive retryable download failure. It retains the streak across launches.
+Further retryable failures in the same streak emit no event. A full-bundle
+download (`Downloaded` with `delivery_type = full_bundle`) or a successful
+patch install (`Ready` with `delivery_type = patch`) starts the next streak at
+zero. A patch download on its own preserves the streak because installation
+can still trigger a full-bundle fallback. If a patch transfer or installation
+triggers a fallback, count only the final download outcome. A terminal
+download error that must be reported immediately also resets the streak.
+
+Retryable candidates are HTTP 408, 429, 502, 503 and 504, and transport errors
+the native downloader identifies as a timeout, offline device or lost connection.
+A generic network rejection or payload code `"0"` alone does not qualify.
+The emitted event carries the third failure's ordinary payload. A host app
+receives each download error immediately. Older SDKs may report every failure.
+
 ### `network` — download failure
 
 `code` is the **HTTP status code** of the failed response, in decimal, as a

@@ -338,6 +338,7 @@ export interface DeploymentReadRouteHandler {
 export interface DeploymentCreateHandlerInput {
   appId: string;
   name: string;
+  protected?: boolean;
   requirePromotion?: boolean;
   requireServiceAccount?: boolean;
 }
@@ -365,9 +366,12 @@ export interface DeploymentCreateRouteHandler {
 }
 
 export interface DeploymentUpdateHandlerInput {
+  /** Whether the caller may rename a protected deployment (holds `app.manage`). */
+  allowProtected: boolean;
   autoDisable?: AutoDisablePolicyPatch;
   deploymentId: string;
   name?: string;
+  protected?: boolean;
   requirePromotion?: boolean;
   requireServiceAccount?: boolean;
 }
@@ -391,7 +395,15 @@ export type DeploymentUpdateHandlerResult =
   | {
       outcome: "conflict";
       reason: "deployment_name_exists";
-    };
+    }
+  | DeploymentProtectedHandlerResult;
+
+/** A rename or delete of a protected deployment refused for lack of `app.manage`. */
+export interface DeploymentProtectedHandlerResult {
+  deployment: Deployment;
+  outcome: "protected";
+  reason: "deployment_protected";
+}
 
 export interface DeploymentUpdateRouteHandler {
   (
@@ -442,10 +454,14 @@ export type DeploymentDeleteHandlerResult =
   | {
       outcome: "not_found";
       reason: "deployment_not_found";
-    };
+    }
+  | DeploymentProtectedHandlerResult;
 
 export interface DeploymentDeleteRouteHandler {
-  (deploymentId: string): Promise<DeploymentDeleteHandlerResult>;
+  (
+    deploymentId: string,
+    options: { allowProtected: boolean },
+  ): Promise<DeploymentDeleteHandlerResult>;
 }
 
 export type DeploymentClearHandlerResult =
@@ -743,10 +759,18 @@ export interface IamRoleBindingRouteModel {
     key: string;
     displayName: string;
   };
-  scope: {
-    type: "team";
-    id: string;
-  };
+  /** The team the binding is in: its scope, or its app's team. */
+  teamId: string;
+  scope:
+    | {
+        type: "team";
+        id: string;
+      }
+    | {
+        type: "app";
+        id: string;
+        appName: string;
+      };
   createdAt: Date;
   createdBy: string | null;
 }
@@ -754,6 +778,8 @@ export interface IamRoleBindingRouteModel {
 export interface IamInvitationRouteModel {
   id: string;
   teamId: string;
+  /** The one app the invitation grants its role on; null: the whole team. */
+  app: { id: string; name: string } | null;
   // Exactly one is set: email for email invites, githubHandle for handle invites.
   email: string | null;
   githubHandle: string | null;
@@ -804,6 +830,8 @@ export interface IamRoleBindingListRouteHandler {
 }
 
 export interface IamRoleBindingCreateHandlerInput {
+  /** Grant the role on this app of the team only; null grants it team-wide. */
+  appId: string | null;
   createdBy: string;
   roleId: string;
   teamId: string;
@@ -826,7 +854,11 @@ export type IamRoleBindingCreateHandlerResult =
     }
   | {
       outcome: "not_found";
-      reason: "role_not_found" | "team_not_found" | "user_not_found";
+      reason:
+        | "app_not_found"
+        | "role_not_found"
+        | "team_not_found"
+        | "user_not_found";
     }
   | {
       outcome: "account_disabled";
@@ -834,6 +866,10 @@ export type IamRoleBindingCreateHandlerResult =
     }
   | {
       outcome: "role_not_supported";
+    }
+  | {
+      /** Only viewer and developer can be granted on one app. */
+      outcome: "app_scope_role_not_supported";
     }
   | {
       /** The user is a service account owned by another team. */
@@ -906,6 +942,10 @@ export type IamRoleBindingUpdateHandlerResult =
     }
   | {
       outcome: "role_not_supported";
+    }
+  | {
+      /** An app binding can only hold viewer or developer. */
+      outcome: "app_scope_role_not_supported";
     };
 
 export interface IamRoleBindingUpdateRouteHandler {
@@ -915,6 +955,8 @@ export interface IamRoleBindingUpdateRouteHandler {
 }
 
 export interface IamInvitationCreateHandlerInput {
+  /** The invitation grants its role on this app of the team only; null grants it team-wide. */
+  appId: string | null;
   createdBy: string;
   expiresInDays: number | null;
   roleId: string;
@@ -963,7 +1005,7 @@ export type IamInvitationCreateHandlerResult =
     }
   | {
       outcome: "not_found";
-      reason: "role_not_found" | "team_not_found";
+      reason: "app_not_found" | "role_not_found" | "team_not_found";
     }
   | {
       outcome: "account_disabled";
@@ -971,6 +1013,10 @@ export type IamInvitationCreateHandlerResult =
     }
   | {
       outcome: "role_not_supported";
+    }
+  | {
+      /** Only viewer and developer can be granted on one app. */
+      outcome: "app_scope_role_not_supported";
     }
   | {
       /** The email belongs to a service account owned by another team. */
@@ -984,6 +1030,8 @@ export interface IamInvitationCreateRouteHandler {
 }
 
 export interface IamUserProvisionHandlerInput {
+  /** Grant the role on this app of the team only; null grants it team-wide. */
+  appId: string | null;
   createdBy: string;
   displayName: string | null;
   email: string;
@@ -1014,7 +1062,7 @@ export type IamUserProvisionHandlerResult =
     }
   | {
       outcome: "not_found";
-      reason: "role_not_found" | "team_not_found";
+      reason: "app_not_found" | "role_not_found" | "team_not_found";
     }
   | {
       outcome: "account_disabled";
@@ -1022,6 +1070,10 @@ export type IamUserProvisionHandlerResult =
     }
   | {
       outcome: "role_not_supported";
+    }
+  | {
+      /** Only viewer and developer can be granted on one app. */
+      outcome: "app_scope_role_not_supported";
     }
   | {
       /** The admin's session ended after it authenticated; nothing was kept. */
@@ -1943,6 +1995,17 @@ export interface ServerStatusRouteHandler {
   (): Promise<ServerStatus>;
 }
 
+export interface ServerUpdateNotice {
+  latestVersion: string;
+  runningVersion: string;
+}
+
+/**
+ * Synchronous, non-blocking provider of an available self-hosted server update,
+ * used by the control-plane `onSend` hook to attach response headers.
+ */
+export type ServerUpdateProvider = () => ServerUpdateNotice | null;
+
 export interface BuildAppOptions {
   apiTokenCreateHandler?: ApiTokenCreateRouteHandler;
   apiTokenDeleteHandler?: ApiTokenDeleteRouteHandler;
@@ -2030,6 +2093,7 @@ export interface BuildAppOptions {
     downloadBaseUrl: string;
   };
   serverStatusHandler?: ServerStatusRouteHandler;
+  serverUpdateProvider?: ServerUpdateProvider;
   /**
    * The Slack management routes answer 501 without it, and `/patch` answers
    * only Slack's `ssl_check`.

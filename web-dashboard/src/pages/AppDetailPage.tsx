@@ -101,7 +101,7 @@ const DZ_TEXT =
 export function AppDetailPage() {
   const { teamId = "", appId = "" } = useParams();
   const appQuery = useApp(appId);
-  const { can, resolved: roleResolved } = useTeamRole(teamId);
+  const { can, resolved: roleResolved } = useTeamRole(teamId, appId);
   const toast = useToast();
   const queryClient = useQueryClient();
 

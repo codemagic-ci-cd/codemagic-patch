@@ -56,6 +56,8 @@ const login: CommandDefinition = {
     "Opens the server's sign-in page in your browser and stores the resulting session in",
     "~/.codemagic-patch/credentials-capacitor.json (or under $CODEMAGIC_PATCH_HOME),",
     "readable by your user only.",
+    "With no server URL configured, asks whether to use the hosted service or a server",
+    "you host, and saves that URL as the default when this machine has none.",
   ],
   path: ["login"],
   run: async (values, deps) => {

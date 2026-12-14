@@ -4,6 +4,10 @@
 // (`CODEMAGIC_PATCH_*`), and SDK log tags are NOT brand prose — leave them as-is.
 export const PRODUCT_NAME = "Codemagic Patch";
 
+// The public hosted control plane. `cmpatch init` offers it when nothing on
+// this machine names a server, then signs in against it before linking.
+export const HOSTED_SERVER_URL = "https://ota.codemagicpatch.dev";
+
 // The public repo's `owner/name`. GitHub's API and GHCR key on this pair, so
 // the repository link, the releases API and the server image all derive from it.
 export const SOURCE_REPO_SLUG = "codemagic-ci-cd/codemagic-patch";

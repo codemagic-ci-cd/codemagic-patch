@@ -24,6 +24,9 @@ extension CodemagicPatchPlugin {
             CodemagicPatchFailure.detailCodeKey: CodemagicPatchFailure.httpStatusCode(error),
             CodemagicPatchFailure.detailMessageKey: error.localizedDescription
         ]
+        if method == "downloadUpdate", CodemagicPatchFailure.isRetryableDownloadError(error) {
+            data["retryable_download"] = "true"
+        }
         for (key, value) in context {
             data[key] = value
         }

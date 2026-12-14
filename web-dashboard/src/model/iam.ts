@@ -22,6 +22,29 @@ export interface TeamAccess {
   teamId: string;
   roles: RoleRef[];
   permissions: ControlPlaneAction[];
+  /**
+   * The apps of the team the caller holds an app role on, with what the
+   * server grants on each (the app role plus the team-wide grants). Empty
+   * when a server predates app-scoped roles.
+   */
+  apps: AppAccess[];
+}
+
+/** The caller's access to one app it holds an app role on. */
+export interface AppAccess {
+  appId: string;
+  appName: string;
+  roles: RoleRef[];
+  permissions: ControlPlaneAction[];
+}
+
+/** The roles the server lets an admin grant on one app. */
+export const APP_SCOPED_ROLE_KEYS: readonly string[] = ["viewer", "developer"];
+
+/** The app a binding or invitation is limited to; `null` for the whole team. */
+export interface ScopedApp {
+  id: string;
+  name: string;
 }
 
 /** Wire shape of `GET /v1/iam/roles` elements (server `IamRoleRouteModel`). */
@@ -56,9 +79,11 @@ export interface RoleBinding {
   };
   role: RoleRef;
   scope: {
-    type: "team";
+    type: "team" | "app";
     id: string;
   };
+  /** The app of an app binding; `null` for a team-wide binding. */
+  app: ScopedApp | null;
   createdAt: string;
   createdBy: string | null;
   /**
@@ -82,6 +107,8 @@ export interface TeamInvitation {
   email: string | null;
   githubHandle: string | null;
   role: RoleRef;
+  /** The app the invitation grants its role on; `null` for the whole team. */
+  app: ScopedApp | null;
   status: TeamInvitationStatus;
   createdAt: string;
   expiresAt: string;

@@ -1,4 +1,5 @@
 import { resolve } from "node:path";
+import type { ServerUpdateInfo } from "@codemagic/patch-shared";
 import type { StartLoopbackLoginServer } from "../loopbackLoginServer";
 import type { RunProcess } from "../remoteExec";
 import type { DnsClient } from "../selfhostDns";
@@ -90,6 +91,8 @@ export type CommandDeps = {
   env: Record<string, string | undefined>;
   fetch: typeof globalThis.fetch;
   now: () => number;
+  /** Receives validated server-update headers from authenticated Patch requests. */
+  onServerUpdate?: (update: ServerUpdateInfo) => void;
   /**
    * Best-effort default-browser launch for the loopback login; resolves false
    * (never throws) when nothing could be opened. Injected so

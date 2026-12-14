@@ -116,6 +116,7 @@ export async function startServer(
       downloadBaseUrl: config.publicBaseUrl,
     },
     serverStatusHandler: runtime.serverStatusHandler,
+    serverUpdateProvider: runtime.serverUpdateProvider,
     slackConnectionHandlers: runtime.slackConnectionHandlers,
     teamAppsListHandler: runtime.teamAppsListHandler,
     teamCreateHandler: runtime.teamCreateHandler,

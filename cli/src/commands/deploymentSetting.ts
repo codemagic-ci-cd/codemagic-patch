@@ -8,6 +8,13 @@ import {
   HttpProblemError,
   ServerFeatureUnavailableError,
 } from "../problem-details";
+import {
+  deploymentHasProtectedField,
+  PROTECTED_UNSUPPORTED_FALSE_WARNING,
+  PROTECTED_UNSUPPORTED_IGNORED_MESSAGE,
+  PROTECTED_UNSUPPORTED_NO_CHANGE_MESSAGE,
+  protectedUnsupportedError,
+} from "./deploymentProtection";
 import { resolveAppId, resolveDeploymentId } from "./resolveNames";
 import { buildApiUrl, UsageError, type CommandDeps } from "./shared";
 
@@ -45,6 +52,7 @@ export async function executeDeploymentSetting(
   const autoDisablePatch = buildAutoDisablePatch(command);
   const body: {
     auto_disable?: Record<string, unknown>;
+    protected?: boolean;
     require_promotion?: boolean;
     require_service_account?: boolean;
   } = {};
@@ -57,6 +65,9 @@ export async function executeDeploymentSetting(
   }
   if (command.requireServiceAccount !== undefined) {
     body.require_service_account = command.requireServiceAccount;
+  }
+  if (command.protected !== undefined) {
+    body.protected = command.protected;
   }
 
   if (Object.keys(body).length === 0) {
@@ -83,6 +94,19 @@ export async function executeDeploymentSetting(
   const enablesGate =
     command.requirePromotion === true || command.requireServiceAccount === true;
   const hasAutoDisable = autoDisablePatch !== undefined;
+  const hasProtected = command.protected !== undefined;
+  const protectedOnly = hasProtected && Object.keys(body).length === 1;
+
+  // An older server would apply the other fields and drop `protected`; a
+  // `protected`-only body is refused there with a 400 instead (below).
+  if (hasProtected && !protectedOnly) {
+    await assertServerSupportsProtectedForUpdate(
+      command.serverUrl,
+      command.token,
+      url,
+      deps,
+    );
+  }
 
   // When combining auto_disable with enabling a release gate, verify gate
   // support before PATCH so an older server cannot partially apply auto_disable
@@ -113,16 +137,19 @@ export async function executeDeploymentSetting(
   } catch (error) {
     if (
       !hasAutoDisable &&
-      hasGateFlags &&
+      (hasGateFlags || protectedOnly) &&
       isGateOnlyUpdateRefusedByOlderServer(error)
     ) {
+      const message = protectedOnly
+        ? PROTECTED_UNSUPPORTED_NO_CHANGE_MESSAGE
+        : RELEASE_GATES_UNSUPPORTED_NO_CHANGE_MESSAGE;
       throw new ServerFeatureUnavailableError(
         new HttpProblemError(
-          { ...error.problem, hint: RELEASE_GATES_UNSUPPORTED_NO_CHANGE_MESSAGE },
+          { ...error.problem, hint: message },
           error.responseStatus,
           error.serverUrl,
         ),
-        RELEASE_GATES_UNSUPPORTED_NO_CHANGE_MESSAGE,
+        message,
       );
     }
     throw error;
@@ -135,13 +162,56 @@ export async function executeDeploymentSetting(
         RELEASE_GATES_UNSUPPORTED_IGNORED_MESSAGE,
       );
     }
-    return appendWarning(response, {
+    response = appendWarning(response, {
       code: "release-gates-unsupported",
       detail: RELEASE_GATES_UNSUPPORTED_FALSE_WARNING,
     });
   }
 
+  const updated = isRecord(response) ? response.deployment : undefined;
+  if (hasProtected && isRecord(updated) && !deploymentHasProtectedField(updated)) {
+    if (command.protected) {
+      throw protectedUnsupportedError(
+        command.serverUrl,
+        PROTECTED_UNSUPPORTED_IGNORED_MESSAGE,
+      );
+    }
+    response = appendWarning(response, PROTECTED_UNSUPPORTED_FALSE_WARNING);
+  }
+
   return response;
+}
+
+async function assertServerSupportsProtectedForUpdate(
+  serverUrl: string,
+  token: string | undefined,
+  deploymentUrl: string,
+  deps: CommandDeps,
+): Promise<void> {
+  let response: unknown;
+  try {
+    response = await authenticatedRequest(deps, {
+      init: { method: "GET" },
+      serverUrl,
+      token,
+      url: deploymentUrl,
+    });
+  } catch (error) {
+    if (error instanceof HttpStatusError && error.isMissingRoute()) {
+      throw protectedUnsupportedError(
+        serverUrl,
+        PROTECTED_UNSUPPORTED_NO_CHANGE_MESSAGE,
+      );
+    }
+    throw error;
+  }
+
+  if (!deploymentHasProtectedField(isRecord(response) ? response.deployment : undefined)) {
+    throw protectedUnsupportedError(
+      serverUrl,
+      PROTECTED_UNSUPPORTED_NO_CHANGE_MESSAGE,
+    );
+  }
 }
 
 async function assertServerSupportsReleaseGatesForUpdate(
@@ -201,7 +271,8 @@ function isGateOnlyUpdateRefusedByOlderServer(
     (entry) =>
       isRecord(entry) &&
       (entry.field === "require_promotion" ||
-        entry.field === "require_service_account"),
+        entry.field === "require_service_account" ||
+        entry.field === "protected"),
   );
 }
 

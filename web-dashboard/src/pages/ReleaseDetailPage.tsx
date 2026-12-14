@@ -144,7 +144,7 @@ function ReleaseDetail({
   // its own once the job is terminal or absent.
   const releaseQuery = useRelease(releaseId, { poll: true });
   const appQuery = useApp(appId);
-  const { can, resolved: roleResolved } = useTeamRole(teamId);
+  const { can, resolved: roleResolved } = useTeamRole(teamId, appId);
   // Resolves release.createdBy (an opaque user id) to a member name where the
   // bindings are readable; falls back to a shortened id otherwise.
   const resolveUser = useUserLabel(teamId);

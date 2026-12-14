@@ -322,7 +322,7 @@ Bitbucket Cloud can be configured as a sign-in provider next to GitHub,
 GitLab, or as the only provider. The dashboard login page shows one button per
 configured provider ("Continue with
 GitHub" / "Continue with Bitbucket" / "Continue with GitLab"), and each identity resolves to the same
-kind of account — admin emails and RBAC work identically (invitations match the confirmed primary email on Bitbucket, whereas GitHub matches any verified email).
+kind of account — admin emails and RBAC work identically (invitations match any verified email on the account).
 `cmpatch login` signs in through the same dashboard page in the browser, so
 Bitbucket users get the CLI signed in the same way — the provider choice
 happens on the login page, not in the CLI.
@@ -382,7 +382,7 @@ Bitbucket primary email must be **confirmed**; sign-in fails otherwise with a
 GitLab (gitlab.com or self-hosted) can be configured as a sign-in provider
 next to GitHub/Bitbucket, or as a provider when they are omitted. The
 dashboard login page shows one button per configured provider, and every
-identity resolves to the same kind of account — admin emails and RBAC work identically (invitations match the confirmed primary email on GitLab, whereas GitHub matches any verified email). `cmpatch login` signs in through the same
+identity resolves to the same kind of account — admin emails and RBAC work identically (invitations match any verified email on the account). `cmpatch login` signs in through the same
 dashboard page in the browser, so GitLab users get the CLI signed in the
 same way — the provider choice happens on the login page, not in the CLI.
 
@@ -1035,8 +1035,7 @@ know. The single `default-team` is resolved automatically, so no team flag is
 needed:
 
 ```bash
-# By email — matches a verified provider email on first sign-in
-# (GitHub: any verified address; Bitbucket/GitLab: identity email).
+# By email — matches any verified address on the sign-in account.
 cmpatch member invite \
   --server-url https://updates.example.com \
   --email coworker@example.com \

@@ -22,12 +22,10 @@ import {
 import {
   createMetricEvent,
   enqueueMetricEvent,
+  recordDownloadFailure,
   recordEvent,
 } from "./events";
-import {
-  commonFailurePayload,
-  networkFailurePayload,
-} from "./failurePayload";
+import { commonFailurePayload } from "./failurePayload";
 import {
   forgetDownloadedPackage,
   nativeDownloadRequest,
@@ -134,14 +132,11 @@ async function installNativeDownloadedPackage(
       );
     } catch (downloadError) {
       forgetDownloadedPackage(remotePackage);
-      await recordEvent("Failed", {
+      await recordDownloadFailure({
         packageHash: localPackage.packageHash,
         deploymentKey,
         deliveryType: "full_bundle",
-        status: "download",
-        reason: "network",
-        payload: networkFailurePayload(downloadError),
-      });
+      }, downloadError);
       throw downloadError;
     }
 

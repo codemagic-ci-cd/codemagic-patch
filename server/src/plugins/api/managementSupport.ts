@@ -26,7 +26,7 @@ import {
   createTeamNotFoundProblem,
   type PreparedJsonResponse,
 } from "./routeSupport";
-import type { AppPlatform } from "../../domain";
+import type { AppPlatform, Deployment } from "../../domain";
 import {
   isJsonObject,
   parseOptionalAppPlatform,
@@ -377,6 +377,14 @@ export function prepareDeploymentUpdateResponse(
     };
   }
 
+  if (result.outcome === "protected") {
+    const problem = createDeploymentProtectedProblem(result.deployment, "rename");
+    return {
+      body: problem,
+      status: problem.status,
+    };
+  }
+
   const problem = createProblem({
     detail: "deployment name already exists within the app",
     status: 409,
@@ -406,6 +414,14 @@ export function prepareDeploymentDeleteResponse(
     };
   }
 
+  if (result.outcome === "protected") {
+    const problem = createDeploymentProtectedProblem(result.deployment, "delete");
+    return {
+      body: problem,
+      status: problem.status,
+    };
+  }
+
   const problem = createProblem({
     detail:
       result.reason === "source_release_active_job_exists"
@@ -424,6 +440,22 @@ export function prepareDeploymentDeleteResponse(
     body: problem,
     status: problem.status,
   };
+}
+
+function createDeploymentProtectedProblem(
+  deployment: Deployment,
+  verb: "delete" | "rename",
+): ProblemDetails {
+  return createProblem({
+    detail: `deployment "${deployment.name}" is protected; only a team admin or owner can ${verb} it, or unprotect it first`,
+    extensions: {
+      deployment_id: deployment.id,
+      deployment_name: deployment.name,
+      reason: "deployment_protected",
+    },
+    status: 403,
+    typeSuffix: "deployment-protected",
+  });
 }
 
 /**
@@ -756,6 +788,7 @@ export function parseDeploymentCreateInput(
       value: {
         appId: string;
         name: string;
+        protected?: boolean;
         requirePromotion?: boolean;
         requireServiceAccount?: boolean;
       };
@@ -812,6 +845,7 @@ export function parseDeploymentUpdateInput(
         autoDisable?: AutoDisablePolicyPatch;
         deploymentId: string;
         name?: string;
+        protected?: boolean;
         requirePromotion?: boolean;
         requireServiceAccount?: boolean;
       };
@@ -831,17 +865,19 @@ export function parseDeploymentUpdateInput(
   const hasAutoDisable = body.auto_disable !== undefined;
   const hasRequirePromotion = body.require_promotion !== undefined;
   const hasRequireServiceAccount = body.require_service_account !== undefined;
+  const hasProtected = body.protected !== undefined;
 
   if (
     !hasName &&
     !hasAutoDisable &&
     !hasRequirePromotion &&
-    !hasRequireServiceAccount
+    !hasRequireServiceAccount &&
+    !hasProtected
   ) {
     return {
       kind: "error",
       problem: singleFieldValidationProblem(
-        "deployment update body must include name, auto_disable, require_promotion or require_service_account",
+        "deployment update body must include name, auto_disable, require_promotion, require_service_account or protected",
         "body",
         "required",
       ),
@@ -852,6 +888,7 @@ export function parseDeploymentUpdateInput(
     autoDisable?: AutoDisablePolicyPatch;
     deploymentId: string;
     name?: string;
+    protected?: boolean;
     requirePromotion?: boolean;
     requireServiceAccount?: boolean;
   } = { deploymentId };
@@ -906,11 +943,13 @@ function parseDeploymentGateFields(body: Record<string, unknown>):
   | {
       kind: "success";
       value: {
+        protected?: boolean;
         requirePromotion?: boolean;
         requireServiceAccount?: boolean;
       };
     } {
   const value: {
+    protected?: boolean;
     requirePromotion?: boolean;
     requireServiceAccount?: boolean;
   } = {};
@@ -941,6 +980,20 @@ function parseDeploymentGateFields(body: Record<string, unknown>):
       };
     }
     value.requireServiceAccount = body.require_service_account;
+  }
+
+  if (body.protected !== undefined) {
+    if (typeof body.protected !== "boolean") {
+      return {
+        kind: "error",
+        problem: singleFieldValidationProblem(
+          "protected must be a boolean",
+          "protected",
+          "invalid_type",
+        ),
+      };
+    }
+    value.protected = body.protected;
   }
 
   return { kind: "success", value };

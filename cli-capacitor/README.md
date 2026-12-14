@@ -71,8 +71,9 @@ That puts `cmpatch-capacitor` on your `PATH`; `cmpatch-capacitor --version` conf
 With nvm, a global command belongs to the Node version it was installed under, so use the
 same one in the terminal where you run it.
 
-On a terminal, `cmpatch-capacitor` tells you after a command when a newer version is on
-npm. Set `CMPATCH_NO_UPDATE_CHECK=1` (or `NO_UPDATE_NOTIFIER=1`) to turn that check off.
+On a terminal, `cmpatch-capacitor` tells you after a command when a newer CLI version is
+on npm or when your self-hosted server has a newer release available. Set
+`CMPATCH_NO_UPDATE_CHECK=1` (or `NO_UPDATE_NOTIFIER=1`) to turn those notices off.
 
 ### From source
 
@@ -116,7 +117,9 @@ Every command that talks to the server needs it named: `--server-url <url>`, or
 `CODEMAGIC_PATCH_SERVER_URL` as above. With neither, this machine's default server is
 used, if it has one: `cmpatch-capacitor config set --server-url <url>` stores it (in
 `~/.codemagic-patch/config.json`), `config list` shows it and `config unset --server-url`
-forgets it. Signing in does not set a default server.
+forgets it. If an interactive `login` asks you to choose a server, it saves
+your choice as the default after you sign in. Passing `--server-url` or setting
+`CODEMAGIC_PATCH_SERVER_URL` leaves the default unchanged.
 
 ## Sign in
 

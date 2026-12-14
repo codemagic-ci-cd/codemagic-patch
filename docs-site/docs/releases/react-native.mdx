@@ -17,6 +17,35 @@ npm install @codemagic/react-native-patch@latest
 Reference: [SDK reference](/docs/reference/sdk-reference) ·
 [GitHub releases](https://github.com/codemagic-ci-cd/codemagic-patch/releases?q=react-native-patch)
 
+## 0.9.1 {#v0-9-1}
+
+*14th December 2026*
+
+### Retryable download failure budget
+
+Reports one `Failed` metric event on the third consecutive retryable artifact
+download failure for the same release on a device, reducing noise from brief
+network drops while keeping release error rates actionable.
+
+- Applies to HTTP `408`, `429`, `502`, `503`, and `504` responses and native
+  timeout, offline, and lost-connection errors (including lost Android response
+  streams). Non-retryable errors such as HTTP `403` and pre-response connection
+  refusals still report on the first failure.
+- Retains the streak across app launches and resets it after a full-bundle
+  download, a successful patch install, or a terminal download error; if a
+  patch download or install falls back to the full bundle, only the final
+  download outcome counts.
+- Host apps still receive every download error immediately from `sync()` or
+  `downloadUpdate()`.
+
+See [Analytics and metrics](/docs/using-patch/analytics).
+
+### React Native 0.89
+
+- Verified on React Native 0.89.0 with the New Architecture on Android and iOS.
+
+See the [SDK release](https://github.com/codemagic-ci-cd/codemagic-patch/releases/tag/%40codemagic/react-native-patch%400.9.1).
+
 ## 0.9.0 {#v0-9-0}
 
 *30th November 2026*

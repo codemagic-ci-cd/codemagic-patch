@@ -852,7 +852,7 @@ const commandSpecs: RunnableCommandSpec[] = [
     kind: "init",
     help: [
       {
-        description: `Initialize ${PRODUCT_NAME} for this project: connect a server, team, app and deployment per platform, then wire the SDK. Runs as an interactive wizard; pass flags to script it. Also accepts every \`cmpatch wire\` flag; see \`cmpatch wire --help\`.`,
+        description: `Initialize ${PRODUCT_NAME} for this project: connect a server, team, app and deployment per platform, then wire the SDK. With no server URL configured, asks whether to use the hosted service or a server you host. Runs as an interactive wizard; pass flags to script it. Also accepts every \`cmpatch wire\` flag; see \`cmpatch wire --help\`.`,
         examples: [
           "cmpatch init",
           "cmpatch init --ios-app MyApp-iOS --android-app MyApp-Android --yes",
@@ -1501,7 +1501,7 @@ const commandSpecs: RunnableCommandSpec[] = [
     help: [
       {
         description:
-          "Show your own roles and permissions on a team, as the server grants them. Without a selector, uses the stored default team or the only team you can see.",
+          "Show your own roles and permissions on a team, and on each app of it you hold a role on, as the server grants them. Without a selector, uses the stored default team or the only team you can see.",
         examples: [
           "cmpatch team access",
           "cmpatch team access --team-id team_123 --format json",
@@ -1879,6 +1879,10 @@ const commandSpecs: RunnableCommandSpec[] = [
                 flag: "--require-service-account",
                 summary: "Require a team service account to create or promote releases",
               },
+              {
+                flag: "--protected",
+                summary: "Only a team admin or owner can rename or delete it (Staging and Production are protected)",
+              },
               ...serverFlagHelp,
             ],
           },
@@ -1929,6 +1933,7 @@ const commandSpecs: RunnableCommandSpec[] = [
       fields: [
         ["Name", "deployment.name"],
         ["Deployment ID", "deployment.id"],
+        ["Protected", "deployment.protected"],
         ["Require promotion", "deployment.require_promotion"],
         ["Require service account", "deployment.require_service_account"],
         ["Auto-disable", "deployment.auto_disable.enabled"],
@@ -1952,7 +1957,7 @@ const commandSpecs: RunnableCommandSpec[] = [
     help: [
       {
         description:
-          "View or update deployment release guardrails and auto-disable settings.",
+          "View or update deployment protection, release guardrails and auto-disable settings.",
         examples: [
           "cmpatch deployment setting --deployment Production",
           "cmpatch deployment setting --deployment Production --require-promotion=true",
@@ -1972,6 +1977,11 @@ const commandSpecs: RunnableCommandSpec[] = [
                 flag: "--require-service-account=<true|false>",
                 summary:
                   "Require a team service account to create or promote releases (omit all setting flags to view)",
+              },
+              {
+                flag: "--protected=<true|false>",
+                summary:
+                  "Allow only team admins and owners to rename or delete the deployment (omit all setting flags to view)",
               },
               {
                 flag: "--auto-disable=<true|false>",
@@ -2003,7 +2013,7 @@ const commandSpecs: RunnableCommandSpec[] = [
         ],
         group: "management",
         usage:
-          "cmpatch deployment setting (--deployment <name> | --deployment-id <id>) [--require-promotion=<true|false>] [--require-service-account=<true|false>] [--auto-disable=<true|false>] [--auto-disable-warning-threshold=<0-1|none>] [--auto-disable-disable-threshold=<0-1|none>] [--auto-disable-min-reports=<n>] [--auto-disable-min-age=<minutes>] [flags]",
+          "cmpatch deployment setting (--deployment <name> | --deployment-id <id>) [--protected=<true|false>] [--require-promotion=<true|false>] [--require-service-account=<true|false>] [--auto-disable=<true|false>] [--auto-disable-warning-threshold=<0-1|none>] [--auto-disable-disable-threshold=<0-1|none>] [--auto-disable-min-reports=<n>] [--auto-disable-min-age=<minutes>] [flags]",
       }
     ],
     parse: parseDeploymentSetting,
@@ -2611,7 +2621,7 @@ const commandSpecs: RunnableCommandSpec[] = [
     help: [
       {
         description:
-          "Sign in with the browser or a personal access token. Browser sign-in opens the dashboard and finishes over a localhost redirect.",
+          "Sign in with the browser or a personal access token. Browser sign-in opens the dashboard and finishes over a localhost redirect. With no server URL configured, asks whether to use the hosted service or a server you host, and saves that URL as the default when this machine has none.",
         flags: [
           {
             flags: [
@@ -2696,6 +2706,14 @@ const commandSpecs: RunnableCommandSpec[] = [
                 flag: "--role <role>",
                 summary: "Role to grant: viewer, developer, admin, or owner",
               },
+              {
+                flag: "--app <name>",
+                summary: "Grant the role on this app only (viewer or developer); default: the whole team",
+              },
+              {
+                flag: "--app-id <id>",
+                summary: "App id (alternative to --app)",
+              },
               ...teamSelectorFlagHelp,
               ...serverFlagHelp,
             ],
@@ -2730,6 +2748,14 @@ const commandSpecs: RunnableCommandSpec[] = [
                 summary: "Role granted on acceptance: viewer, developer, admin, or owner",
               },
               {
+                flag: "--app <name>",
+                summary: "Invite to this app only (viewer or developer); default: the whole team",
+              },
+              {
+                flag: "--app-id <id>",
+                summary: "App id (alternative to --app)",
+              },
+              {
                 flag: "--expires-in-days <days>",
                 summary: "Invitation validity (default: 14)",
               },
@@ -2761,6 +2787,14 @@ const commandSpecs: RunnableCommandSpec[] = [
               {
                 flag: "--role <role>",
                 summary: "Role to grant: viewer, developer, admin, or owner",
+              },
+              {
+                flag: "--app <name>",
+                summary: "Limit the account to this app (viewer or developer); default: the whole team",
+              },
+              {
+                flag: "--app-id <id>",
+                summary: "App id (alternative to --app)",
               },
               {
                 flag: "--display-name <name>",
@@ -2852,7 +2886,7 @@ const commandSpecs: RunnableCommandSpec[] = [
         result,
         "invitations",
         "No invitations found. Invite one with `cmpatch member invite --email <email>`.",
-        ["ID", "INVITEE", "ROLE", "STATUS", "EXPIRES"],
+        ["ID", "INVITEE", "ROLE", "SCOPE", "STATUS", "EXPIRES"],
         (invitation) => {
           const role = readRecord(invitation, "role");
           return [
@@ -2863,6 +2897,7 @@ const commandSpecs: RunnableCommandSpec[] = [
               ? `@${invitation.github_handle}`
               : readCell(invitation, "email"),
             readCell(role, "key", ""),
+            scopeCell(invitation.app),
             readCell(invitation, "status", ""),
             readCell(invitation, "expires_at", ""),
           ];
@@ -2925,7 +2960,7 @@ const commandSpecs: RunnableCommandSpec[] = [
         "No members found. Add one with `cmpatch member add --email <email>`.",
         // The user id stays in JSON: `--email` and `--binding-id` select a
         // member, so the column goes to the name people know.
-        ["BINDING ID", "NAME", "EMAIL", "ROLE", "SERVICE ACCOUNT", "RESTRICTION"],
+        ["BINDING ID", "NAME", "EMAIL", "ROLE", "SCOPE", "SERVICE ACCOUNT", "RESTRICTION"],
         (binding) => {
           const user = readRecord(binding, "user");
           const role = readRecord(binding, "role");
@@ -2934,6 +2969,7 @@ const commandSpecs: RunnableCommandSpec[] = [
             readCell(user, "display_name"),
             readCell(user, "email", ""),
             readCell(role, "key", ""),
+            scopeCell(binding.app),
             typeof user.owner_team_id === "string" ? "yes" : "",
             restrictionCell(binding.restriction),
           ];
@@ -2963,6 +2999,14 @@ const commandSpecs: RunnableCommandSpec[] = [
               {
                 flag: "--role <role>",
                 summary: "Role of the binding to remove",
+              },
+              {
+                flag: "--app <name>",
+                summary: "App of the binding, when the member holds the role on an app",
+              },
+              {
+                flag: "--app-id <id>",
+                summary: "App id (alternative to --app)",
               },
               {
                 flag: "--binding-id <id>",
@@ -3005,6 +3049,14 @@ const commandSpecs: RunnableCommandSpec[] = [
               {
                 flag: "--from-role <role>",
                 summary: "Current role, when the member has several",
+              },
+              {
+                flag: "--app <name>",
+                summary: "App of the binding, when the member holds the role on an app",
+              },
+              {
+                flag: "--app-id <id>",
+                summary: "App id (alternative to --app)",
               },
               {
                 flag: "--binding-id <id>",
@@ -4480,6 +4532,25 @@ function summarizeSlackManifest(result: unknown): ActionSummary | null {
 }
 
 /**
+ * Where a binding or invitation grants its role: `team`, or `app <name>`.
+ * An older server sends no `app`; everything it lists is team-wide.
+ */
+function scopeCell(app: unknown): string {
+  if (!isRecord(app)) {
+    return "team";
+  }
+
+  const name =
+    typeof app.name === "string"
+      ? app.name
+      : typeof app.id === "string"
+        ? app.id
+        : undefined;
+
+  return name === undefined ? "team" : `app ${name}`;
+}
+
+/**
  * The server's restriction on a member-list binding, as what it blocks:
  * `last owner: remove, change role`. Empty for `null` (unrestricted) and for
  * an absent field (a server that does not say); the JSON keeps the detail.
@@ -4957,6 +5028,9 @@ function readBooleanCell(value: Record<string, unknown>, key: string): string {
 
 function formatDeploymentProtection(deployment: Record<string, unknown>): string {
   const gates: string[] = [];
+  if (deployment.protected === true) {
+    gates.push("protected");
+  }
   if (deployment.require_promotion === true) {
     gates.push("promotion");
   }

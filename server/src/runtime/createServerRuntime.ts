@@ -125,6 +125,7 @@ import type {
   ReleaseMetricsReadRouteHandler,
   ReadinessCheckResult,
   ServerStatusRouteHandler,
+  ServerUpdateProvider,
   ReleaseGateCheckRouteHandler,
   ReleasePatchRouteHandler,
   ReleasePreviewRouteHandler,
@@ -149,6 +150,7 @@ import { assembleDeploymentTimeseries } from "../app/metricsTimeseries";
 import { createLatestServerReleaseLookup } from "../app/latestServerRelease";
 import {
   collectServerStatus,
+  compareRunningToLatest,
   downloadUrlProbe,
   readProcessDisk,
   readinessProbe,
@@ -277,6 +279,7 @@ export interface ServerRuntime {
   releaseReadHandler?: ReleaseReadRouteHandler;
   releaseUploadStorage?: StorageAdapter;
   serverStatusHandler?: ServerStatusRouteHandler;
+  serverUpdateProvider?: ServerUpdateProvider;
   slackConnectionHandlers?: SlackConnectionHandlers;
   start(): Promise<void>;
   teamAppsListHandler?: TeamAppsListRouteHandler;
@@ -1042,10 +1045,15 @@ export async function createServerRuntime(
       s3Endpoint: config.s3?.endpoint,
       storageAdapter: config.storageAdapter,
     });
+    // Read once at runtime init so the control-plane onSend hook never does
+    // synchronous disk I/O or throws after a route handler completes.
+    const runningServerVersion = readServerVersion();
+    const updateCheckAbortController = new AbortController();
     const latestServerRelease =
       config.updateCheck && statusTopology.hosting === "self-hosted"
         ? createLatestServerReleaseLookup({
             apiBaseUrl: config.updateCheck.githubApiBaseUrl,
+            signal: updateCheckAbortController.signal,
           })
         : null;
     // The report describes the database and storage the way the Status page
@@ -1201,6 +1209,7 @@ export async function createServerRuntime(
         config.mode === "all" && storage ? storage : undefined,
 
       async close() {
+        updateCheckAbortController.abort();
         // First: a sweep in flight may enqueue recovered jobs, which the
         // queue and executor below then finish before they stop.
         await jobSweepTask.stop();
@@ -1271,13 +1280,33 @@ export async function createServerRuntime(
               return {};
             },
           },
-          readRunningVersion: () => getServerVersion(),
+          readRunningVersion: () => runningServerVersion,
           topology: statusTopology,
         }).finally(() => {
           inflightServerStatus = null;
         });
         return inflightServerStatus;
       },
+
+      serverUpdateProvider:
+        latestServerRelease === null || runningServerVersion === null
+          ? undefined
+          : () => {
+              const latest = latestServerRelease.peek();
+              if (latest === null) {
+                return null;
+              }
+              if (
+                compareRunningToLatest(runningServerVersion, latest.version) !==
+                true
+              ) {
+                return null;
+              }
+              return {
+                latestVersion: latest.version,
+                runningVersion: runningServerVersion,
+              };
+            },
 
       async workerReconcileHandler(jobId) {
         return runReconcile(jobId as ReleaseJobId);
@@ -1900,6 +1929,9 @@ function createManagementHandlers(
           deploymentId: idGenerator.createDeploymentId() as DeploymentId,
           deploymentKey: idGenerator.createDeploymentKey(),
           name: input.name,
+          ...(input.protected === undefined
+            ? {}
+            : { protected: input.protected }),
           ...(input.requirePromotion === undefined
             ? {}
             : { requirePromotion: input.requirePromotion }),
@@ -1959,10 +1991,14 @@ function createManagementHandlers(
 
     async deploymentUpdateHandler(input) {
       return repository.updateDeployment(input.deploymentId as DeploymentId, {
+        allowProtected: input.allowProtected,
         ...(input.autoDisable === undefined
           ? {}
           : { autoDisable: input.autoDisable }),
         ...(input.name === undefined ? {} : { name: input.name }),
+        ...(input.protected === undefined
+          ? {}
+          : { protected: input.protected }),
         ...(input.requirePromotion === undefined
           ? {}
           : { requirePromotion: input.requirePromotion }),
@@ -1991,8 +2027,9 @@ function createManagementHandlers(
 
     ...(options.deleteDeploymentStaticState
       ? {
-          async deploymentDeleteHandler(deploymentId) {
+          async deploymentDeleteHandler(deploymentId, { allowProtected }) {
             const result = await repository.deleteDeployment(deploymentId as DeploymentId, {
+              allowProtected,
               beforeDeleteStaticState: options.deleteDeploymentStaticState,
             });
             if (result.outcome === "deleted") {
@@ -2046,6 +2083,8 @@ function createManagementHandlers(
         const result =
           await ownerInvitations.repository.createTeamWithOwnerInvitation({
             invitation: {
+              // An owner invitation is for the whole team.
+              appId: null,
               createdAt,
               createdBy: input.owner.createdBy as UserId | null,
               expiresAt: addDays(createdAt, ownerInvitations.invitationTtlDays),
@@ -2131,6 +2170,7 @@ function createIamHandlers(
   return {
     async iamRoleBindingCreateHandler(input) {
       return repository.grantTeamRoleBinding({
+        appId: input.appId as AppId | null,
         bindingId: createRandomPrefixedId("rb") as RoleBindingId,
         createdAt: new Date(),
         createdBy: input.createdBy as UserId,
@@ -2236,6 +2276,7 @@ function createIamUserProvisionHandler(
       const now = new Date();
       const generated = generateApiToken();
       const result = await iamRepository.provisionUser({
+        appId: input.appId as AppId | null,
         bindingId: createRandomPrefixedId("rb") as RoleBindingId,
         createdAt: now,
         createdBy: input.createdBy as UserId,
@@ -2305,6 +2346,7 @@ function createIamInvitationHandlers(
       const expiresInDays = input.expiresInDays ?? invitationTtlDays;
       const expiresAt = addDays(createdAt, expiresInDays);
       const result = await repository.createTeamInvitation({
+        appId: input.appId as AppId | null,
         createdAt,
         createdBy: input.createdBy as UserId,
         expiresAt,
@@ -2519,12 +2561,14 @@ function toIamInvitationCreateHandlerResult(
     case "account_disabled":
     case "not_found":
     case "role_not_supported":
+    case "app_scope_role_not_supported":
     case "service_account_other_team":
       return result;
   }
 }
 
 function toIamInvitationRouteModel(input: {
+  app: { id: string; name: string } | null;
   invitation: {
     acceptedAt: Date | null;
     acceptedBy: UserId | null;
@@ -2548,6 +2592,7 @@ function toIamInvitationRouteModel(input: {
 }): IamInvitationRouteModel {
   return {
     acceptedAt: input.invitation.acceptedAt,
+    app: input.app,
     acceptedBy: input.invitation.acceptedBy,
     createdAt: input.invitation.createdAt,
     createdBy: input.invitation.createdBy,

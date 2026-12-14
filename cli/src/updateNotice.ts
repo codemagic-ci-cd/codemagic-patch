@@ -2,7 +2,11 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import { notifyOfUpdate } from "@codemagic/patch-shared";
+import {
+  notifyOfServerUpdate,
+  notifyOfUpdate,
+  type ServerUpdateInfo,
+} from "@codemagic/patch-shared";
 
 import { sourceBundlePath } from "./commands/selfhostInstall/hostBootstrap";
 import { resolveConfigHome } from "./configStore";
@@ -84,5 +88,26 @@ export function writeUpdateNotice(
       mkdirSync(dirname(statePath()), { mode: 0o700, recursive: true });
       writeFileSync(statePath(), text);
     },
+  });
+}
+
+export function writeServerUpdateNotice(
+  deps: {
+    env: Record<string, string | undefined>;
+    stderr: WritableStream;
+    stdout: WritableStream;
+  },
+  jsonRequested: boolean,
+  palette: Palette,
+  update: ServerUpdateInfo | null,
+): void {
+  notifyOfServerUpdate({
+    env: deps.env,
+    hint: "Upgrade with `cmpatch selfhost upgrade`.",
+    jsonRequested,
+    stderr: deps.stderr,
+    stdout: deps.stdout,
+    style: palette.warn,
+    update,
   });
 }

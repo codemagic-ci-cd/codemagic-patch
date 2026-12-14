@@ -28,7 +28,7 @@ cmpatch release-react --deployment Staging --dry-run
 cmpatch release-react --deployment Staging
 ```
 
-`cmpatch init` guides you to install a server or enter an existing server URL,
+`cmpatch init` guides you to the hosted service (https://ota.codemagicpatch.dev), or to install a server or enter an existing server URL,
 sign in when needed, writes the selected context to
 `codemagic-patch.config.json`, and wires the SDK into the app. Rebuild and
 install the native app before testing its first OTA release.

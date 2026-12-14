@@ -116,17 +116,22 @@ export async function fetchBitbucketUser(
 }
 
 /**
- * Walks `GET /2.0/user/emails` pages (absolute `next` links) until a
- * confirmed primary email is found or pages are exhausted.
+ * Walks `GET /2.0/user/emails` (absolute `next` links, up to
+ * `MAX_EMAIL_PAGES`). The account email is the confirmed primary. Every
+ * confirmed address is returned so invitation matching can use it. No
+ * confirmed primary resolves to `verified_email_required`.
  */
-export async function fetchBitbucketVerifiedPrimaryEmail(
+export async function fetchBitbucketVerifiedEmails(
   fetchImpl: typeof globalThis.fetch,
   apiBaseUrl: string,
   accessToken: string,
 ): Promise<
   | {
       outcome: "success";
+      /** Confirmed primary. Becomes the Patch account email. */
       email: string;
+      /** Every confirmed address on the account (includes the primary). */
+      verifiedEmails: string[];
     }
   | {
       outcome: "email_scope_required";
@@ -140,6 +145,8 @@ export async function fetchBitbucketVerifiedPrimaryEmail(
     }
 > {
   let url: string | null = `${apiBaseUrl}/2.0/user/emails?pagelen=100`;
+  const verifiedEmails: string[] = [];
+  let primary: string | null = null;
 
   for (let page = 0; page < MAX_EMAIL_PAGES && url !== null; page += 1) {
     const response = await getBitbucketJson(fetchImpl, url, accessToken);
@@ -161,26 +168,34 @@ export async function fetchBitbucketVerifiedPrimaryEmail(
       return providerError("Bitbucket email lookup returned an invalid response");
     }
 
-    const primary = (body.values as BitbucketEmailResponse[]).find(
-      (email) =>
-        email.is_primary === true &&
-        email.is_confirmed === true &&
-        typeof email.email === "string" &&
-        email.email.length > 0,
-    );
+    for (const entry of body.values as BitbucketEmailResponse[]) {
+      if (
+        entry.is_confirmed !== true ||
+        typeof entry.email !== "string" ||
+        entry.email.length === 0
+      ) {
+        continue;
+      }
 
-    if (primary && typeof primary.email === "string") {
-      return {
-        email: primary.email,
-        outcome: "success",
-      };
+      verifiedEmails.push(entry.email);
+      if (entry.is_primary === true && primary === null) {
+        primary = entry.email;
+      }
     }
 
     url = typeof body.next === "string" && body.next.length > 0 ? body.next : null;
   }
 
+  if (primary === null) {
+    return {
+      outcome: "verified_email_required",
+    };
+  }
+
   return {
-    outcome: "verified_email_required",
+    email: primary,
+    outcome: "success",
+    verifiedEmails,
   };
 }
 

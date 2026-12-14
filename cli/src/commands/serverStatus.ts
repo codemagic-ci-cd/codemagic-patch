@@ -197,7 +197,10 @@ function latestReleaseDetail(
 
   if (updateAvailable === true) {
     const url = nonEmptyString(probe.html_url);
-    return url === undefined ? `${latest} available` : `${latest} available, ${url}`;
+    const upgradeHint = "run `cmpatch selfhost upgrade`";
+    return url === undefined
+      ? `${latest} available (${upgradeHint})`
+      : `${latest} available (${upgradeHint}), ${url}`;
   }
 
   return updateAvailable === false

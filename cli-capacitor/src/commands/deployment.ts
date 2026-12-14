@@ -29,6 +29,7 @@ import {
 } from "../command";
 import { assertConsentPossible, enforceMutationSafety } from "../mutation";
 import { isRecord } from "../output";
+import { HttpProblemError, ServerFeatureUnavailableError } from "../problem-details";
 import { pathWithQuery, resolveAppId, resolveDeploymentId } from "../resolveNames";
 import { releaseListOutput } from "./releaseManage";
 
@@ -36,6 +37,7 @@ const DEPLOYMENT_FIELDS = [
   ["name", "name"],
   ["id", "id"],
   ["deployment key", "deployment_key"],
+  ["protected", "protected"],
   ["app", "app_id"],
   ["created", "created_at"],
 ] as const;
@@ -52,6 +54,11 @@ function deploymentRecord(result: unknown): CommandOutput {
 const deploymentCreate: CommandDefinition = {
   flags: [
     { help: "Name of the new deployment, e.g. Beta", name: "name", type: "string", value: "name" },
+    {
+      help: "Only a team admin or owner can rename or delete it (Staging and Production are)",
+      name: "protected",
+      type: "boolean",
+    },
     ...APP_SELECTOR_FLAGS,
     ...CONNECTION_FLAGS,
     FORMAT_FLAG,
@@ -65,26 +72,63 @@ const deploymentCreate: CommandDefinition = {
       target: () => readApiTarget(values, deps),
     });
     const appId = await resolveAppId(deps, target, selector);
+    const path = `/v1/apps/${encodeURIComponent(appId)}/deployments`;
+    const isProtected = readBoolean(values, "protected");
 
-    return deploymentRecord(
-      await authenticatedRequest(
-        deps,
-        target,
-        `/v1/apps/${encodeURIComponent(appId)}/deployments`,
-        {
-          body: JSON.stringify({ name }),
-          headers: {
-            "content-type": "application/json",
-            "idempotency-key": deps.randomUUID(),
-          },
-          method: "POST",
-        },
-      ),
-    );
+    // A server that predates `protected` ignores it: check its deployments
+    // first, and the created one in case the app had none.
+    if (isProtected) {
+      const listed = await authenticatedRequest(deps, target, path, { method: "GET" });
+      const deployments = isRecord(listed) ? listed.deployments : undefined;
+      if (Array.isArray(deployments) && deployments.some((row) => !hasProtectedField(row))) {
+        throw protectedUnsupportedError(target.serverUrl, PROTECTED_UNSUPPORTED_NO_CHANGE_MESSAGE);
+      }
+    }
+
+    const result = await authenticatedRequest(deps, target, path, {
+      body: JSON.stringify({ name, ...(isProtected ? { protected: true } : {}) }),
+      headers: {
+        "content-type": "application/json",
+        "idempotency-key": deps.randomUUID(),
+      },
+      method: "POST",
+    });
+    const created = isRecord(result) ? result.deployment : undefined;
+    if (isProtected && isRecord(created) && !hasProtectedField(created)) {
+      throw protectedUnsupportedError(target.serverUrl, PROTECTED_UNSUPPORTED_IGNORED_MESSAGE);
+    }
+
+    return deploymentRecord(result);
   },
   summary: "Add a deployment to an app",
-  usage: `${APP_USAGE} --name <name> [flags]`,
+  usage: `${APP_USAGE} --name <name> [--protected] [flags]`,
 };
+
+const PROTECTED_UNSUPPORTED_NO_CHANGE_MESSAGE =
+  "This server does not support protected deployments (server too old). Upgrade the server and re-run; no deployment was created.";
+
+const PROTECTED_UNSUPPORTED_IGNORED_MESSAGE =
+  "This server does not support protected deployments (server too old), so the deployment was created unprotected. Upgrade the server, then have a team admin protect it.";
+
+function hasProtectedField(deployment: unknown): boolean {
+  return isRecord(deployment) && "protected" in deployment;
+}
+
+function protectedUnsupportedError(serverUrl: string, message: string): ServerFeatureUnavailableError {
+  return new ServerFeatureUnavailableError(
+    new HttpProblemError(
+      {
+        detail: message,
+        reason: "protected_deployments_unsupported",
+        status: 501,
+        title: "Not supported by this server",
+      },
+      501,
+      serverUrl,
+    ),
+    message,
+  );
+}
 
 const deploymentList: CommandDefinition = {
   flags: [...APP_SELECTOR_FLAGS, ...CONNECTION_FLAGS, FORMAT_FLAG],
@@ -133,6 +177,9 @@ const deploymentList: CommandDefinition = {
 
 function formatDeploymentProtection(deployment: Record<string, unknown>): string {
   const gates: string[] = [];
+  if (deployment.protected === true) {
+    gates.push("protected");
+  }
   if (deployment.require_promotion === true) {
     gates.push("promotion");
   }

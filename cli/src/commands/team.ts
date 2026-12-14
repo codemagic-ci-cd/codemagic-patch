@@ -1,8 +1,8 @@
 // `cmpatch team list` / `cmpatch team show`: the teams this principal can see,
 // as `GET /v1/teams` and `GET /v1/teams/:teamId` report them. Teams are not
 // created or disabled from the CLI; these only read. `cmpatch team access` is
-// the caller's own roles and permissions on one team
-// (`GET /v1/teams/:teamId/access`).
+// the caller's own roles and permissions on one team and on each app of it
+// they hold a role on (`GET /v1/teams/:teamId/access`).
 
 import type {
   TeamAccessCommand,
@@ -113,6 +113,37 @@ export const TEAM_ACCESS_FIELDS: readonly ObjectField[] = [
       ),
     label: "Permissions",
     reads: ["access.permissions"],
+  },
+  {
+    // One line per app the caller holds a role on: `name: role (permissions)`.
+    // An older server sends no `apps`, which leaves the row out.
+    cell: (record) =>
+      joinList(readPath(record, "access.apps"), (app) => {
+        if (!isRecord(app)) {
+          return undefined;
+        }
+
+        const name =
+          typeof app.app_name === "string"
+            ? app.app_name
+            : typeof app.app_id === "string"
+              ? app.app_id
+              : undefined;
+        if (name === undefined) {
+          return undefined;
+        }
+
+        const roles = joinList(app.roles, (role) =>
+          isRecord(role) && typeof role.key === "string" ? role.key : undefined,
+        );
+        const permissions = joinList(app.permissions, (permission) =>
+          typeof permission === "string" ? permission : undefined,
+        );
+
+        return `${name}: ${roles ?? "-"} (${permissions ?? "-"})`;
+      }),
+    label: "App roles",
+    reads: ["access.apps"],
   },
 ];
 

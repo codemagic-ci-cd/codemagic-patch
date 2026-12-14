@@ -267,6 +267,7 @@ export type DeploymentSettingCommand = {
   autoDisableWarningThreshold?: number | null;
   deployment: DeploymentSelector;
   kind: "deployment-setting";
+  protected?: boolean;
   requirePromotion?: boolean;
   requireServiceAccount?: boolean;
   serverUrl: string;
@@ -560,6 +561,17 @@ export type MemberUserSelector =
       userId: string;
     };
 
+/** `--app` / `--app-id`: grant or select a role on one app of the team. */
+export type MemberAppSelector =
+  | {
+      appId: string;
+      appName?: never;
+    }
+  | {
+      appId?: never;
+      appName: string;
+    };
+
 export type MemberListCommand = {
   format?: OutputFormat;
   kind: "member-list";
@@ -569,6 +581,7 @@ export type MemberListCommand = {
 };
 
 export type MemberAddCommand = {
+  app?: MemberAppSelector;
   kind: "member-add";
   roleKey: string;
   serverUrl: string;
@@ -589,6 +602,7 @@ export type MemberInviteTarget =
     };
 
 export type MemberInviteCommand = {
+  app?: MemberAppSelector;
   expiresInDays?: number;
   kind: "member-invite";
   roleKey: string;
@@ -599,6 +613,7 @@ export type MemberInviteCommand = {
 };
 
 export type MemberProvisionCommand = {
+  app?: MemberAppSelector;
   displayName?: string;
   email: string;
   expiresInDays?: number;
@@ -642,6 +657,7 @@ export type MemberInviteRevokeCommand = {
 
 export type MemberRemoveCommand =
   | {
+      app?: never;
       bindingId: string;
       kind: "member-remove";
       roleKey?: never;
@@ -653,6 +669,7 @@ export type MemberRemoveCommand =
       yes?: true;
     }
   | {
+      app?: MemberAppSelector;
       bindingId?: never;
       kind: "member-remove";
       roleKey: string;
@@ -668,6 +685,7 @@ export type MemberRemoveCommand =
 // disambiguates which existing binding to change when the member holds several.
 export type MemberUpdateCommand =
   | {
+      app?: never;
       bindingId: string;
       fromRoleKey?: never;
       kind: "member-update";
@@ -680,6 +698,7 @@ export type MemberUpdateCommand =
       yes?: true;
     }
   | {
+      app?: MemberAppSelector;
       bindingId?: never;
       fromRoleKey?: string;
       kind: "member-update";
@@ -864,6 +883,7 @@ export type DeploymentCreateCommand = {
   app: AppSelector;
   kind: "deployment-create";
   name: string;
+  protected?: boolean;
   requirePromotion?: boolean;
   requireServiceAccount?: boolean;
   serverUrl: string;

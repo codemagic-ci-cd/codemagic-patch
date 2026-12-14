@@ -29,7 +29,7 @@ import {
   stripTokenOption,
   type ResolvedAnswers,
 } from "./interactiveFlags";
-import { executeLogin } from "./login";
+import { executeLogin, rememberPromptedLoginServer } from "./login";
 import {
   type OutputFormat,
   renderProblemDetails,
@@ -48,8 +48,9 @@ import {
 import { commandName } from "./registry";
 import { renderOutput } from "./render";
 import { withServerProblemHint } from "./serverProblemHints";
+import type { ServerUpdateInfo } from "@codemagic/patch-shared";
 import { writeGitHubStarNotice } from "./starNotice";
-import { writeUpdateNotice } from "./updateNotice";
+import { writeServerUpdateNotice, writeUpdateNotice } from "./updateNotice";
 import { getCliVersion } from "./version";
 
 /** Runs one command line and returns the process exit code. Never throws. */
@@ -57,10 +58,21 @@ export async function runCli(
   argv: string[],
   deps: CliDeps = createDefaultDeps(),
 ): Promise<number> {
-  const exitCode = await runCommandLine(argv, deps);
-  // After the command's own output, whatever it exited with: an out-of-date CLI is
-  // one of the reasons a command fails.
-  writeUpdateNotice(deps, argv.some((arg, index) => isJsonFormat(arg, argv[index + 1])));
+  let observedServerUpdate: ServerUpdateInfo | null = null;
+  const observedDeps: CliDeps = {
+    ...deps,
+    onServerUpdate: (update) => {
+      observedServerUpdate = update;
+      deps.onServerUpdate?.(update);
+    },
+  };
+
+  const exitCode = await runCommandLine(argv, observedDeps);
+  const jsonRequested = argv.some((arg, index) => isJsonFormat(arg, argv[index + 1]));
+  // After the command's own output, whatever it exited with: an out-of-date CLI or
+  // server is one of the reasons a command fails.
+  writeUpdateNotice(observedDeps, jsonRequested);
+  writeServerUpdateNotice(observedDeps, jsonRequested, observedServerUpdate);
   return exitCode;
 }
 
@@ -192,6 +204,14 @@ async function runCommand(
   for (;;) {
     try {
       const output = await definition.run(currentValues, runDeps);
+      const promptedServerUrl = resolvedAnswers["server-url"];
+      if (
+        cmd === "login" &&
+        typeof promptedServerUrl === "string" &&
+        promptedServerUrl.length > 0
+      ) {
+        await rememberPromptedLoginServer(deps, promptedServerUrl);
+      }
       announceResolvedFlags();
       if (output !== undefined) {
         deps.stdout.write(renderOutput(output, format));

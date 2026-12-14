@@ -4,6 +4,7 @@ import { canonicalizeEmail, canonicalizeEmails } from "../app/email";
 import type { DatabasePool } from "../db";
 import { withTransaction } from "../db";
 import type {
+  AppId,
   MembershipId,
   RoleBindingId,
   RoleDefinition,
@@ -14,18 +15,25 @@ import type {
   UserAccount,
   UserId,
 } from "../domain";
-import type { IamRoleBinding } from "./iamRepository";
 import {
-  mapRoleBindingRow,
+  bindingScope,
+  getTeamRoleBindingByUnique,
+  holdMembership,
+  insertRoleBindingIfMissing,
+  lockAppInTeam,
+  toIamRoleBinding,
+  type IamRoleBinding,
+} from "./iamRepository";
+import {
   mapRoleDefinitionRow,
   mapTeamInvitationWithRoleRow,
   mapUserAccountRow,
-  type RoleBindingRow,
   type RoleDefinitionRow,
   type TeamInvitationWithRole,
   type TeamInvitationWithRoleRow,
   type UserAccountRow,
 } from "./rowMappers";
+import { isAppScopedRole } from "../app/appScope";
 import { isHonoredInTeam } from "../app/serviceAccount";
 
 export type TeamInvitationStatusFilter = TeamInvitationStatus | "all";
@@ -46,6 +54,8 @@ export type TeamInvitationTarget =
     };
 
 export interface CreateTeamInvitationInput {
+  /** Grant the role on this app of the team only; null grants it team-wide. */
+  appId: AppId | null;
   createdAt: Date;
   createdBy: UserId | null;
   expiresAt: Date;
@@ -81,7 +91,7 @@ export type CreateTeamInvitationResult =
     }
   | {
       outcome: "not_found";
-      reason: "role_not_found" | "team_not_found";
+      reason: "app_not_found" | "role_not_found" | "team_not_found";
     }
   | {
       outcome: "account_disabled";
@@ -89,6 +99,10 @@ export type CreateTeamInvitationResult =
     }
   | {
       outcome: "role_not_supported";
+    }
+  | {
+      /** Only viewer and developer can be granted on one app. */
+      outcome: "app_scope_role_not_supported";
     }
   | {
       /** A service account owned by another team; see app/serviceAccount.ts. */
@@ -171,7 +185,12 @@ export interface AcceptedTeamInvitationGrant {
 
 export interface SkippedTeamInvitation {
   invitation: TeamInvitationWithRole["invitation"];
-  reason: "role_not_supported" | "team_disabled" | "team_not_found";
+  /** `app_not_found`: the app was deleted or moved to another team. */
+  reason:
+    | "app_not_found"
+    | "role_not_supported"
+    | "team_disabled"
+    | "team_not_found";
 }
 
 export interface AcceptPendingTeamInvitationsForUserResult {
@@ -202,14 +221,6 @@ interface Queryable {
   query<T>(sql: string, values?: unknown[]): Promise<{ rows: T[] }>;
 }
 
-interface RoleBindingDetailsRow extends RoleBindingRow {
-  role_display_name: string;
-  role_key: string;
-  user_display_name: string | null;
-  user_owner_team_id: string | null;
-  user_email: string;
-}
-
 interface TeamRow {
   id: string;
   status: "active" | "disabled";
@@ -229,13 +240,23 @@ export function createPostgresIamInvitationRepository(
           oauthProvider: input.oauthProvider,
           oauthSubject: input.oauthSubject,
         };
-        const expired = await markExpiredPendingForUser(client, {
-          match,
-          now: input.acceptedAt,
-        });
-        const pending = await getPendingInvitationsForUserForUpdate(
+        // One fixed set of invitations for the whole acceptance: their apps
+        // are share-locked first, then only these rows are expired or
+        // accepted. An invitation that arrives later waits for the next
+        // sign-in instead of being locked without its app.
+        const candidates = await getPendingInvitationCandidatesForUser(
           client,
           match,
+        );
+        await lockAppsOfInvitations(client, candidates);
+        const candidateIds = candidates.map((candidate) => candidate.id);
+        const expired = await markExpiredPendingForUser(client, {
+          ids: candidateIds,
+          now: input.acceptedAt,
+        });
+        const pending = await getPendingInvitationsByIdForUpdate(
+          client,
+          candidateIds,
         );
         const accepted: AcceptedTeamInvitationGrant[] = [];
         const skipped: SkippedTeamInvitation[] = [];
@@ -270,7 +291,17 @@ export function createPostgresIamInvitationRepository(
             continue;
           }
 
+          const { appId, teamId } = invitation.invitation;
+          if (appId !== null && !(await lockAppInTeam(client, appId, teamId))) {
+            skipped.push({
+              invitation: invitation.invitation,
+              reason: "app_not_found",
+            });
+            continue;
+          }
+
           const grant = await grantAcceptedInvitationRole(client, {
+            appId,
             createdAt: input.acceptedAt,
             createdBy: invitation.invitation.createdBy,
             membershipId: input.membershipId,
@@ -414,11 +445,6 @@ export async function createTeamInvitationInTransaction(
   input: CreateTeamInvitationInput,
 ): Promise<CreateTeamInvitationResult> {
   const target = normalizeTarget(input.target);
-  await markExpiredPendingByTeamTarget(client, {
-    now: input.createdAt,
-    target,
-    teamId: input.teamId,
-  });
 
   const team = await getTeam(client, input.teamId);
   if (!team) {
@@ -449,9 +475,35 @@ export async function createTeamInvitationInTransaction(
     };
   }
 
+  if (input.appId !== null) {
+    if (!(await lockAppInTeam(client, input.appId, input.teamId))) {
+      return {
+        outcome: "not_found",
+        reason: "app_not_found",
+      };
+    }
+
+    if (!isAppScopedRole(role.id)) {
+      return {
+        outcome: "app_scope_role_not_supported",
+      };
+    }
+  }
+
+  // After the app lock: an app's invitations are written only under it (see
+  // lockAppsOfInvitations). Only this scope's invitation is expired, so no
+  // other app's invitation is touched without its app.
+  await markExpiredPendingByTeamTarget(client, {
+    appId: input.appId,
+    now: input.createdAt,
+    target,
+    teamId: input.teamId,
+  });
+
   const pending = await getPendingInvitationForTeamTargetForUpdate(
     client,
     {
+      appId: input.appId,
       target,
       teamId: input.teamId,
     },
@@ -486,10 +538,12 @@ export async function createTeamInvitationInTransaction(
     };
   }
 
+  const scope = bindingScope(input);
+
   if (user) {
     const existingRoleBinding = await getTeamRoleBindingByUnique(client, {
+      ...scope,
       roleId: input.roleId,
-      teamId: input.teamId,
       userId: user.id,
     });
     if (existingRoleBinding) {
@@ -500,24 +554,24 @@ export async function createTeamInvitationInTransaction(
       };
     }
 
-    const membershipCreated = await insertMembershipIfMissing(client, {
+    const membershipCreated = await holdMembership(client, {
       createdAt: input.createdAt,
       id: input.membershipId,
       teamId: input.teamId,
       userId: user.id,
     });
     const roleBindingCreated = await insertRoleBindingIfMissing(client, {
+      ...scope,
       bindingId: input.roleBindingId,
       createdAt: input.createdAt,
       createdBy: input.createdBy,
       roleId: input.roleId,
-      teamId: input.teamId,
       userId: user.id,
     });
     const roleBinding = requireValue(
       await getTeamRoleBindingByUnique(client, {
+        ...scope,
         roleId: input.roleId,
-        teamId: input.teamId,
         userId: user.id,
       }),
       "role_binding",
@@ -525,6 +579,7 @@ export async function createTeamInvitationInTransaction(
     const iamRoleBinding = toIamRoleBinding(roleBinding);
     const invitation = await insertAcceptedInvitation(client, {
       acceptedAt: input.createdAt,
+      appId: input.appId,
       acceptedBy: user.id,
       createdAt: input.createdAt,
       createdBy: input.createdBy,
@@ -547,6 +602,7 @@ export async function createTeamInvitationInTransaction(
 
   return {
     invitation: await insertPendingInvitation(client, {
+      appId: input.appId,
       createdAt: input.createdAt,
       createdBy: input.createdBy,
       expiresAt: input.expiresAt,
@@ -654,6 +710,62 @@ async function getUserForTarget(
   return getUserByOAuthIdentity(pool, target.provider, target.subject);
 }
 
+interface InvitationCandidate {
+  appId: string | null;
+  id: string;
+}
+
+/** The user's pending invitations as of now, read without locking them. */
+async function getPendingInvitationCandidatesForUser(
+  pool: Queryable,
+  match: UserInvitationMatch,
+): Promise<InvitationCandidate[]> {
+  const result = await pool.query<{ app_id: string | null; id: string }>(
+    `
+      SELECT id, app_id
+      FROM team_invitation
+      WHERE status = 'pending'
+        AND (
+          email = ANY($1::text[])
+          OR (oauth_provider = $2 AND oauth_subject = $3)
+        )
+    `,
+    [match.emails, match.oauthProvider, match.oauthSubject],
+  );
+
+  return result.rows.map((row) => ({ appId: row.app_id, id: row.id }));
+}
+
+/**
+ * Share-locks, in id order, the apps a set of invitations name, before any of
+ * those invitation rows is locked. Moving or deleting an app locks the app
+ * and then its invitations, so every path that locks both an app and an app
+ * invitation takes the app first; the two then never wait on each other.
+ * Paths that write a single invitation and take no app lock afterwards
+ * (resolve, revoke, the role-binding SET NULL) cannot close a wait cycle and
+ * skip it.
+ */
+async function lockAppsOfInvitations(
+  pool: Queryable,
+  invitations: readonly InvitationCandidate[],
+): Promise<void> {
+  const appIds = [
+    ...new Set(
+      invitations
+        .map((invitation) => invitation.appId)
+        .filter((appId): appId is string => appId !== null),
+    ),
+  ];
+  if (appIds.length === 0) {
+    return;
+  }
+
+  await pool.query(
+    "SELECT id FROM app WHERE id = ANY($1::text[]) ORDER BY id FOR SHARE",
+    [appIds],
+  );
+}
+
 async function getRoleDefinition(
   pool: Queryable,
   roleId: RoleDefinitionId,
@@ -673,21 +785,26 @@ function isSupportedSystemRole(role: RoleDefinition | null): role is RoleDefinit
 async function getPendingInvitationForTeamTargetForUpdate(
   pool: Queryable,
   input: {
+    appId: AppId | null;
     target: TeamInvitationTarget;
     teamId: TeamId;
   },
 ): Promise<TeamInvitationWithRole | null> {
+  // One pending invitation per target and scope: the team, or one app.
   const columns = targetColumns(input.target);
   const result = await pool.query<TeamInvitationWithRoleRow>(
     `
       SELECT
         ti.*,
         rd.key AS role_key,
-        rd.display_name AS role_display_name
+        rd.display_name AS role_display_name,
+        app.name AS app_name
       FROM team_invitation ti
       JOIN role_definition rd ON rd.id = ti.role_definition_id
+      LEFT JOIN app ON app.id = ti.app_id
       WHERE ti.team_id = $1
         AND ti.status = 'pending'
+        AND ti.app_id IS NOT DISTINCT FROM $5
         AND (
           ($2::text IS NOT NULL AND ti.email = $2)
           OR (
@@ -698,7 +815,13 @@ async function getPendingInvitationForTeamTargetForUpdate(
         )
       FOR UPDATE OF ti
     `,
-    [input.teamId, columns.email, columns.oauthProvider, columns.oauthSubject],
+    [
+      input.teamId,
+      columns.email,
+      columns.oauthProvider,
+      columns.oauthSubject,
+      input.appId,
+    ],
   );
 
   return result.rows[0] ? mapTeamInvitationWithRoleRow(result.rows[0]) : null;
@@ -706,27 +829,26 @@ async function getPendingInvitationForTeamTargetForUpdate(
 
 // Matches every pending invitation the signing-in user satisfies — by email or
 // by GitHub identity — so handle- and email-based invites accept together.
-async function getPendingInvitationsForUserForUpdate(
+async function getPendingInvitationsByIdForUpdate(
   pool: Queryable,
-  match: UserInvitationMatch,
+  ids: readonly string[],
 ): Promise<TeamInvitationWithRole[]> {
   const result = await pool.query<TeamInvitationWithRoleRow>(
     `
       SELECT
         ti.*,
         rd.key AS role_key,
-        rd.display_name AS role_display_name
+        rd.display_name AS role_display_name,
+        app.name AS app_name
       FROM team_invitation ti
       JOIN role_definition rd ON rd.id = ti.role_definition_id
+      LEFT JOIN app ON app.id = ti.app_id
       WHERE ti.status = 'pending'
-        AND (
-          ti.email = ANY($1::text[])
-          OR (ti.oauth_provider = $2 AND ti.oauth_subject = $3)
-        )
+        AND ti.id = ANY($1::text[])
       ORDER BY ti.created_at ASC, ti.id ASC
       FOR UPDATE OF ti
     `,
-    [match.emails, match.oauthProvider, match.oauthSubject],
+    [ids],
   );
 
   return result.rows.map(mapTeamInvitationWithRoleRow);
@@ -741,9 +863,11 @@ async function getInvitationByIdForUpdate(
       SELECT
         ti.*,
         rd.key AS role_key,
-        rd.display_name AS role_display_name
+        rd.display_name AS role_display_name,
+        app.name AS app_name
       FROM team_invitation ti
       JOIN role_definition rd ON rd.id = ti.role_definition_id
+      LEFT JOIN app ON app.id = ti.app_id
       WHERE ti.id = $1
       FOR UPDATE OF ti
     `,
@@ -756,6 +880,7 @@ async function getInvitationByIdForUpdate(
 async function insertPendingInvitation(
   pool: Queryable,
   input: {
+    appId: AppId | null;
     createdAt: Date;
     createdBy: UserId | null;
     expiresAt: Date;
@@ -780,16 +905,19 @@ async function insertPendingInvitation(
           status,
           created_by,
           created_at,
-          expires_at
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', $8, $9, $10)
+          expires_at,
+          app_id
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', $8, $9, $10, $11)
         RETURNING *
       )
       SELECT
         inserted.*,
         rd.key AS role_key,
-        rd.display_name AS role_display_name
+        rd.display_name AS role_display_name,
+        app.name AS app_name
       FROM inserted
       JOIN role_definition rd ON rd.id = inserted.role_definition_id
+      LEFT JOIN app ON app.id = inserted.app_id
     `,
     [
       input.id,
@@ -802,6 +930,7 @@ async function insertPendingInvitation(
       input.createdBy,
       input.createdAt,
       input.expiresAt,
+      input.appId,
     ],
   );
 
@@ -815,6 +944,7 @@ async function insertAcceptedInvitation(
   input: {
     acceptedAt: Date;
     acceptedBy: UserId;
+    appId: AppId | null;
     createdAt: Date;
     createdBy: UserId | null;
     expiresAt: Date;
@@ -843,16 +973,19 @@ async function insertAcceptedInvitation(
           expires_at,
           accepted_by,
           accepted_at,
-          role_binding_id
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'accepted', $8, $9, $10, $11, $12, $13)
+          role_binding_id,
+          app_id
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'accepted', $8, $9, $10, $11, $12, $13, $14)
         RETURNING *
       )
       SELECT
         inserted.*,
         rd.key AS role_key,
-        rd.display_name AS role_display_name
+        rd.display_name AS role_display_name,
+        app.name AS app_name
       FROM inserted
       JOIN role_definition rd ON rd.id = inserted.role_definition_id
+      LEFT JOIN app ON app.id = inserted.app_id
     `,
     [
       input.id,
@@ -868,6 +1001,7 @@ async function insertAcceptedInvitation(
       input.acceptedBy,
       input.acceptedAt,
       input.roleBindingId,
+      input.appId,
     ],
   );
 
@@ -892,9 +1026,11 @@ async function listInvitationsForTeam(
       SELECT
         ti.*,
         rd.key AS role_key,
-        rd.display_name AS role_display_name
+        rd.display_name AS role_display_name,
+        app.name AS app_name
       FROM team_invitation ti
       JOIN role_definition rd ON rd.id = ti.role_definition_id
+      LEFT JOIN app ON app.id = ti.app_id
       WHERE ti.team_id = $1
         ${statusPredicate}
       ORDER BY ti.created_at ASC, ti.id ASC
@@ -908,6 +1044,7 @@ async function listInvitationsForTeam(
 async function markExpiredPendingByTeamTarget(
   pool: Queryable,
   input: {
+    appId: AppId | null;
     now: Date;
     target: TeamInvitationTarget;
     teamId: TeamId;
@@ -921,6 +1058,7 @@ async function markExpiredPendingByTeamTarget(
       WHERE team_id = $1
         AND status = 'pending'
         AND expires_at <= $2
+        AND app_id IS NOT DISTINCT FROM $6
         AND (
           ($3::text IS NOT NULL AND email = $3)
           OR (
@@ -936,6 +1074,7 @@ async function markExpiredPendingByTeamTarget(
       columns.email,
       columns.oauthProvider,
       columns.oauthSubject,
+      input.appId,
     ],
   );
 }
@@ -947,22 +1086,41 @@ async function markExpiredPendingForTeam(
     teamId: TeamId;
   },
 ): Promise<void> {
-  await pool.query(
+  // The lapsed invitations as of now, their apps locked first (see
+  // lockAppsOfInvitations); a row that lapses meanwhile waits for the next read.
+  const lapsed = await pool.query<{ app_id: string | null; id: string }>(
     `
-      UPDATE team_invitation
-      SET status = 'expired'
+      SELECT id, app_id
+      FROM team_invitation
       WHERE team_id = $1
         AND status = 'pending'
         AND expires_at <= $2
     `,
     [input.teamId, input.now],
   );
+  if (lapsed.rows.length === 0) {
+    return;
+  }
+
+  await lockAppsOfInvitations(
+    pool,
+    lapsed.rows.map((row) => ({ appId: row.app_id, id: row.id })),
+  );
+  await pool.query(
+    `
+      UPDATE team_invitation
+      SET status = 'expired'
+      WHERE id = ANY($1::text[])
+        AND status = 'pending'
+    `,
+    [lapsed.rows.map((row) => row.id)],
+  );
 }
 
 async function markExpiredPendingForUser(
   pool: Queryable,
   input: {
-    match: UserInvitationMatch;
+    ids: readonly string[];
     now: Date;
   },
 ): Promise<TeamInvitationWithRole[]> {
@@ -972,27 +1130,21 @@ async function markExpiredPendingForUser(
         UPDATE team_invitation
         SET status = 'expired'
         WHERE status = 'pending'
-          AND expires_at <= $4
-          AND (
-            email = ANY($1::text[])
-            OR (oauth_provider = $2 AND oauth_subject = $3)
-          )
+          AND expires_at <= $2
+          AND id = ANY($1::text[])
         RETURNING *
       )
       SELECT
         expired.*,
         rd.key AS role_key,
-        rd.display_name AS role_display_name
+        rd.display_name AS role_display_name,
+        app.name AS app_name
       FROM expired
       JOIN role_definition rd ON rd.id = expired.role_definition_id
+      LEFT JOIN app ON app.id = expired.app_id
       ORDER BY expired.created_at ASC, expired.id ASC
     `,
-    [
-      input.match.emails,
-      input.match.oauthProvider,
-      input.match.oauthSubject,
-      input.now,
-    ],
+    [input.ids, input.now],
   );
 
   return result.rows.map(mapTeamInvitationWithRoleRow);
@@ -1014,9 +1166,11 @@ async function markInvitationExpired(
       SELECT
         expired.*,
         rd.key AS role_key,
-        rd.display_name AS role_display_name
+        rd.display_name AS role_display_name,
+        app.name AS app_name
       FROM expired
       JOIN role_definition rd ON rd.id = expired.role_definition_id
+      LEFT JOIN app ON app.id = expired.app_id
     `,
     [invitationId],
   );
@@ -1043,9 +1197,11 @@ async function markInvitationRevoked(
       SELECT
         revoked.*,
         rd.key AS role_key,
-        rd.display_name AS role_display_name
+        rd.display_name AS role_display_name,
+        app.name AS app_name
       FROM revoked
       JOIN role_definition rd ON rd.id = revoked.role_definition_id
+      LEFT JOIN app ON app.id = revoked.app_id
     `,
     [input.invitationId, input.revokedBy, input.revokedAt],
   );
@@ -1078,9 +1234,11 @@ async function markInvitationAccepted(
       SELECT
         accepted.*,
         rd.key AS role_key,
-        rd.display_name AS role_display_name
+        rd.display_name AS role_display_name,
+        app.name AS app_name
       FROM accepted
       JOIN role_definition rd ON rd.id = accepted.role_definition_id
+      LEFT JOIN app ON app.id = accepted.app_id
     `,
     [
       input.invitationId,
@@ -1096,6 +1254,7 @@ async function markInvitationAccepted(
 async function grantAcceptedInvitationRole(
   pool: Queryable,
   input: {
+    appId: AppId | null;
     createdAt: Date;
     createdBy: UserId | null;
     membershipId: () => MembershipId;
@@ -1109,15 +1268,16 @@ async function grantAcceptedInvitationRole(
   roleBinding: IamRoleBinding;
   roleBindingCreated: boolean;
 }> {
-  const membershipCreated = await insertMembershipIfMissing(pool, {
+  const membershipCreated = await holdMembership(pool, {
     createdAt: input.createdAt,
     id: input.membershipId(),
     teamId: input.teamId,
     userId: input.userId,
   });
+  const scope = bindingScope(input);
   const existing = await getTeamRoleBindingByUnique(pool, {
+    ...scope,
     roleId: input.roleId,
-    teamId: input.teamId,
     userId: input.userId,
   });
 
@@ -1131,17 +1291,17 @@ async function grantAcceptedInvitationRole(
 
   const roleBindingId = input.roleBindingId();
   const roleBindingCreated = await insertRoleBindingIfMissing(pool, {
+    ...scope,
     bindingId: roleBindingId,
     createdAt: input.createdAt,
     createdBy: input.createdBy,
     roleId: input.roleId,
-    teamId: input.teamId,
     userId: input.userId,
   });
   const roleBinding = requireValue(
     await getTeamRoleBindingByUnique(pool, {
+      ...scope,
       roleId: input.roleId,
-      teamId: input.teamId,
       userId: input.userId,
     }),
     "role_binding",
@@ -1151,131 +1311,6 @@ async function grantAcceptedInvitationRole(
     membershipCreated,
     roleBinding: toIamRoleBinding(roleBinding),
     roleBindingCreated,
-  };
-}
-
-async function insertMembershipIfMissing(
-  pool: Queryable,
-  input: {
-    createdAt: Date;
-    id: MembershipId;
-    teamId: TeamId;
-    userId: UserId;
-  },
-): Promise<boolean> {
-  const result = await pool.query<{ id: string }>(
-    `
-      INSERT INTO membership (id, team_id, user_id, created_at)
-      VALUES ($1, $2, $3, $4)
-      ON CONFLICT (team_id, user_id) DO NOTHING
-      RETURNING id
-    `,
-    [input.id, input.teamId, input.userId, input.createdAt],
-  );
-
-  return result.rows[0] !== undefined;
-}
-
-async function insertRoleBindingIfMissing(
-  pool: Queryable,
-  input: {
-    bindingId: RoleBindingId;
-    createdAt: Date;
-    createdBy: UserId | null;
-    roleId: RoleDefinitionId;
-    teamId: TeamId;
-    userId: UserId;
-  },
-): Promise<boolean> {
-  const result = await pool.query<{ id: string }>(
-    `
-      INSERT INTO role_binding (
-        id,
-        principal_type,
-        principal_id,
-        role_definition_id,
-        scope_type,
-        scope_id,
-        created_at,
-        created_by
-      ) VALUES ($1, 'user', $2, $3, 'team', $4, $5, $6)
-      ON CONFLICT (
-        principal_type,
-        principal_id,
-        role_definition_id,
-        scope_type,
-        scope_id
-      ) DO NOTHING
-      RETURNING id
-    `,
-    [
-      input.bindingId,
-      input.userId,
-      input.roleId,
-      input.teamId,
-      input.createdAt,
-      input.createdBy,
-    ],
-  );
-
-  return result.rows[0] !== undefined;
-}
-
-async function getTeamRoleBindingByUnique(
-  pool: Queryable,
-  input: {
-    roleId: RoleDefinitionId;
-    teamId: TeamId;
-    userId: UserId;
-  },
-): Promise<RoleBindingDetailsRow | null> {
-  const result = await pool.query<RoleBindingDetailsRow>(
-    `
-      SELECT
-        rb.*,
-        rd.key AS role_key,
-        rd.display_name AS role_display_name,
-        u.email AS user_email,
-        u.display_name AS user_display_name,
-        u.owner_team_id AS user_owner_team_id
-      FROM role_binding rb
-      JOIN role_definition rd ON rd.id = rb.role_definition_id
-      JOIN user_account u ON u.id = rb.principal_id
-      WHERE rb.principal_type = 'user'
-        AND rb.principal_id = $1
-        AND rb.role_definition_id = $2
-        AND rb.scope_type = 'team'
-        AND rb.scope_id = $3
-    `,
-    [input.userId, input.roleId, input.teamId],
-  );
-
-  return result.rows[0] ?? null;
-}
-
-function toIamRoleBinding(row: RoleBindingDetailsRow): IamRoleBinding {
-  const binding = mapRoleBindingRow(row);
-
-  return {
-    createdAt: binding.createdAt,
-    createdBy: binding.createdBy,
-    id: binding.id,
-    principalType: binding.principalType,
-    role: {
-      displayName: row.role_display_name,
-      id: binding.roleDefinitionId,
-      key: row.role_key,
-    },
-    scope: {
-      id: binding.scopeId as TeamId,
-      type: "team",
-    },
-    user: {
-      displayName: row.user_display_name,
-      email: row.user_email,
-      id: binding.principalId,
-      ownerTeamId: row.user_owner_team_id as TeamId | null,
-    },
   };
 }
 

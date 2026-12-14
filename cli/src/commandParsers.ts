@@ -9,6 +9,7 @@ import type {
   DeploymentSelector,
   FailureBucketFlags,
   FailureEventsFlags,
+  MemberAppSelector,
   MemberInviteTarget,
   MemberUserSelector,
   OutputFormat,
@@ -430,6 +431,8 @@ const memberListSchema: Record<string, FlagSchema> = {
 };
 
 const memberAddSchema: Record<string, FlagSchema> = {
+  app: STRING_FLAG,
+  appId: STRING_FLAG,
   email: STRING_FLAG,
   role: STRING_FLAG,
   serverUrl: STRING_FLAG,
@@ -440,6 +443,8 @@ const memberAddSchema: Record<string, FlagSchema> = {
 };
 
 const memberInviteSchema: Record<string, FlagSchema> = {
+  app: STRING_FLAG,
+  appId: STRING_FLAG,
   email: STRING_FLAG,
   expiresInDays: INTEGER_FLAG,
   githubHandle: STRING_FLAG,
@@ -451,6 +456,8 @@ const memberInviteSchema: Record<string, FlagSchema> = {
 };
 
 const memberProvisionSchema: Record<string, FlagSchema> = {
+  app: STRING_FLAG,
+  appId: STRING_FLAG,
   displayName: STRING_FLAG,
   email: STRING_FLAG,
   expiresInDays: INTEGER_FLAG,
@@ -492,6 +499,8 @@ const memberInviteRevokeSchema: Record<string, FlagSchema> = {
 };
 
 const memberRemoveSchema: Record<string, FlagSchema> = {
+  app: STRING_FLAG,
+  appId: STRING_FLAG,
   bindingId: STRING_FLAG,
   email: STRING_FLAG,
   nonInteractive: BOOLEAN_FLAG,
@@ -505,6 +514,8 @@ const memberRemoveSchema: Record<string, FlagSchema> = {
 };
 
 const memberUpdateSchema: Record<string, FlagSchema> = {
+  app: STRING_FLAG,
+  appId: STRING_FLAG,
   bindingId: STRING_FLAG,
   email: STRING_FLAG,
   fromRole: STRING_FLAG,
@@ -568,6 +579,7 @@ const deploymentSettingSchema: Record<string, FlagSchema> = {
   autoDisableWarningThreshold: STRING_FLAG,
   deployment: STRING_FLAG,
   deploymentId: STRING_FLAG,
+  protected: BOOLEAN_FLAG,
   requirePromotion: BOOLEAN_FLAG,
   requireServiceAccount: BOOLEAN_FLAG,
   serverUrl: STRING_FLAG,
@@ -616,6 +628,7 @@ const deploymentCreateSchema: Record<string, FlagSchema> = {
   app: STRING_FLAG,
   appId: STRING_FLAG,
   name: STRING_FLAG,
+  protected: BOOLEAN_FLAG,
   requirePromotion: BOOLEAN_FLAG,
   requireServiceAccount: BOOLEAN_FLAG,
   serverUrl: STRING_FLAG,
@@ -1632,6 +1645,34 @@ function parseMemberUserSelector(
     ok: false,
     showHelp: true,
   };
+}
+
+/** `--app` (name) or `--app-id`; neither grants or selects team-wide. */
+function parseMemberAppSelector(
+  flags: Record<string, FlagValue>,
+): MemberAppSelector | undefined | ParseCliError {
+  const appId = typeof flags.appId === "string" ? flags.appId : undefined;
+  const appName = typeof flags.app === "string" ? flags.app : undefined;
+  const blankSelectorError =
+    emptyStringFlagError(appId, "app-id") ?? emptyStringFlagError(appName, "app");
+
+  if (blankSelectorError) {
+    return blankSelectorError;
+  }
+
+  if (appId !== undefined && appName !== undefined) {
+    return {
+      error: "--app-id cannot be combined with --app",
+      ok: false,
+      showHelp: true,
+    };
+  }
+
+  if (appId !== undefined) {
+    return { appId };
+  }
+
+  return appName !== undefined ? { appName } : undefined;
 }
 
 function parseMemberInviteTarget(
@@ -4876,6 +4917,7 @@ export function parseMemberAdd(
   const team = parseTeamSelector(parsedFlags.flags);
   const roleKey = ensureNonBlankString(parsedFlags.flags, "role", "role");
   const user = parseMemberUserSelector(parsedFlags.flags);
+  const app = parseMemberAppSelector(parsedFlags.flags);
 
   if (isParseError(serverUrl)) {
     return serverUrl;
@@ -4893,8 +4935,13 @@ export function parseMemberAdd(
     return user;
   }
 
+  if (isParseError(app)) {
+    return app;
+  }
+
   return {
     command: {
+      ...(app !== undefined ? { app } : {}),
       kind: "member-add",
       roleKey,
       serverUrl,
@@ -4926,6 +4973,7 @@ export function parseMemberInvite(
   const team = parseTeamSelector(parsedFlags.flags);
   const roleKey = ensureNonBlankString(parsedFlags.flags, "role", "role");
   const target = parseMemberInviteTarget(parsedFlags.flags);
+  const app = parseMemberAppSelector(parsedFlags.flags);
 
   if (isParseError(serverUrl)) {
     return serverUrl;
@@ -4943,8 +4991,13 @@ export function parseMemberInvite(
     return target;
   }
 
+  if (isParseError(app)) {
+    return app;
+  }
+
   return {
     command: {
+      ...(app !== undefined ? { app } : {}),
       kind: "member-invite",
       roleKey,
       serverUrl,
@@ -4979,6 +5032,7 @@ export function parseMemberProvision(
   const team = parseTeamSelector(parsedFlags.flags);
   const roleKey = ensureNonBlankString(parsedFlags.flags, "role", "role");
   const email = ensureNonBlankString(parsedFlags.flags, "email", "email");
+  const app = parseMemberAppSelector(parsedFlags.flags);
 
   if (isParseError(serverUrl)) {
     return serverUrl;
@@ -4996,8 +5050,13 @@ export function parseMemberProvision(
     return email;
   }
 
+  if (isParseError(app)) {
+    return app;
+  }
+
   return {
     command: {
+      ...(app !== undefined ? { app } : {}),
       email,
       kind: "member-provision",
       roleKey,
@@ -5204,13 +5263,15 @@ export function parseMemberRemove(
     parsedFlags.flags.userId,
     parsedFlags.flags.email,
     parsedFlags.flags.role,
+    parsedFlags.flags.app,
+    parsedFlags.flags.appId,
   ].filter((value) => value !== undefined).length;
 
   if (bindingId !== undefined) {
     if (selectorFlagCount > 0) {
       return {
         error:
-          "--binding-id cannot be combined with --user-id, --email, or --role",
+          "--binding-id cannot be combined with --user-id, --email, --role, --app, or --app-id",
         ok: false,
         showHelp: true,
       };
@@ -5236,6 +5297,7 @@ export function parseMemberRemove(
   const team = parseTeamSelector(parsedFlags.flags);
   const roleKey = ensureNonBlankString(parsedFlags.flags, "role", "role");
   const user = parseMemberUserSelector(parsedFlags.flags);
+  const app = parseMemberAppSelector(parsedFlags.flags);
 
   if (isParseError(team)) {
     return team;
@@ -5249,8 +5311,13 @@ export function parseMemberRemove(
     return user;
   }
 
+  if (isParseError(app)) {
+    return app;
+  }
+
   return {
     command: {
+      ...(app !== undefined ? { app } : {}),
       kind: "member-remove",
       ...(parsedFlags.flags.nonInteractive === true
         ? { nonInteractive: true }
@@ -5307,13 +5374,15 @@ export function parseMemberUpdate(
     parsedFlags.flags.userId,
     parsedFlags.flags.email,
     parsedFlags.flags.fromRole,
+    parsedFlags.flags.app,
+    parsedFlags.flags.appId,
   ].filter((value) => value !== undefined).length;
 
   if (bindingId !== undefined) {
     if (selectorFlagCount > 0) {
       return {
         error:
-          "--binding-id cannot be combined with --user-id, --email, or --from-role",
+          "--binding-id cannot be combined with --user-id, --email, --from-role, --app, or --app-id",
         ok: false,
         showHelp: true,
       };
@@ -5356,8 +5425,15 @@ export function parseMemberUpdate(
     return fromRoleKey;
   }
 
+  const app = parseMemberAppSelector(parsedFlags.flags);
+
+  if (isParseError(app)) {
+    return app;
+  }
+
   return {
     command: {
+      ...(app !== undefined ? { app } : {}),
       kind: "member-update",
       ...(parsedFlags.flags.nonInteractive === true
         ? { nonInteractive: true }
@@ -6610,10 +6686,14 @@ function usageParseError(error: string): ParseCliError {
 }
 
 function parseDeploymentGateFlags(flags: Record<string, FlagValue>): {
+  protected?: boolean;
   requirePromotion?: boolean;
   requireServiceAccount?: boolean;
 } {
   return {
+    ...(hasFlag(flags, "protected")
+      ? { protected: flags.protected === true }
+      : {}),
     ...(hasFlag(flags, "requirePromotion")
       ? { requirePromotion: flags.requirePromotion === true }
       : {}),

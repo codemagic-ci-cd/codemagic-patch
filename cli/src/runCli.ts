@@ -32,6 +32,7 @@ import {
   ValidationError,
   type CommandDeps,
 } from "./commands/shared";
+import { rememberPromptedLoginServer } from "./commands/auth";
 import { executeReleaseCreate } from "./commands/releaseCreate";
 import {
   createInteractiveConfirm,
@@ -97,8 +98,13 @@ import { runProcessWithSpawn } from "./remoteExec";
 import { createDnsClient } from "./selfhostDns";
 import { createTlsNameProbe } from "./selfhostTls";
 import { connectTcp } from "./selfhostInstall";
+import type { ServerUpdateInfo } from "@codemagic/patch-shared";
 import { writeGitHubStarNotice } from "./starNotice";
-import { type StartUpdateCheck, writeUpdateNotice } from "./updateNotice";
+import {
+  type StartUpdateCheck,
+  writeServerUpdateNotice,
+  writeUpdateNotice,
+} from "./updateNotice";
 import { getCliVersion } from "./version";
 
 export type CliDeps = CommandDeps & {
@@ -266,10 +272,25 @@ export async function runCli(
   const out = createPalette(deps.stdout, deps.env);
   const err = createPalette(deps.stderr, deps.env);
 
-  const exitCode = await runCommandLine(argv, deps, out, err);
+  let observedServerUpdate: ServerUpdateInfo | null = null;
+  const observedDeps: CliDeps = {
+    ...deps,
+    onServerUpdate: (update) => {
+      observedServerUpdate = update;
+      deps.onServerUpdate?.(update);
+    },
+  };
+
+  const exitCode = await runCommandLine(argv, observedDeps, out, err);
+  const jsonRequested = readRawFormatFlag(argv) === "json";
   // After the command's own output, whatever it exited with: an out-of-date
-  // CLI is one of the reasons a command fails.
-  writeUpdateNotice(deps, readRawFormatFlag(argv) === "json", err);
+  // CLI or server is one of the reasons a command fails.
+  writeUpdateNotice(observedDeps, jsonRequested, err);
+  const serverStatusSucceeded =
+    exitCode === 0 && findCommandSpecRoute(argv)?.kind === "server-status";
+  if (!serverStatusSucceeded) {
+    writeServerUpdateNotice(observedDeps, jsonRequested, err, observedServerUpdate);
+  }
   return exitCode;
 }
 
@@ -572,6 +593,13 @@ async function runCommandLine(
               resolveRollout: resolveReleaseCreateRollout,
             })
           : await executeCommandSpec(commandToRun, executionDeps);
+      if (
+        commandToRun.kind === "login" &&
+        resolvedFlags.serverUrl !== undefined &&
+        resolvedFlags.serverUrl.length > 0
+      ) {
+        await rememberPromptedLoginServer(deps, resolvedFlags.serverUrl);
+      }
       announceResolvedFlags();
 
       if (typeof result === "string") {

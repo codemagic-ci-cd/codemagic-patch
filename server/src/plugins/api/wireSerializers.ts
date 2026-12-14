@@ -30,6 +30,7 @@ import type {
   TimeseriesSeries,
 } from "../../app/types";
 import type {
+  AppAccess,
   TeamAccessRole,
   TeamScopedAction,
 } from "../../app/authorizationService";
@@ -124,6 +125,7 @@ export function toDeploymentWire(deployment: Deployment): DeploymentWire {
     id: deployment.id,
     name: deployment.name,
     // Defaults cover incomplete test fixtures; DB rows are NOT NULL after migration.
+    protected: deployment.protected ?? false,
     require_promotion: deployment.requirePromotion ?? false,
     require_service_account: deployment.requireServiceAccount ?? false,
     team_id: deployment.teamId,
@@ -444,11 +446,18 @@ function toRoleRefWire(role: {
 }
 
 export function toTeamAccessWire(access: {
+  apps: AppAccess[];
   permissions: TeamScopedAction[];
   roles: TeamAccessRole[];
   teamId: string;
 }): TeamAccessWire {
   return {
+    apps: access.apps.map((app) => ({
+      app_id: app.appId,
+      app_name: app.appName,
+      permissions: app.permissions,
+      roles: app.roles.map(toRoleRefWire),
+    })),
     permissions: access.permissions,
     roles: access.roles.map(toRoleRefWire),
     team_id: access.teamId,
@@ -458,16 +467,20 @@ export function toTeamAccessWire(access: {
 export function toRoleBindingWire(
   roleBinding: IamRoleBindingRouteModel,
 ): RoleBindingWire {
+  const { scope } = roleBinding;
+
   return {
+    app: scope.type === "app" ? { id: scope.id, name: scope.appName } : null,
     created_at: roleBinding.createdAt,
     created_by: roleBinding.createdBy,
     id: roleBinding.id,
     principal_type: roleBinding.principalType,
     role: toRoleRefWire(roleBinding.role),
     scope: {
-      id: roleBinding.scope.id,
-      type: roleBinding.scope.type,
+      id: scope.id,
+      type: scope.type,
     },
+    team_id: roleBinding.teamId,
     user: {
       display_name: roleBinding.user.displayName,
       email: roleBinding.user.email,
@@ -504,6 +517,7 @@ export function toInvitationWire(
   invitation: IamInvitationRouteModel,
 ): InvitationWire {
   return {
+    app: invitation.app,
     accepted_at: invitation.acceptedAt,
     accepted_by: invitation.acceptedBy,
     created_at: invitation.createdAt,

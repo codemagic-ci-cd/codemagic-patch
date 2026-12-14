@@ -5,6 +5,10 @@
 // the same way the server decides. The server stays the final authority on
 // every mutation; this only decides which controls to offer.
 //
+// On an app's pages, pass its `appId`: `can()` then also grants what the
+// caller's role on that one app grants (`access.apps`), so a member with a
+// developer role on one app can release there without a team role.
+//
 // A failed access read is not a "no": `can()` answers false, and `error`
 // carries the failure so a screen that is entirely gated (Members, Webhooks)
 // shows it with a retry instead of a permission notice.
@@ -31,11 +35,14 @@ export interface TeamRoleResult {
   error: Error | null;
   /** Reads the access again, for the retry of an error state. */
   retry(): void;
-  /** Whether the server grants `action` on the team; false until it says so. */
+  /**
+   * Whether the server grants `action` on the team (or, given an `appId`, on
+   * that app of it); false until it says so.
+   */
   can(action: ControlPlaneAction): boolean;
 }
 
-export function useTeamRole(teamId: string): TeamRoleResult {
+export function useTeamRole(teamId: string, appId?: string): TeamRoleResult {
   const accessQuery = useTeamAccess(teamId);
   const { refetch } = accessQuery;
 
@@ -50,10 +57,17 @@ export function useTeamRole(teamId: string): TeamRoleResult {
       : read === undefined && accessQuery.isError
         ? accessQuery.error
         : null;
-  const permissions = useMemo(
-    () => new Set<string>(access?.permissions ?? []),
-    [access],
-  );
+  const permissions = useMemo(() => {
+    const granted = new Set<string>(access?.permissions ?? []);
+    const app =
+      appId === undefined
+        ? undefined
+        : access?.apps.find((candidate) => candidate.appId === appId);
+    for (const action of app?.permissions ?? []) {
+      granted.add(action);
+    }
+    return granted;
+  }, [access, appId]);
   const can = useCallback(
     (action: ControlPlaneAction) => permissions.has(action),
     [permissions],

@@ -3,7 +3,7 @@ import {
   DEFAULT_BITBUCKET_API_BASE_URL,
   DEFAULT_BITBUCKET_OAUTH_BASE_URL,
   fetchBitbucketUser,
-  fetchBitbucketVerifiedPrimaryEmail,
+  fetchBitbucketVerifiedEmails,
   hasBitbucketEmailScope,
   postFormWithBasicAuth,
 } from "./bitbucketApi";
@@ -115,7 +115,7 @@ export function createBitbucketAuthNAdapter(
         return user;
       }
 
-      const email = await fetchBitbucketVerifiedPrimaryEmail(
+      const email = await fetchBitbucketVerifiedEmails(
         fetchImpl,
         apiBaseUrl,
         accessToken,
@@ -141,6 +141,7 @@ export function createBitbucketAuthNAdapter(
           emailVerified: true,
           provider: "bitbucket",
           subject: user.subject,
+          verifiedEmails: email.verifiedEmails,
         },
         outcome: "success",
       };

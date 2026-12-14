@@ -75,21 +75,20 @@ public class CodemagicPatchModule: NSObject {
     _ reject: @escaping RCTPromiseRejectBlock,
     code: String,
     message: String,
-    error: Error
+    error: Error,
+    retryableDownload: Bool = false
   ) {
     let nsError = error as NSError
-    reject(code, message, NSError(
-      domain: nsError.domain,
-      code: nsError.code,
-      userInfo: [
-        NSLocalizedDescriptionKey: message,
-        CodemagicPatchFailure.detailCodeKey: CodemagicPatchFailure.httpStatusCode(error),
-        // The raw platform text, without the caller's URL prefix: `message` is
-        // for a developer reading one rejection, this is what the metric
-        // payload groups on.
-        CodemagicPatchFailure.detailMessageKey: error.localizedDescription
-      ]
-    ))
+    var userInfo: [String: Any] = [
+      NSLocalizedDescriptionKey: message,
+      CodemagicPatchFailure.detailCodeKey: CodemagicPatchFailure.httpStatusCode(error),
+      // The raw platform text, without the caller's URL prefix: `message` is
+      // for a developer reading one rejection, this is what the metric
+      // payload groups on.
+      CodemagicPatchFailure.detailMessageKey: error.localizedDescription
+    ]
+    if retryableDownload { userInfo["retryable_download"] = "true" }
+    reject(code, message, NSError(domain: nsError.domain, code: nsError.code, userInfo: userInfo))
   }
 
   @objc
@@ -408,7 +407,8 @@ public class CodemagicPatchModule: NSObject {
           reject,
           code: "NETWORK_ERROR",
           message: "\(prefix)\(error.localizedDescription)",
-          error: error
+          error: error,
+          retryableDownload: CodemagicPatchFailure.isRetryableDownloadError(error)
         )
       }
     }
@@ -544,7 +544,10 @@ public class CodemagicPatchModule: NSObject {
         )
       }
       let eventDictionary = event ?? [:]
-      try storage.writeJson("events/\(eventId).json", eventDictionary)
+      try CodemagicPatchDownloadFailureBudget.persist(eventDictionary, storage: storage) { committed in
+        let id = committed["event_id"] as? String ?? eventId
+        try storage.writeJson("events/\(id).json", committed)
+      }
       try applyMetricMetadataSideEffect(eventDictionary)
       storage.enforceEventQueueCap()
     } catch {

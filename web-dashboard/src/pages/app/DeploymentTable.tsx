@@ -4,8 +4,9 @@
 // `useDeploymentMetrics(dep.id, { limit: 1 })` query so name/key render fast
 // and a metrics failure degrades to "—" + a small retry without failing the
 // table (per-region skeletons / cell-level failure). Actions follow the
-// permissions the server grants (useTeamRole): create `app.create`, rename/delete `app.manage`, clear history
-// `release.deploy` (developers CAN clear); denied controls render
+// permissions the server grants (useTeamRole): create `deployment.manage`,
+// rename/delete `deployment.manage` (plus `app.manage` on a protected row),
+// clear history `release.deploy` (developers CAN clear); denied controls render
 // disabled with a "Requires {role}" tooltip (`.tip[data-tip]`).
 // Lifecycle errors: `409 deployment-conflict` inline on the name field,
 // `409 active-release-job` as the ConfirmDialog blocking error slot with a
@@ -41,7 +42,10 @@ import { ErrorState } from "../../components/ui/ErrorState";
 import { Skeleton } from "../../components/ui/Skeleton";
 import { useTeamRole } from "../../rbac/useTeamRole";
 import type { ProblemBehavior } from "../../api/problem";
-import type { Deployment } from "../../model/deployment";
+import {
+  canRenameOrDeleteDeployment,
+  type Deployment,
+} from "../../model/deployment";
 import { formatCount } from "../../model/format";
 import { buttonVariants } from "../../components/ui/Button";
 import { CALLOUT, CALLOUT_TONE } from "../../components/ui/callout";
@@ -109,7 +113,7 @@ export interface DeploymentTableProps {
 
 export function DeploymentTable({ teamId, appId }: DeploymentTableProps) {
   const deploymentsQuery = useDeployments(appId);
-  const { can, resolved: roleResolved } = useTeamRole(teamId);
+  const { can, resolved: roleResolved } = useTeamRole(teamId, appId);
   const toast = useToast();
   const queryClient = useQueryClient();
 
@@ -121,13 +125,12 @@ export function DeploymentTable({ teamId, appId }: DeploymentTableProps) {
   const [clearTarget, setClearTarget] = useState<Deployment | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Deployment | null>(null);
 
-  const canCreate = can("app.create");
-  const canManage = can("app.manage");
+  const canCreate = can("deployment.manage");
   const canClear = can("release.deploy");
   // Tooltip text only once the server answered (no misleading hint while
   // gating is pending or after a failed access read; AppDetailPage shows the
-  // notice). app.create/app.manage need admin; clear needs developer (the
-  // system roles' grants).
+  // notice). deployment.manage and clear need developer, app.manage needs
+  // admin (the system roles' grants).
   const adminTip = roleResolved ? "Requires admin" : undefined;
   const developerTip = roleResolved ? "Requires developer" : undefined;
 
@@ -188,7 +191,7 @@ export function DeploymentTable({ teamId, appId }: DeploymentTableProps) {
   const deleteBehavior = problemBehavior(deleteMutation.error);
 
   const createButton = (className: string) => (
-    <span className="tip" data-tip={canCreate ? undefined : adminTip}>
+    <span className="tip" data-tip={canCreate ? undefined : developerTip}>
       <button
         type="button"
         className={className}
@@ -251,9 +254,9 @@ export function DeploymentTable({ teamId, appId }: DeploymentTableProps) {
                 key={deployment.id}
                 deployment={deployment}
                 teamId={teamId}
-                canManage={canManage}
+                canManage={canRenameOrDeleteDeployment(deployment, can)}
+                manageTip={deployment.protected ? adminTip : developerTip}
                 canClear={canClear}
-                adminTip={adminTip}
                 developerTip={developerTip}
                 onRename={() => setRenameTarget(deployment)}
                 onClear={() => openClear(deployment)}
@@ -367,8 +370,8 @@ interface DeploymentRowProps {
   deployment: Deployment;
   teamId: string;
   canManage: boolean;
+  manageTip: string | undefined;
   canClear: boolean;
-  adminTip: string | undefined;
   developerTip: string | undefined;
   onRename: () => void;
   onClear: () => void;
@@ -379,8 +382,8 @@ function DeploymentRow({
   deployment,
   teamId,
   canManage,
+  manageTip,
   canClear,
-  adminTip,
   developerTip,
   onRename,
   onClear,
@@ -398,6 +401,9 @@ function DeploymentRow({
       <td className={TBL_TD}>
         <div className={CELL_MAIN}>
           <Link to={detailPath}>{deployment.name}</Link>
+          {deployment.protected ? (
+            <span className={`${CHIP} ${CHIP_TONE.neutral} ml-2`}>Protected</span>
+          ) : null}
         </div>
       </td>
       <td className={`${TBL_TD} ${TBL_NARROW_HIDE}`}>
@@ -418,7 +424,7 @@ function DeploymentRow({
               key: "rename",
               label: "Rename",
               allowed: canManage,
-              requiresTip: adminTip,
+              requiresTip: manageTip,
               onSelect: onRename,
             },
             {
@@ -434,7 +440,7 @@ function DeploymentRow({
               danger: true,
               separatorBefore: true,
               allowed: canManage,
-              requiresTip: adminTip,
+              requiresTip: manageTip,
               onSelect: onDelete,
             },
           ]}
