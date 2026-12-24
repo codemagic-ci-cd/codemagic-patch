@@ -2,22 +2,8 @@
 import Foundation
 import PackageDescription
 
-// The SDK's manifest for React Native's Swift Package Manager mode
-// (`npx react-native spm`, RN 0.88+, New Architecture). CocoaPods apps keep using
-// CodemagicPatchClient.podspec; both build the same sources.
-//
-// This follows React Native's hand-authored library contract as published on
-// react-native `main` on 2026-11-03 (scripts/spm/__docs__/spm-header-paths-contract.md):
-// React Native reaches this file through `ios/build/generated/autolinking/libs/<SwiftName>`
-// in the app, and the two `.package(path:)` entries below are relative to that link
-// folder. The manifest therefore resolves only inside an app's autolinking tree;
-// `swift build` in this directory is not expected to work.
-//
-// The Swift name React Native uses for this package is set by `swiftpmConfig.name` in
-// package.json (read by RN 0.88+; SwiftPM mode is supported from RN 0.88). The
-// package, its library product and the name React Native resolves must all be
-// "CodemagicPatchClient": the autolinker refers to `.product(name: <SwiftName>,
-// package: <SwiftName>)`.
+// React Native resolves dependencies relative to the app's autolinking tree. The package and
+// product names must both match swiftpmConfig.name.
 
 // `-include`'s argument is resolved from the compiler's working directory, not from
 // this manifest, so the prefix header needs an absolute path. #filePath is this
@@ -53,17 +39,8 @@ let package = Package(
         .package(name: "React-GeneratedCode", path: "../../../ios"),
     ],
     targets: [
-        // Vendored C libraries. Each target has its own directory because SwiftPM
-        // does not mix Swift and C-family sources in one target, and two C-family
-        // targets cannot share a public-headers directory.
-        //
-        // The source list is explicit and must match the podspec's `libs/` entries
-        // and android/CMakeLists.txt (the consumer check compares it with the
-        // podspec). Files under `libs/` that are not listed (HDiff's diff side,
-        // zstd's compression, licenses, build scripts) are simply not compiled;
-        // there are no `exclude:` entries, because an exclude naming a file the npm
-        // tarball drops makes SwiftPM warn. hpatchz.c is not listed because
-        // codemagic_patch_hpatch.c #includes it.
+        // SwiftPM requires separate targets for C and Swift. Keep the vendored source lists
+        // aligned with CocoaPods and CMake.
         .target(
             name: "CodemagicPatchNativeLibs",
             path: "libs",

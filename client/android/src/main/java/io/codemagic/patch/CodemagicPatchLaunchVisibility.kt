@@ -9,15 +9,8 @@ import android.os.Bundle
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Whether this process is one the user can see, for deciding which launches
- * count against a pending package's launch-attempt budget.
- *
- * React Native resolves the bundle whenever something builds the React host,
- * and that is not always the user opening the app. A headless JS task — an FCM
- * data-message handler, say — boots the pending bundle in a background process
- * that never mounts the root component, so it can never reach
- * `notifyAppReady()`. The OS later reclaims that idle process, and charging it
- * would let a few background wake-ups roll back a package the user never ran.
+ * A headless launch cannot call notifyAppReady. Charging it could roll back a package the
+ * user has never seen.
  */
 internal object CodemagicPatchLaunchVisibility {
   /**
@@ -41,16 +34,8 @@ internal object CodemagicPatchLaunchVisibility {
   }
 
   /**
-   * Runs [action] once, on the main thread, when an activity of this process
-   * is next created, started, or resumed. Returns false without scheduling
-   * anything when the context does not lead to an [Application].
-   *
-   * Created reaches an activity that opens after the deferral before it
-   * attaches a React surface, so a package that crashes on render is charged
-   * first. Started and resumed reach an activity that already existed: a
-   * reload that ran in the background shows no new activity, only the old one
-   * coming back, and an activity kept alive behind the lock screen returns
-   * through resume alone.
+   * Charge before first render when possible. Start and resume also cover activities created
+   * before registration.
    */
   fun runOnNextActivity(context: Context, action: () -> Unit): Boolean {
     val application = context.applicationContext as? Application ?: return false

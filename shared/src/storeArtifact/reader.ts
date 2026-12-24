@@ -1,8 +1,4 @@
-// Store-artifact reader — specs/build-metadata.md §7. Opens an `.xcarchive`
-// directory, `.ipa`, `.apk` or `.aab`, selects the application, reads the
-// binary version and the build-metadata file at the selected framework's
-// layout, and runs the shared parser; on request it also reads the embedded
-// tree into memory (§7.6). Nothing is extracted to disk and no executable runs.
+// Read the selected app's contents without executing code or extracting the archive to disk.
 
 import { lstat, readdir, readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
@@ -78,11 +74,7 @@ type MetadataOutcome = { record: BuildMetadataV1 | null };
 type ArtifactContents = { metadata: StoreArtifactMetadata; tree: EmbeddedTreeFile[] | null };
 
 export type StoreArtifactOptions = {
-  /**
-   * Which framework's layout to read (§7.1 rule 2): where the metadata file
-   * is and what its `embeddedFiles` may list. React Native when omitted. The
-   * reader never infers it from the artifact.
-   */
+  /** Defaults to React Native. The reader never infers the framework from the artifact. */
   framework?: BuildMetadataFramework;
 };
 
@@ -98,12 +90,7 @@ export async function readStoreArtifact(
   return (await openStoreArtifact(artifactPath, options, false)).metadata;
 }
 
-/**
- * `readStoreArtifact`, plus the embedded tree of a record with a non-null
- * embedded pair (§7.6): every file of the layout's tree, read from the
- * artifact. Rejects with `embedded-files-mismatch` when the extracted paths are
- * not exactly `embeddedFiles`. It does not hash the tree.
- */
+/** The extracted paths must match embeddedFiles exactly. Hash verification is separate. */
 export async function readStoreArtifactWithEmbeddedTree(
   artifactPath: string,
   options: StoreArtifactOptions = {},
@@ -223,8 +210,6 @@ function describeError(error: unknown): string {
   return describeValue(error);
 }
 
-// ------------------------------------------------------------ zip formats ---
-
 async function readZipArtifact(
   artifactPath: string,
   kind: "aab" | "apk" | "ipa",
@@ -303,7 +288,7 @@ function requireZipFile(directory: ZipDirectory, name: string): ZipEntry {
   return requireRegularZipFile(entry, name);
 }
 
-/** §7.1 rule 5: only a regular file is read at a fixed path. */
+/** Only read regular files at the expected paths. */
 function requireRegularZipFile(entry: ZipEntry, name: string): ZipEntry {
   switch (entry.kind) {
     case "file":
@@ -337,8 +322,7 @@ async function readZipMetadata(
 }
 
 /**
- * The tree under `payloadRoot` (§7.6). Names are matched as decoded UTF-8; an
- * undecodable name under the payload root cannot be told apart from a tree file.
+ * Reject undecodable names under the payload root because they could conceal a tree entry.
  */
 async function readZipTree(
   directory: ZipArchive,
@@ -405,8 +389,6 @@ function sortTree(tree: EmbeddedTreeFile[]): EmbeddedTreeFile[] {
   return tree.sort((left, right) => Buffer.compare(Buffer.from(left.path, "utf8"), Buffer.from(right.path, "utf8")));
 }
 
-// -------------------------------------------------------------- xcarchive ---
-
 async function readXcarchive(
   archivePath: string,
   layout: BuildMetadataLayout,
@@ -433,10 +415,8 @@ async function readXcarchive(
 }
 
 /**
- * The tree under the layout's payload root inside the application directory
- * (§7.6). Only directories that can hold tree paths are walked; a symbolic
- * link or special entry where a tree path or one of its directories would be
- * is an error, never followed.
+ * Never follow symlinks in the payload tree. Reject special entries at expected file or
+ * directory paths.
  */
 async function readDirectoryTree(appReal: string, layout: BuildMetadataLayout): Promise<EmbeddedTreeFile[]> {
   const budget = treeBudget();
@@ -613,8 +593,6 @@ function isWithin(root: string, candidate: string): boolean {
   const relative = path.relative(root, candidate);
   return relative !== "" && !relative.startsWith("..") && !path.isAbsolute(relative);
 }
-
-// ---------------------------------------------------------------- shared ---
 
 function dictValue(value: unknown, key: string): unknown {
   return isPlistDictionary(value) ? value[key] : undefined;

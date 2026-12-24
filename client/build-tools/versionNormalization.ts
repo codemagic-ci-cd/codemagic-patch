@@ -1,31 +1,6 @@
-// Bare version normalization (specs/build-metadata.md §6 rule 3 and §6.2).
-// Before hashing, literal app-version and build-number values in the native
-// project files are replaced with a constant, so a version bump alone does not
-// change a Bare project's fingerprint, as it already does not for a CNG
-// project under the engine's `balanced` preset.
-//
-// Runs through the engine's `fileHookTransform`. The engine streams a file in
-// 1024-byte chunks and calls one shared hook for every file, concurrently, so
-// matching files are buffered per stream and transformed once at end of file.
-//
-// `project.pbxproj` and `Info.plist` each have a small scanner that knows the
-// file's comments and strings and matches a key only outside them. When a case
-// is unclear the value is left alone: normalizing too little makes a version
-// bump change the fingerprint (visible, safe); normalizing too much gives two
-// different native projects one fingerprint (invisible, unsafe).
-//
-// `build.gradle`, `build.gradle.kts` and `.xcconfig` files under `ios/` are
-// matched line by line instead: a line is replaced only when it holds nothing
-// but one of the file's keys (`versionCode`/`versionName`, or
-// `MARKETING_VERSION`/`CURRENT_PROJECT_VERSION`) and a literal. The Gradle
-// patterns do not know comments or strings, so such a line inside a
-// multi-line comment or string is replaced too. That is acceptable: what such
-// a replacement can hide is only ever a number or a one-line string after one
-// of the two keys. An xcconfig has no multi-line comments or strings.
-//
-// All of it works on Latin-1 text (one char per byte), so every byte outside
-// a replaced value round-trips, whether or not the file is valid UTF-8. Only
-// ASCII characters are ever syntax.
+// Ignore literal version bumps but leave ambiguous values alone to avoid hiding native
+// changes. Buffer each concurrent stream separately because tokens can span chunks. Latin-1
+// preserves untouched bytes even in non-UTF-8 files.
 
 import type { FileHookTransformFunction, FileHookTransformSource } from "@expo/fingerprint";
 
@@ -35,11 +10,7 @@ import type { FileHookTransformFunction, FileHookTransformSource } from "@expo/f
  */
 export const NORMALIZED_VERSION_VALUE = "0";
 
-/**
- * The version of these normalization rules (specs/build-metadata.md §6.2),
- * recorded in the calculator's `engine` string. Bump it whenever a rule change
- * can change the output for any input.
- */
+/** Bump the engine version whenever normalization changes can affect the fingerprint. */
 export const VERSION_NORMALIZATION_RULES_VERSION = 1;
 
 type Rule = {
@@ -103,9 +74,6 @@ function matchAt(pattern: RegExp, text: string, index: number): RegExpExecArray 
   pattern.lastIndex = index;
   return pattern.exec(text);
 }
-
-// ---------------------------------------------------------------------------
-// Line rules: build.gradle, build.gradle.kts and .xcconfig
 
 // What may follow the literal on a matched line: optional `;`, then an
 // optional `//` comment. `s` lets `.` take a lone CR, which is not a line end.
@@ -178,9 +146,6 @@ function normalizeXcconfig(contents: string): string {
   return mapLines(contents, (text) => replaceLiteral(text, XCCONFIG_FORMS));
 }
 
-// ---------------------------------------------------------------------------
-// project.pbxproj
-
 // `MARKETING_VERSION = 1.2.3;` or `= "1.2.3";`. A literal is an unquoted
 // pbxproj token (a `/` only between token characters, so a comment is never
 // part of it) or a quoted string without `$` or a backslash (a `$(...)` build
@@ -224,9 +189,6 @@ function normalizePbxproj(contents: string): string {
   }
   return applyReplacements(contents, replacements);
 }
-
-// ---------------------------------------------------------------------------
-// Info.plist (XML)
 
 // `<key>CFBundleVersion</key>`, then white space and XML comments, then
 // `<string>…</string>` whose text contains no `<`, `$` or `&` (so

@@ -54,16 +54,8 @@ type MultipartRegistrationInput = {
 };
 
 /**
- * A registration with its embedded bundle: `metadata`, then `embedded_bundle`.
- * After `metadata` a dry run answers every `409` before the bundle is stored;
- * those `409`s read the rest of the body first, so a fetch client receives
- * them instead of a reset connection. No storage call runs inside the
- * registration's transaction: the bundle is verified and copied to its own key
- * before it, and the keys no row names are deleted after it.
- *
- * Two objects are written here and each has one owner. The staged upload is
- * never named by a row, so it goes on every exit. The copy at the bundle's key
- * goes only when the database says no row names it.
+ * Always delete staged uploads. Delete the final copy only after confirming no database row
+ * references it.
  */
 export async function registerBinaryVersionMultipart(
   input: MultipartRegistrationInput,

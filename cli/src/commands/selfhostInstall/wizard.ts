@@ -1,9 +1,3 @@
-/**
- * The wizard proper: the recovery question a rerun opens with, the answers a
- * first install collects, the OAuth pair, and the repair edge's smaller
- * version of all of it.
- */
-
 import { PRODUCT_NAME } from "../../branding";
 import {
   checkAccessKeyId,
@@ -80,10 +74,6 @@ import { chooseDatabase } from "./database";
 import { runDnsStep } from "./dns";
 import { chooseStorage, prepareExternalStorage } from "./storage";
 
-// ---------------------------------------------------------------------------
-// The wizard: picking up an install that did not finish
-// ---------------------------------------------------------------------------
-
 export async function askRecoveryEdge(
   deps: CommandDeps,
   session: SelfhostSession,
@@ -110,10 +100,6 @@ export async function askRecoveryEdge(
   });
   return chosen === "repair" || chosen === "start-over" ? chosen : "resume";
 }
-
-// ---------------------------------------------------------------------------
-// The wizard: collecting the answers
-// ---------------------------------------------------------------------------
 
 export async function collectAnswers(
   deps: CommandDeps,
@@ -180,13 +166,8 @@ export async function collectAnswers(
     }] : []),
   ], true);
 
-  // The OAuth pair and the administrator email come before storage
-  // provisioning and the CDN walkthrough: provisioning creates cloud
-  // resources, and the runtime secret it generates lives only in memory until
-  // install.sh writes the env file, so no question may sit between the two —
-  // a rerun after an interruption there finds no env file and provisions
-  // again.
-  // An install always collects the pair; the origin-only outcome is a repair's.
+  // Collect credentials before provisioning. An interrupted prompt could lose the generated
+  // secret before install.sh persists it and create duplicate resources on retry.
   const oauth = (await collectOAuth(deps, parsed, apiDomain)) as OAuthCredentials;
 
   const adminEmail =
@@ -210,10 +191,6 @@ export async function collectAnswers(
     oauth,
   };
 }
-
-// ---------------------------------------------------------------------------
-// The wizard: the CDN
-// ---------------------------------------------------------------------------
 
 /**
  * Offered on a first install only.
@@ -346,10 +323,6 @@ export async function askAdminEmail(
   return askChecked(deps, { check, message: "Administrator email", type: "text" });
 }
 
-// ---------------------------------------------------------------------------
-// The wizard: the OAuth provider and application
-// ---------------------------------------------------------------------------
-
 /** The pair, or on a repair handed only the extra fields (the GitLab origin), just those. */
 export async function collectOAuth(
   deps: CommandDeps,
@@ -419,13 +392,8 @@ async function askOptionalCredential(deps: CommandDeps, message: string): Promis
 }
 
 /**
- * The provider's extra fields, ahead of the credential shortcut: a pair
- * supplied in advance says nothing about which instance issued it. A supplied
- * value is kept, normalized. Otherwise a first install asks, and Enter keeps
- * the default, which is then left unset rather than written out. A repair
- * does not ask: the deployed env file already holds the value and
- * `--repair-env` leaves unsupplied keys alone, so only an explicit flag or
- * variable changes it.
+ * Credentials alone cannot identify the provider instance. Leave unspecified fields
+ * untouched during repair to preserve the deployed settings.
  */
 async function collectOAuthExtraFields(
   deps: CommandDeps,
@@ -537,10 +505,6 @@ async function collectGithubPair(
   }
 }
 
-// ---------------------------------------------------------------------------
-// The wizard: repairing one thing
-// ---------------------------------------------------------------------------
-
 export async function collectRepairValues(
   deps: CommandDeps,
   session: SelfhostSession,
@@ -553,16 +517,7 @@ export async function collectRepairValues(
   }
   if (scope === "oauth-only") readNonOAuthRepairValues(deps, parsed, scope);
 
-  // Only the values the failure implicates. Re-asking everything would make
-  // the user retype answers that were right and are already recorded, which is
-  // the difference between this edge and starting over.
-  //
-  // *Every* value a failure implicates, though. The installer's checks cannot
-  // tell the halves of a credential apart — one Cloudflare failure covers the
-  // token, the zone id, the account, and a hostname outside the zone; one
-  // CloudFront failure covers the distribution and either half of the key — so
-  // asking for a single field per failure leaves the other causes with no way
-  // out of the wizard at all.
+  // Ask only for the failed settings so recovery preserves valid answers.
   const values: RepairValues = {};
 
   if (scope === "all" || scope === "domains") {

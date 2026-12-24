@@ -1,11 +1,6 @@
 /**
- * The daily aggregation the fold writes, split from where its rows come from
- * so the same SQL can aggregate one deployment's day into other tables.
- *
- * A statement defines a CTE named `METRIC_DAY_SOURCE` (`day_events`) with the
- * columns of `METRIC_DAY_SOURCE_COLUMNS_SQL`, follows it with
- * `metricDayAggregationCtes(...)`, and ends with a SELECT of its own. `$1` is
- * 00:00Z of the UTC day in every statement: the aggregates are dated with it.
+ * Share aggregation SQL between provisional refreshes and permanent folds so both return the
+ * same counts.
  */
 
 /** Name of the CTE the aggregation CTEs read. */
@@ -35,22 +30,7 @@ export const FAILURE_SUBTYPE_MAX_BYTES = 64;
  */
 export const FAILURE_SUBTYPE_EXPR_SQL = `CASE WHEN jsonb_typeof(attributes -> 'failure_subtype') = 'string' AND NULLIF(attributes ->> 'failure_subtype', '') IS NOT NULL AND octet_length(attributes ->> 'failure_subtype') <= ${FAILURE_SUBTYPE_MAX_BYTES} THEN attributes ->> 'failure_subtype' END`;
 
-/**
- * The source column contract, evaluated over raw `metric_event` columns:
- * `deployment_id`, `target_package_hash`, `binary_version`, `device_id`,
- * `emitted_at`, `event_name`, `delivery_type`, `patch_base`,
- * `failure_reason`, `failure_subtype`, `failure_code`, `failure_message`,
- * `failure_exit_reason`.
- *
- * `patch_base` says what a `Downloaded` patch was diffed from: `embedded`
- * when the device ran no OTA package, `release` otherwise.
- *
- * Historical `Installed`/`Success` come out as `Ready`/`Applied`, so the
- * aggregate side of every read can ignore the old names. The failure reason,
- * subtype, code, message, and exit-reason expressions match the raw reads in
- * `metricsRepository.ts`. The derived columns are NULL on events that do not
- * use them, which keeps a materialized source free of the jsonb columns.
- */
+/** Keep the failure dimensions consistent with raw reads. Unused dimensions stay null. */
 export const METRIC_DAY_SOURCE_COLUMNS_SQL = `
   deployment_id,
   target_package_hash,
@@ -101,23 +81,8 @@ export interface MetricDayAggregateTables {
 }
 
 /**
- * The aggregation CTEs, inserting the `day_events` rows into `tables`. Table
- * names are code constants and are interpolated as given.
- *
- * Message and exit reason are kept in the failure counts so the failure
- * distributions stay cumulative like the code counts they break down.
- *
- * Active devices are not additive, so each device is counted under every
- * key a timeseries filter can ask for: `all`, its `exact` version, and one
- * `prefix` per leading run of dot-separated components (`1`, `1.2`, `1.2.3`
- * for `1.2.3`). Those are exactly the prefixes `binaryVersionMatchSql`
- * matches the version against. GROUPING SETS yields the per-package and the
- * deployment-wide count in one pass, so a device active on several packages
- * that day, or seen under two versions, is still counted once per key. The
- * keys are compared in the C collation: these sorts are most of the
- * aggregation's time, byte comparison costs a fraction of the database
- * locale's, and a deterministic collation treats only identical bytes as
- * equal, so the same devices are counted.
+ * Distinct devices cannot be summed across packages or versions. Count them separately for
+ * each exact, prefix and deployment-wide key. Interpolate only trusted table constants.
  */
 export function metricDayAggregationCtes(tables: MetricDayAggregateTables): string {
   const failureCte =
@@ -155,6 +120,8 @@ export function metricDayAggregationCtes(tables: MetricDayAggregateTables): stri
     GROUP BY deployment_id, target_package_hash, failure_reason, failure_subtype, failure_code, failure_message, failure_exit_reason
   ),`;
 
+  // An event without a version is stored as '', because NULL marks rows written before the
+  // column existed.
   const failureSummaryCte =
     tables.failureSummaryCount === undefined
       ? ""
@@ -166,6 +133,7 @@ export function metricDayAggregationCtes(tables: MetricDayAggregateTables): stri
       target_package_hash,
       reason,
       subtype,
+      binary_version,
       event_count
     )
     SELECT
@@ -174,10 +142,11 @@ export function metricDayAggregationCtes(tables: MetricDayAggregateTables): stri
       target_package_hash,
       failure_reason,
       failure_subtype,
+      COALESCE(binary_version, ''),
       COUNT(*)
     FROM ${METRIC_DAY_SOURCE}
     WHERE event_name = 'Failed'
-    GROUP BY deployment_id, target_package_hash, failure_reason, failure_subtype
+    GROUP BY deployment_id, target_package_hash, failure_reason, failure_subtype, COALESCE(binary_version, '')
   ),`;
 
   return `

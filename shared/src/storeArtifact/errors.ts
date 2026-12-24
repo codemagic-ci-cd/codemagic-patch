@@ -1,11 +1,6 @@
 import type { BuildMetadataRule } from "../buildMetadata";
 
-/**
- * What went wrong reading a store artifact. Every code is a failure: an absent
- * metadata file is a successful read (`metadataPresent: false`), never one of
- * these, and none of these is ever reported as absence. The last two are the
- * embedded-tree cross-check's (specs/build-metadata.md §7.6).
- */
+/** Missing metadata is a successful read with metadataPresent set to false. */
 export type StoreArtifactErrorCode =
   /** Not an `.xcarchive` directory, `.ipa`, `.apk` or `.aab` file. */
   | "unsupported-artifact-type"

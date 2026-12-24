@@ -36,8 +36,8 @@ export function buildReleaseReactCommand(
     pushFlag(parts, "release-notes", input.releaseNotes);
   }
 
-  const rollout = input.rolloutPercentage ?? 100;
-  if (rollout !== 100) {
+  const rollout = input.rolloutPercentage;
+  if (rollout !== undefined) {
     pushFlag(parts, "rollout-percentage", String(rollout));
   }
 

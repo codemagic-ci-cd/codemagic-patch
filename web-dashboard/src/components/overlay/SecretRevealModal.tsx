@@ -1,9 +1,4 @@
-// Show-once secret dialog. The value is displayed exactly once, so the dialog
-// cannot be dismissed by Esc, the overlay or an X: the only way out is the
-// button, and that stays disabled until the reader confirms they saved the
-// value. The copy control takes the initial focus. When the clipboard is
-// unavailable the value is selected instead, so a manual copy is one
-// keystroke.
+// A dismissed secret cannot be retrieved. Require explicit confirmation before closing.
 
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";

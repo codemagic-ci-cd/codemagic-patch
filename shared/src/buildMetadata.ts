@@ -1,10 +1,5 @@
-// Build metadata (`CodemagicPatchBuild.json`) parser — specs/build-metadata.md
-// §3 (schema) and §4.3/§4.4 (path validation). The store-artifact reader and
-// every consumer in the CLI or the server use it. `@codemagic/patch-shared/
-// build-metadata` is this file alone, for a consumer that reads a record from a
-// project and has no use for the reader's archive decoders. The SDK writer carries no
-// copy: its tests run what it writes through this parser and write the valid
-// records of shared/test-vectors/build-metadata/ byte for byte.
+// Keep metadata parsing independent of archive decoders so SDK writers can validate records
+// directly.
 
 import { describeValue } from "./describeValue";
 import { MAX_ARCHIVE_PATH_SEGMENT_BYTES } from "./tarPath";
@@ -46,9 +41,8 @@ export type BuildMetadataLayout = {
   /** Root of the embedded tree, relative to the application root: "" or a path ending in "/". */
   payloadRoot: string;
   /**
-   * What `embeddedFiles` may list, relative to the payload root (§4.2): an
-   * entry ending in "/" admits every path below it, any other entry admits
-   * exactly that path, and "all" admits every path.
+   * A trailing slash includes every descendant. Other paths match exactly, and "all" admits
+   * the whole payload.
    */
   includedPaths: readonly string[] | "all";
   /**
@@ -60,7 +54,6 @@ export type BuildMetadataLayout = {
   requiredPaths: readonly string[];
 };
 
-/** The fixed React Native layout (specs/build-metadata.md §2, §4.2). */
 export const REACT_NATIVE_BUILD_METADATA_LAYOUTS: Readonly<
   Record<"android" | "ios", BuildMetadataLayout>
 > = {
@@ -84,9 +77,8 @@ export const REACT_NATIVE_BUILD_METADATA_LAYOUTS: Readonly<
 const CAPACITOR_WEB_ENTRY_FILE = "index.html";
 
 /**
- * The fixed Capacitor layout (specs/build-metadata.md §2, §4.2). The payload
- * root is the web directory (`public/`), and the metadata file sits at its
- * root, so that one path is excluded from the tree.
+ * Capacitor's web root contains the metadata file itself. Exclude it from the embedded
+ * payload.
  */
 export const CAPACITOR_BUILD_METADATA_LAYOUTS: Readonly<
   Record<"android" | "ios", BuildMetadataLayout>
@@ -117,7 +109,6 @@ export const BUILD_METADATA_LAYOUTS: Readonly<
   "react-native": REACT_NATIVE_BUILD_METADATA_LAYOUTS,
 };
 
-/** Which rule a malformed file broke (specs/build-metadata.md §3.3). */
 export type BuildMetadataRule =
   | "byte-order-mark"
   | "invalid-utf8"
@@ -169,9 +160,8 @@ const utf8Encoder = new TextEncoder();
 const PATH_DIAGNOSTIC_LENGTH = 600;
 
 /**
- * Parse `CodemagicPatchBuild.json` bytes against a layout. Returns the record
- * when it is valid under §3 and §4.3; throws BuildMetadataError naming the
- * broken rule otherwise. Each pair may be null independently (§3.2).
+ * Both pairs are independently nullable. Invalid records throw BuildMetadataError
+ * identifying the failed check.
  */
 export function parseBuildMetadata(
   bytes: Uint8Array,
@@ -199,8 +189,7 @@ export function parseBuildMetadata(
     throw new BuildMetadataError("not-an-object", "the JSON value is not an object");
   }
 
-  // JSON.parse keeps the last of repeated names, so the repeat check has to
-  // read the member list from the text itself (§3.4 rule 4).
+  // Check duplicate keys in the raw text because JSON.parse keeps only the last value.
   const seen = new Map<string, string>();
   for (const member of topLevelMembers(text)) {
     if (DEFINED_MEMBERS.includes(member.name)) {
@@ -225,9 +214,8 @@ export function parseBuildMetadata(
     );
   }
 
-  // Optional: absent in records written by SDK 0.8.x. Present, even as null, it
-  // must be valid. The literal is checked as written (§3.1 rule 6) so that the
-  // SDK's on-device readers, which scan the text, accept the same records.
+  // Older SDKs omit this field. Validate the original literal because native readers scan
+  // the text directly.
   let buildTime: number | null = null;
   const buildTimeLiteral = seen.get("buildTime");
   if (buildTimeLiteral !== undefined) {
@@ -316,7 +304,6 @@ function validateEmbeddedFiles(value: unknown, layout: BuildMetadataLayout): str
         `embeddedFiles[${index}] is not a string`,
       );
     }
-    // Before any comparison, sort or length check (§3.4 rule 5).
     if (!isWellFormedUnicode(entry)) {
       throw new BuildMetadataError(
         "ill-formed-unicode",
@@ -367,8 +354,7 @@ function validateEmbeddedFiles(value: unknown, layout: BuildMetadataLayout): str
     encoded.push(bytes);
   }
 
-  // Exact strings (§4.4): equal scalar sequences are equal UTF-8 bytes, so a
-  // byte comparison covers both the duplicate and the order check.
+  // Comparing UTF-8 bytes covers both duplicate detection and exact path ordering.
   const distinct = new Set<string>();
   for (const path of paths) {
     if (distinct.has(path)) {
@@ -419,13 +405,11 @@ function describeUnsafePath(path: string): string | null {
   return null;
 }
 
-/** package_hash_v1 ignore rules (server/specs/codemagic_patch_package_hash.md). */
 export function isIgnoredByPackageHash(path: string): boolean {
   const segments = path.split("/");
   return segments[0] === "__MACOSX" || segments.includes(".DS_Store");
 }
 
-/** Whether the layout's tree admits `path`, relative to the payload root (§4.2). */
 export function isInsideLayout(path: string, layout: BuildMetadataLayout): boolean {
   if (layout.excludedPaths.includes(path)) {
     return false;

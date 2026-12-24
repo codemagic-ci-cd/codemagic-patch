@@ -1,8 +1,3 @@
-// Prompt primitives shared by `init` and the interactive resolution of missing
-// required flags. Both ask the same questions about the same things, so they
-// must ask them the same way — the wording and the shape of every choice list
-// live here rather than in either caller.
-
 import { authenticatedRequest } from "./authenticatedRequest";
 import { HOSTED_SERVER_URL } from "./branding";
 import {
@@ -30,18 +25,7 @@ export type NamedResource = {
 
 export type ResourceLabel = "app" | "deployment" | "team";
 
-/**
- * Re-asked rather than rejected: a URL typed without its scheme used to end
- * the run with the same message this now prints above the next question, and
- * the mistyped value stays in the field so the fix is an edit, not a retype.
- * A non-empty answer always comes back passing `assertHttpUrl`, which callers
- * still apply to flag and environment values that never went through a prompt.
- *
- * An empty answer is handed back as it is, not re-asked: the prompt layer
- * refuses one before it gets here, so an empty answer only ever comes from a
- * caller's own prompt double, and the flag resolver's contract is that an
- * answer which does not unblock its parse ends the round rather than looping.
- */
+/** Let interactive users correct a missing URL scheme without restarting setup. */
 export async function promptServerUrl(
   deps: Pick<CommandDeps, "stderr">,
   prompt: PromptFn,

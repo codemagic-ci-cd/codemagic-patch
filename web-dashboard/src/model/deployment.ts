@@ -1,10 +1,20 @@
-// Wire-shape DTOs derived from server/src/domain/types.ts @ 25b9477
-// Server `Date` fields serialize to ISO strings on the wire.
-
 import type { AutoDisablePolicy } from "./autoDisable";
 import type { ControlPlaneAction } from "./permissions";
 
+export interface PhasedRolloutPolicy {
+  enabled: boolean;
+  steps: number[];
+  soak_minutes: number;
+  min_reports: number;
+  max_crash_rollback_rate: number;
+}
+
+export function firstStep(policy?: PhasedRolloutPolicy): number | undefined {
+  return policy?.enabled ? policy.steps[0] : undefined;
+}
+
 export interface Deployment {
+  phasedRollout?: PhasedRolloutPolicy;
   id: string;
   appId: string;
   teamId: string;

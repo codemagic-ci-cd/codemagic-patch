@@ -1,7 +1,3 @@
-// Webhook endpoints and their deliveries, as the dashboard reads them. The
-// contract is server/specs/webhooks-tech-spec.md; the wire mapping is in
-// api/hooks/webhooks.ts.
-
 /**
  * The event types this dashboard knows, in the order the form lists them. The
  * server may know more (it is the one that validates a filter), so an

@@ -344,8 +344,6 @@ function truncate(text: string, max: number): string {
   return text.length > max ? `${text.slice(0, max)}…` : text;
 }
 
-// --- Problem presentation helpers (file-local per house convention) ---------
-
 function describeProblem(error: unknown): string {
   if (error instanceof HttpProblemError) {
     return error.detail ?? error.title ?? "The request couldn't be completed.";

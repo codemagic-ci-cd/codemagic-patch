@@ -1,29 +1,3 @@
-/**
- * `cmpatch selfhost install` — the walking skeleton.
- *
- * It drives `scripts/selfhost/install.sh` on a remote host end to end, with
- * every answer supplied by flag or environment. That order is deliberate: the
- * step that proves the whole design — pairing, preflight, bootstrapping
- * Docker, and reaching a healthy server over ssh — is built and exercised
- * first, and the question-and-answer wizard is layered in front of it
- * afterwards rather than the other way round.
- *
- * Everything the command *decides* lives in `selfhostInstall.ts` as pure
- * functions; this file connects those decisions to a host.
- *
- * The rest of the run lives beside it, roughly in the order it happens:
- *
- * - `hostBootstrap.ts` — preflight, the Docker and curl/git bootstraps, the
- *   source checkout, and the start-over edge.
- * - `wizard.ts` — the recovery question, the answers a first install collects,
- *   the GitHub OAuth pair, and the repair edge.
- * - `dns.ts` — the records the user is asked to create, and the waits for them.
- * - `answers.ts` — the same answers read from flags and the environment.
- * - `cloudflare.ts` / `cloudfront.ts` — one file per CDN, each collecting its
- *   settings before the install and finishing its cutover after it.
- * - `ask.ts` — the prompt-side helpers all of the above share.
- */
-
 import { createDnsSetup, DNS_FLAGS, dnsMode } from "./dnsSetup";
 import {
   CLOUDFRONT_DOCS_URL,
@@ -227,13 +201,8 @@ export async function runInstall(
     );
   }
 
-  // Plain HTTP (install.sh --allow-http) serves the machine the stack runs on
-  // alone — the API site is localhost — while this command sets up, over ssh,
-  // a server other machines reach. The two never meet: a localhost-only
-  // server on a remote host is unreachable from here, and a server other
-  // machines reach needs the certificate, DNS, and open ports the https
-  // install is built around. Refused before anything connects, naming the
-  // two commands that do cover the local case.
+  // HTTP binds to localhost on the remote machine, making the API unreachable from the SSH
+  // client.
   if (readBooleanFlag(parsed, "--allow-http")) {
     throw new UsageError(
       [
@@ -244,12 +213,7 @@ export async function runInstall(
     );
   }
 
-  // The step tree opens here, before anything is said or asked, so the
-  // opening notice and the ssh questions sit inside it rather than above a
-  // bracket that would otherwise appear once they were answered. From here on
-  // this function owns it: every exit path below reaches stop or fail. On a
-  // handoff the tree is init's, opened with its welcome, and the steps here
-  // continue it: a second bracket would read as a second command starting.
+  // Reuse the progress display when `init` hands off to the installer.
   const progress = createProgress({
     intro: options.handoff === true ? "inherited" : "at-start",
     label: "cmpatch selfhost install",
@@ -292,15 +256,8 @@ export async function runInstall(
     });
 
     if (state.kind === "installed" && requestedEdge !== "repair") {
-      // Reconciled from the server's own facts, not merely tidied up. A
-      // healthy install ends any pending-install story however it finished —
-      // a record left by an interrupted run must not outlive a recovery made
-      // out-of-band, since it is the one piece of evidence that later turns a
-      // deployment that is merely down into an "incomplete" install with a
-      // start-over edge on offer. But the same interrupt (or an install run
-      // from another machine) is also why this machine can be looking at a
-      // healthy server it has no active URL for, so the identity is committed
-      // here too rather than only on the path that installed it.
+      // A healthy server supersedes stale recovery records, even if another machine finished
+      // the install.
       const serverUrl = await commitServerIdentity(
         deps,
         session,
@@ -447,23 +404,9 @@ export async function runInstall(
       }
     }
 
-    // Existing-server repairs use a separate record so failures or interrupts
-    // cannot expose unfinished-install recovery.
-    // Written *before* the first invocation and cleared on completion: it is
-    // the only evidence that distinguishes state (c) from state (d), so a run
-    // interrupted between here and the end must leave it behind.
-    //
-    // The previous record's fields are carried over, not replaced: `startedAt`
-    // is when the install began (recordFailure's own contract), and the
-    // recorded failure keeps selecting the right recovery default until a new
-    // outcome replaces it — a rerun interrupted before any outcome must not
-    // degrade "repair the OAuth pair" back to "resume". Only a start-over
-    // discards them, because that install is gone.
-    //
-    // An OAuth-repair record is only ever cleared by success or a healthy
-    // observation, so a failed repair leaves it behind; a run that is not one
-    // (the env file is gone: a fresh install) drops it here, or it would
-    // force the next unhealthy rerun onto `--repair-env`.
+    // Record the attempt before invoking the installer so interruptions remain recoverable.
+    // Keep the original failure until a new outcome replaces it. Track repairs separately to
+    // avoid offering a reinstall on an existing server.
     const loaded = await loadCliConfig({ env: deps.env });
     const startConfig = oauthRepair ? loaded : withoutPendingOAuthRepair(loaded, session.sshTarget);
     const prior = startedOver
@@ -503,17 +446,8 @@ export async function runInstall(
       options,
     );
 
-    // One hook for the whole finish phase, on top of the per-wait ones.
-    //
-    // The waits are not the only place a Ctrl+C can land here: between them
-    // the phase runs probes and checks that animate a spinner of their own,
-    // and under clack an animating spinner with nobody listening answers the
-    // key by ending the process — success code, no summary, and through
-    // `cmpatch init` no sign-in either. Registered for the phase's whole
-    // duration, this is who the press reaches there, and it means what
-    // declining the step means: stop asking, and carry what is left into the
-    // closing summary. A wait's own hook is nested inside it and takes the
-    // press first, so "stop waiting" still stops only the waiting.
+    // Between waits, Ctrl+C skips the remaining questions. During a wait it stops only that
+    // wait.
     let stopped = false;
     const removeFinishHook = onSignal(session, () => {
       stopped = true;
@@ -614,10 +548,6 @@ function readPublicIp(parsed: ParsedArgs): string | undefined {
 
   return value;
 }
-
-// ---------------------------------------------------------------------------
-// Which edge a rerun takes
-// ---------------------------------------------------------------------------
 
 /**
  * `--start-over` and `--discard-data` are two flags for one action on purpose.
@@ -727,20 +657,9 @@ function remainingForRecordedAdapter(session: SelfhostSession): string[] {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Completion and reporting
-// ---------------------------------------------------------------------------
-
 /**
- * The install's local half: the ssh mapping, and the active server URL that
- * makes the `cmpatch login` this command prints work at all.
- *
- * Run the moment the server is healthy and *before* the delivery finish steps
- * (plan rev 21: the server URL is persisted before anything that can be
- * interrupted). Those steps prompt, poll DNS, and can wait on a console visit,
- * so they are exactly where a Ctrl+C lands — and every remote component is
- * healthy by then. The only thing such an interrupt could still cost is local
- * state, which is why none of it is left until afterwards.
+ * Save the SSH mapping and active URL as soon as the server is healthy so login works even
+ * after an interruption.
  */
 async function commitServerIdentity(
   deps: CommandDeps,
@@ -823,15 +742,7 @@ export async function shouldAdoptServerUrl(
     return false;
   }
 
-  // Through the finish-phase reader: this question is asked from inside
-  // `commitServerIdentity`, before the save. Letting an abort unwind from here
-  // reported "Install failed." over a healthy server *and* dropped the write
-  // that records how to reach it — the mapping and the cleared pending record
-  // along with the URL. Read as "no", the machine keeps pointing where it did
-  // and everything else is still persisted.
-  // Said before it is asked: the question decides a machine-wide default, and
-  // "this machine currently uses" alone reads as though the project or the
-  // install itself might be pointed elsewhere by the answer.
+  // Cancelling an optional question must not unwind the save of an already healthy server.
   notice(
     deps,
     [

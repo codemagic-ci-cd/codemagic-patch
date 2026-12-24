@@ -1,8 +1,4 @@
-/**
- * Old Local quickstart content lived on the docs homepage (`/`). Released CLI
- * builds still print `/#5-try-it-with-your-own-app` and similar hashes. Send
- * those hashes to `/local-quickstart` so the landing page stays the home URL.
- */
+/** Older CLI versions still link to quickstart fragments on the former homepage. */
 const MOVED_HOME_HASHES = new Set([
   'ngrok',
   '5-try-it-with-your-own-app',

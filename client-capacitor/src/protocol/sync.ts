@@ -1,9 +1,6 @@
 // Adapted from codemagic-ci-cd/codemagic-patch@b41c6f556e13346ff9b666eb82490900672f1dd9
-// client/src/sync.ts (Apache-2.0). One omission: upstream's `warnInDevelopment()`
-// (a `console.warn` on sync failure, gated on React Native's `__DEV__` global) — no
-// Capacitor equivalent of that build-time flag exists. The failure is still surfaced
-// through the `'error'` return value and `state.lastSyncError`. An invalid
-// `deploymentKey` option is also logged, since it is a programming error.
+// client/src/sync.ts (Apache-2.0). Capacitor has no React Native __DEV__ flag for
+// development warnings.
 
 import { CodemagicPatchError, CodemagicPatchErrorCode } from '../definitions';
 

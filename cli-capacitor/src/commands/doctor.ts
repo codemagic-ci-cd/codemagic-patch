@@ -1,16 +1,5 @@
-// `doctor`: why an app may not receive OTA updates. Adapted from
-// cli/src/commands/doctor.ts (@codemagic/patch-cli 0.6.0) — the same check ids, wording,
-// prerequisites, result model, coverage, verdict and report, so a script or an agent
-// reads either doctor's JSON the same way. What differs, and why, is
-// ../../specs/doctor/Spec.md › Deliberate differences: this CLI's command names and
-// selectors, `text|json`, plain progress lines, no `--fix`, no project config file or
-// team defaults, no bundler or fingerprint, and device handoff by log command.
-//
-// The Capacitor half (Spec.md › Capacitor discovery) lives in ../doctor/discovery.ts and
-// its readers: the app's Capacitor config, the synced copies `npx cap sync` writes, the
-// native overrides, plugin registration and the web sources. Here those findings become
-// checks, platforms in scope become per-platform plans, as in cmpatch, and a platform
-// with no explicit selectors is bound by its deployment key (Spec.md › Key-based binding).
+// Adapted from cli/src/commands/doctor.ts (0.6.0). Keep check IDs and JSON verdicts
+// compatible across CLIs.
 
 import { readFile, stat } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
@@ -89,7 +78,6 @@ export type DoctorCoverage = {
   platforms?: Partial<Record<NativePlatform, DoctorCoverage>>;
 };
 
-/** `cmpatch doctor`'s result, minus `fixes`: this doctor offers none (Spec.md › Decisions, 1). */
 export type DoctorResult = {
   coverage: { setup: DoctorCoverage; delivery: DoctorCoverage };
   command: "doctor";
@@ -157,10 +145,6 @@ type ResolvedServerUrl = { source: "command" | "env" | "user-config"; value: str
  * finding — it must surface as a failed check within seconds, not stall the whole run.
  */
 const DOCTOR_REQUEST_TIMEOUT_MS = 10_000;
-
-// ---------------------------------------------------------------------------
-// Command
-// ---------------------------------------------------------------------------
 
 export const doctorCommand: CommandDefinition = {
   flags: [
@@ -330,10 +314,6 @@ function sanitizeDoctorOutput<T>(value: T): T {
     ) as T;
   return value;
 }
-
-// ---------------------------------------------------------------------------
-// The run
-// ---------------------------------------------------------------------------
 
 async function runDoctorChecks(
   options: DoctorOptions,
@@ -718,10 +698,6 @@ function resolveDoctorServerUrl(
   return configured === undefined ? undefined : { source: "user-config", value: configured };
 }
 
-// ---------------------------------------------------------------------------
-// Context
-// ---------------------------------------------------------------------------
-
 function commandShapeCheck(options: DoctorOptions): DoctorCheckResult {
   return {
     detail: "The doctor command parsed successfully.",
@@ -902,9 +878,7 @@ function checkEffectiveContext(
   };
 }
 
-// ---------------------------------------------------------------------------
 // Control plane
-// ---------------------------------------------------------------------------
 
 async function runControlPlaneBaseChecks(
   deps: CliDeps,
@@ -1600,9 +1574,7 @@ async function doctorGet(
   return request(async () => response, url, { method: "GET" });
 }
 
-// ---------------------------------------------------------------------------
 // Native project
-// ---------------------------------------------------------------------------
 
 type NativeContext = {
   discovery: PlatformDiscovery[];
@@ -1828,10 +1800,6 @@ function checkTargetBinaryVersion(
   };
 }
 
-// ---------------------------------------------------------------------------
-// Result
-// ---------------------------------------------------------------------------
-
 export function createDoctorResult(groups: DoctorCheckGroup[]): DoctorResult {
   for (const group of groups)
     for (const check of group.checks) {
@@ -1905,10 +1873,6 @@ export function createDoctorResult(groups: DoctorCheckGroup[]): DoctorResult {
     summary,
   };
 }
-
-// ---------------------------------------------------------------------------
-// Text report
-// ---------------------------------------------------------------------------
 
 const STATUS_SYMBOLS: Record<DoctorCheckStatus, string> = {
   fail: "✗",
@@ -2097,10 +2061,6 @@ function isActionableSkip(check: DoctorCheckResult): boolean {
     ((check.issues?.length ?? 0) > 0 || (check.advice?.length ?? 0) > 0 || (check.nextCommands?.length ?? 0) > 0)
   );
 }
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
 
 function summarizeReceivedInputs(options: DoctorOptions): Record<string, unknown> {
   return {

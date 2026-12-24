@@ -1,8 +1,4 @@
-// The ustar split rule lives in @codemagic/patch-shared so the publish-time
-// check and the server writer cannot drift (PROTOCOL.md › Full Bundle Archive
-// Format). Paths that need a GNU long-name record are rejected by device SDKs
-// older than 0.1.4, so publishers get a warning up front; paths no device can
-// extract at all are a hard error before upload.
+// Use the server's ustar split rules so accepted bundles can be published.
 
 import {
   findUnsupportedArchivePaths,

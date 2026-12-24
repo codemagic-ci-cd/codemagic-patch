@@ -1,21 +1,9 @@
-// Ported from codemagic-ci-cd/codemagic-patch@b41c6f556e13346ff9b666eb82490900672f1dd9
-// client/src/types.ts (Apache-2.0), with one deliberate omission: the
-// `CodemagicPatchError`/`CodemagicPatchErrorCode` section is dropped — those now live in
-// `../definitions.ts`, merged with the plugin-boundary error codes from Phase 0.
-// See specs/adr/0008-unified-error-taxonomy.md. Otherwise unchanged except:
-// - Upstream's `WrapOptions` is named `StartOptions`, for `start()` (see ./start.ts).
-// - `RuntimeState.lastCheckFailureCode` and `lastCheckFailureDeploymentKey` are added
-//   (see checkForUpdate.ts, change 4).
-// `SyncOptions.deploymentKey` and the deployment-key fields of `RuntimeState` belong to
-// the per-call deployment key, implemented here independently of the React Native SDK's
-// same change and with the same names.
-// `released_at`, `RuntimeRemotePackage.releasedAt` and `RuntimeState.buildTime` are
-// ported from the same file at the internal monorepo's commit
-// a91334717c3e925095746946c6ce768bf36bb34a (CMP-176).
+// Adapted from codemagic-ci-cd/codemagic-patch@b41c6f556e13346ff9b666eb82490900672f1dd9
+// client/src/types.ts (Apache-2.0). Release timestamps from
+// a91334717c3e925095746946c6ce768bf36bb34a. Use the same error types on both sides of the
+// Capacitor bridge. See specs/adr/0008-unified-error-taxonomy.md.
 
-// ---------------------------------------------------------------------------
 // Public API types
-// ---------------------------------------------------------------------------
 
 export interface RemotePackage {
   packageHash: string;
@@ -121,12 +109,24 @@ export type SyncStatus =
  * instead when the embedded binary bundle is running.
  */
 export interface RunningBundleUpdateMetadata {
-  /** Release label of the running OTA package as published by the server (e.g. "v3"). */
+  /**
+   * Release label the deployment in `deploymentKey` gives this package (e.g. "v3"). Labels
+   * are per deployment, so it changes together with `deploymentKey`.
+   */
   label: string;
-  /** Package hash of the running OTA package. */
+  /** Package hash of the running OTA package; the one field fixed for the process lifetime. */
   packageHash: string;
-  /** Release notes captured at install time; `null` when the release was published without notes. */
+  /**
+   * Release notes the deployment in `deploymentKey` gives this package; `null` when that
+   * release was published without notes. Changes together with `deploymentKey`.
+   */
   releaseNotes: string | null;
+  /**
+   * Key of the deployment this package reports to: the one it was installed from, or a
+   * later one whose update check found this package to be its current release. When that
+   * happens while the process runs, `label`, `releaseNotes` and this key change together.
+   */
+  deploymentKey: string;
 }
 
 export interface UpdateMetadata {
@@ -152,9 +152,7 @@ export interface DownloadProgress {
   receivedBytes: number;
 }
 
-// ---------------------------------------------------------------------------
 // Manifest types
-// ---------------------------------------------------------------------------
 
 export interface PreviousPackageInfo {
   release_label: string;
@@ -191,14 +189,9 @@ export interface MetaResponse {
   latest_binary_version: string;
 }
 
-// ---------------------------------------------------------------------------
 // Metrics types
-// ---------------------------------------------------------------------------
 
-// Code-review finding (critical): PROTOCOL.md § Metric Lifecycle Names requires new
-// SDKs to emit 'Ready'/'Applied' — 'Installed'/'Success' are read only as compatibility
-// aliases for SDK releases that predate the rename. This SDK has never shipped, so it
-// emits the current names directly rather than the pre-rename ones.
+// Emit Ready and Applied. The server accepts the older names for backwards compatibility.
 export type MetricsEventName = 'Downloaded' | 'Ready' | 'Applied' | 'Failed' | 'Active';
 
 export interface EventEnvelope {
@@ -236,11 +229,7 @@ export interface FailedInstallState {
   reason: string;
 }
 
-/**
- * Detail attached to a `Failed` event, serialized into `attributes.payload` as
- * a JSON string. One shape for every reason — PROTOCOL.md §Metric Event
- * `Failed` Payload is the contract.
- */
+/** Failure details are serialized as a JSON string in attributes.payload. */
 export interface MetricsFailurePayload {
   /**
    * The failure's machine-readable discriminator, and the key every
@@ -344,21 +333,9 @@ export interface RuntimeState {
   clockMs: number | null;
   events: MetricsEvent[];
   bridgeReloadCount: number;
-  /**
-   * Last observed app state (`active`/`inactive`/`background`), from the native
-   * `CodemagicPatchAppStateChange` event — see specs/adr/0013-native-app-state-events.md.
-   */
+  /** Last state reported by the native CodemagicPatchAppStateChange event. */
   lastAppState: string;
-  /**
-   * `code` (HTTP status, or the no-response sentinel) of the last recorded
-   * `Failed(reason=network)` check-failure event, or `null` if the last check
-   * either succeeded or hasn't failed yet this process. A sustained outage
-   * re-enters `checkForUpdate()`'s catch block on every foreground sync, and
-   * without this, each one wrote its own near-identical WAL entry — under a
-   * long outage, oldest-first eviction (`enforceEventQueueCap`) would push out
-   * genuinely distinct earlier events (Downloaded/Installed) in favor of 100
-   * copies of the same ongoing failure. See `checkForUpdate.ts`'s use.
-   */
+  /** Remember the last reported check failure so an outage does not flood the queue. */
   lastCheckFailureCode: string | null;
   /** Deployment key of that event: a failure under another key is recorded again. */
   lastCheckFailureDeploymentKey: string | null;
@@ -368,10 +345,6 @@ export interface RuntimeState {
 }
 
 export type BootSource = 'embedded' | 'current' | 'pending';
-
-// ---------------------------------------------------------------------------
-// Directory layout constants
-// ---------------------------------------------------------------------------
 
 export const CODEMAGIC_PATCH_ROOT = 'codemagic-patch';
 export const PACKAGES_DIR = `${CODEMAGIC_PATCH_ROOT}/packages`;

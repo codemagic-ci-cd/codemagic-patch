@@ -1,7 +1,3 @@
-/**
- * The retry schedule (`server/specs/webhooks-tech-spec.md`, Delivery →
- * Retries): the wait after the first failed attempt, the second, and so on.
- */
 export const WEBHOOK_RETRY_DELAYS_MS: readonly number[] = [
   30_000,
   2 * 60_000,

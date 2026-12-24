@@ -1,19 +1,3 @@
-// App list screen. Data-backed columns
-// only: the App DTO carries no deployment count / per-app metrics, so the
-// "Deployments", "Active users" and "30-day success" columns are omitted —
-// columns are App (name → detail link, with the app's framework underneath),
-// Platform ("—" when not set), Code signing (`.pin.sign` / `.chip outline`),
-// and Created. The Platform filter (`?platform=`) narrows the list the page
-// already holds — no server query: the list is fetched whole, and "Not set"
-// has no server filter. "Create app" is gated `app.create`: denied roles see the button
-// DISABLED inside the `.tip` wrapper with a "Requires admin" tooltip
-// (RBAC matrix convention "Disabled = greyed with tooltip" — never hidden).
-// The create modal posts via useCreateApp (the Idempotency-Key is minted in
-// the hook), maps `409 app-conflict` to an inline name error (error catalog:
-// "already exists."), and on success toasts + switches to a success step that
-// surfaces the auto-created deployment keys plus the public SDK URLs so the
-// developer can wire the client before the CLI is useful.
-
 import { useId, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 
@@ -211,8 +195,6 @@ export function AppsPage() {
   );
 }
 
-// --- AppTable ---------------------------------------------------------------
-
 function PlatformFilterSelect({
   value,
   onChange,
@@ -381,8 +363,6 @@ function AppTableSkeleton() {
     </div>
   );
 }
-
-// --- Create app modal --------------------------------------------------------
 
 interface CreateAppModalProps {
   teamId: string;
@@ -648,8 +628,6 @@ function CreateAppModal({ teamId, onClose }: CreateAppModalProps) {
   );
 }
 
-// --- Presentation helpers ----------------------------------------------------
-
 function AppCreatedSuccess({
   framework,
   deployments,
@@ -750,8 +728,6 @@ function AppCreatedSuccess({
     </Modal>
   );
 }
-
-// --- Icons (paths mirror the shared icon set) --------------------------------
 
 function PlusIcon() {
   return (

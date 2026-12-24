@@ -1,13 +1,3 @@
-/**
- * The GitHub calls the setup wizard makes, as pure input → typed-result
- * functions.
- *
- * No prompting and no user-facing copy live here: the wizard composes these
- * with its own step primitives. Setup-time credentials (an OAuth app's client
- * id and secret, which the *server* will use at runtime) only ever pass
- * through — nothing is stored on this side.
- */
-
 /** What the CLI can tell about a pair before it asks GitHub anything. */
 export type GithubPairProblem =
   /** One or both are empty. */

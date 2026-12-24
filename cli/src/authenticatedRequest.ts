@@ -35,12 +35,8 @@ export type AuthenticatedRequestInit = Omit<RequestInitLike, "headers"> & {
 
 export type AuthenticatedRequestOptions = {
   /**
-   * The account the stored sign-in must belong to, for a request confirmed for
-   * that account (`logout --all`). Another run can sign in to a different
-   * account between the confirmation and the request, or while a refresh
-   * waits; a stored sign-in of any other user is then never sent, and the
-   * request fails with {@link StoredCredentialChangedError}. It applies only
-   * when the stored sign-in is the credential: a given token is sent as is.
+   * Bind `logout --all` to the account the user confirmed. A concurrent sign-in can replace
+   * the stored credentials during refresh. Explicit tokens bypass this check.
    */
   expectedUser?: { email: string; id: string };
   init?: AuthenticatedRequestInit;
@@ -134,10 +130,7 @@ export async function authenticatedRequest(
       });
     }
 
-    // Refresh tokens rotate, and presenting a used one makes the server revoke the
-    // whole session. Two cmpatch runs can overlap (a terminal and a CI step, two jobs
-    // on one machine), so refreshes take turns under the store's lock, and each first
-    // checks whether another run has already refreshed the session it read.
+    // Another process may have refreshed this session while we waited for the lock.
     const credential = authSource.credential;
     const refreshed = await withCredentialStoreLock({ env: deps.env }, async () => {
       const current = await loadStoredCredential(options.serverUrl, { env: deps.env });

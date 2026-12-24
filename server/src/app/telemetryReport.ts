@@ -1,21 +1,6 @@
 /**
- * Daily usage report: the body a server POSTs to the public collector once
- * per UTC day while the usage report is on (the default; `SERVER_TELEMETRY=false`
- * or `DO_NOT_TRACK=1` turns it off), and the reporter that sends it.
- *
- * The report carries one day of aggregate counts, the previous UTC day,
- * plus a snapshot of totals, and nothing else: no device, app, team, or
- * deployment identifiers or names, no URLs, emails, bundle hashes, or
- * failure reasons. The collector
- * publishes aggregate statistics from it; the data is never used to enforce
- * the licence's MAU limit. The wire contract is
- * `shared/schemas/telemetry-report.v1.schema.json`, whose
- * `$defs/strictReport` is exactly what `buildTelemetryReport` produces.
- *
- * `buildTelemetryReport` and `telemetryReportDay` are pure; the reporter
- * owns the database reads and the request. Its `report()` never rejects:
- * every failure becomes an outcome the timer (`runtime/telemetryReportTimer.ts`)
- * turns into "retry next tick", "wait", "done for today", or "stop".
+ * Report aggregate counts only. Never include device, app, team or deployment identifiers,
+ * URLs or failure details. Sending failures must not interrupt the server.
  */
 
 import { addUtcDays, formatUtcDay } from "../domain";
@@ -98,14 +83,8 @@ export interface TelemetryReportInput {
 }
 
 /**
- * The UTC day before `now`, the one day a report carries. Its counts are
- * whatever raw events had arrived by the time of sending: the SDK sends a
- * session's events on the next foreground entry, so a later delivery for
- * that day is never counted (about 15-20 % of the day's final count in
- * production, 2026-10-24), an accepted undercount in exchange for a one-day
- * delay. Nothing is re-sent, so a day the server could not deliver stays
- * missing for the instance; the collector shows such a gap as no data,
- * never as 0.
+ * Count the previous UTC day using events received by send time. Late arrivals can change
+ * later reads.
  */
 export function telemetryReportDay(now: Date): string {
   return formatUtcDay(addUtcDays(now, -1));

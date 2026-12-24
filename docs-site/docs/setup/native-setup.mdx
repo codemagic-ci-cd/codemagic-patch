@@ -1,6 +1,8 @@
 ---
 title: 'React Native & Expo OTA SDK native setup'
-description: Integrate the Patch SDK manually or with Expo prebuild.
+description: >-
+  Add the Patch SDK to a React Native or Expo app: create apps and
+  deployments, then wire the native projects by hand or with Expo prebuild.
 llmsDescription: >-
   Create apps and deployments, then install the SDK with native config keys for
   bare RN or Expo.
@@ -339,7 +341,7 @@ The plugin injects the config keys (iOS `Info.plist`, Android `strings.xml`) and
 
 ## Build for different deployments
 
-Use the same project to produce Staging and Production binaries by selecting the deployment key at build time, separately for iOS and Android. API and download URLs can stay the same when both deployments use the same server. Changing these native values requires a new binary. Publishing an OTA to another deployment does not change an installed app's default key. To check another deployment at runtime without shipping a separate binary, pass `deploymentKey` per call. See [Test a release in production with selected users](/docs/using-patch/preparing-for-production#test-with-selected-users).
+Use the same project to produce Staging and Production binaries by selecting the deployment key at build time, separately for iOS and Android. API and download URLs can stay the same when both deployments use the same server. Changing these native values requires a new binary. Publishing an OTA to another deployment does not change an installed app's default key. To check another deployment at runtime without shipping a separate binary, pass `deploymentKey` per call. See [Switching deployments](/docs/using-patch/switching-deployments).
 
 ### Generated native projects (CNG)
 

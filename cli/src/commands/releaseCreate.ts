@@ -1,3 +1,4 @@
+import { readPhasedStart } from "./resolveNames";
 import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -5,6 +6,8 @@ import path from "node:path";
 import {
   artifactToReleaseForm,
   parseArtifact,
+  previewRollout,
+  type PreviewRollout,
   releaseFormFromParts,
   releaseFormPoliciesFromUploadPolicy,
   resolveUploadPolicy,
@@ -100,16 +103,11 @@ type ReleaseDryRunResult = {
   sourcemapPath?: string;
   targetBinaryVersion: string;
   uploadSkipped: true;
-  /**
-   * `.cmpatch` uploads only: the settings the upload would send, after the
-   * artifact's defaults and the flags are applied. `releaseNotes` is null when
-   * there are none, cleared or never set.
-   */
-  uploadSettings?: {
-    disabled: boolean;
-    isMandatory: boolean;
-    releaseNotes: string | null;
-    rolloutPercentage: number;
+  /** Artifact reports also carry the remaining settings from the descriptor and overrides. */
+  uploadSettings: PreviewRollout & {
+    disabled?: boolean;
+    isMandatory?: boolean;
+    releaseNotes?: string | null;
   };
   warnings?: DryRunGateWarning[];
 };
@@ -204,7 +202,7 @@ export async function executeReleaseCreate(
     };
 
     const { fingerprint, fingerprintEngine } = await resolveFingerprint(command, deps);
-    const { deploymentId, gateSnapshot } = await resolveDeploymentTarget(
+    const { deploymentId, gateSnapshot, phasedStart } = await resolveDeploymentTarget(
       command.deployment,
       command.serverUrl,
       command.token,
@@ -220,7 +218,7 @@ export async function executeReleaseCreate(
     if (!command.dryRun && executionContext.resolveRollout !== undefined) {
       progress.settle();
       const rolloutPercentage = await executionContext.resolveRollout(
-        String(command.rolloutPercentage),
+        String((phasedStart === undefined ? await readPhasedStart(deploymentId, command, deps) : phasedStart) ?? 100),
       );
       command = { ...command, rolloutPercentage };
     }
@@ -241,7 +239,7 @@ export async function executeReleaseCreate(
         ["deploymentId", deploymentId],
         ["platform", command.platform],
         ["targetBinaryVersion", targetBinaryVersion],
-        ["rollout", String(command.rolloutPercentage)],
+        ["rollout", String(command.rolloutPercentage ?? phasedStart ?? "deployment default")],
         ["mandatory", String(command.isMandatory)],
         ["disabled", String(command.disabled)],
         ["fingerprint", fingerprint],
@@ -457,7 +455,7 @@ async function executeArtifactReleaseCreate(
     },
     deps,
   );
-  const { deploymentId, gateSnapshot } = await resolveDeploymentTarget(
+  const { deploymentId, gateSnapshot, phasedStart } = await resolveDeploymentTarget(
     target.deployment,
     command.serverUrl,
     command.token,
@@ -468,14 +466,17 @@ async function executeArtifactReleaseCreate(
     ...(executionContext.preflightWarnings ?? []),
   ];
   let policyOverrides = command.policyOverrides ?? {};
+  const firstStep = policyOverrides.rolloutPercentage === undefined && phasedStart === undefined && !command.dryRun
+    ? await readPhasedStart(deploymentId, command, deps)
+    : phasedStart;
   if (!command.dryRun && executionContext.resolveRollout !== undefined) {
     const rolloutPercentage = await executionContext.resolveRollout(
-      String(descriptor.defaults.rolloutPercentage),
+      String(firstStep ?? descriptor.defaults.rolloutPercentage),
     );
     policyOverrides = { ...policyOverrides, rolloutPercentage };
   }
   const policy = resolveUploadPolicy(
-    descriptor.defaults,
+    { ...descriptor.defaults, rolloutPercentage: firstStep ?? descriptor.defaults.rolloutPercentage },
     policyOverrides,
   );
   let allowFingerprintMismatch = command.allowFingerprintMismatch === true;
@@ -594,7 +595,7 @@ async function executeArtifactReleaseCreate(
           init: {
             body: artifactToReleaseForm(
               artifact,
-              uploadSettings,
+              firstStep && policyOverrides.rolloutPercentage === undefined ? { ...uploadSettings, rolloutPercentage: undefined } : uploadSettings,
               attemptSafetyPolicy,
             ),
             headers: {
@@ -624,8 +625,6 @@ function buildArtifactDryRunResult(
   artifact: Artifact,
   fileSize: number,
   deploymentId: string,
-  // The resolved policy, not the raw flags: the artifact's baked-in defaults
-  // apply when a flag is absent, and dry-run must report what upload sends.
   policies: ReleaseFormPolicies & {
     serverCheck?: ServerCheckResult;
     warnings?: DryRunGateWarning[];
@@ -665,7 +664,11 @@ function buildArtifactDryRunResult(
       disabled: uploadSettings.disabled,
       isMandatory: uploadSettings.isMandatory,
       releaseNotes: uploadSettings.releaseNotes ?? null,
-      rolloutPercentage: uploadSettings.rolloutPercentage,
+      ...previewRollout(
+        serverCheck,
+        command.policyOverrides?.rolloutPercentage,
+        descriptor.defaults.rolloutPercentage,
+      ),
     },
     uploadSkipped: true,
     ...(warnings && warnings.length > 0 ? { warnings } : {}),
@@ -706,6 +709,7 @@ async function buildDryRunResult(
     fingerprint: input.fingerprint,
     ...(command.platform !== undefined ? { platform: command.platform } : {}),
     publicationSafety: releaseDryRunSafety(command),
+    uploadSettings: previewRollout(input.serverCheck, command.rolloutPercentage),
     ...(input.serverCheck !== undefined ? { serverCheck: input.serverCheck } : {}),
     serverUrl: command.serverUrl,
     signing:

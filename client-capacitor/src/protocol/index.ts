@@ -1,9 +1,5 @@
-// Barrel export for the protocol layer. Mirrors upstream
-// codemagic-ci-cd/codemagic-patch@b41c6f556e13346ff9b666eb82490900672f1dd9 client/src/index.ts's
-// shape closely, adjusted for what actually shipped in Phase 1 — see
-// specs/adr/0008-unified-error-taxonomy.md for why the error export moved to
-// ../definitions. `start()` is this SDK's counterpart of upstream's `wrap()` — see
-// ./start.ts.
+// Adapted from codemagic-ci-cd/codemagic-patch@b41c6f556e13346ff9b666eb82490900672f1dd9
+// client/src/index.ts. Capacitor uses start() in place of wrap().
 
 export { checkForUpdate } from './checkForUpdate';
 export { downloadUpdate } from './downloadUpdate';

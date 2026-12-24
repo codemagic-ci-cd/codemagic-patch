@@ -1,9 +1,3 @@
-// `cmpatch team list` / `cmpatch team show`: the teams this principal can see,
-// as `GET /v1/teams` and `GET /v1/teams/:teamId` report them. Teams are not
-// created or disabled from the CLI; these only read. `cmpatch team access` is
-// the caller's own roles and permissions on one team and on each app of it
-// they hold a role on (`GET /v1/teams/:teamId/access`).
-
 import type {
   TeamAccessCommand,
   TeamListCommand,

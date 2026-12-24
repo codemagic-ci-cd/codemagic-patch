@@ -1,10 +1,6 @@
 // Adapted from codemagic-ci-cd/codemagic-patch@f22294f7c2599b79979b8620e5cb6db4bf3bdf0a
-// client/android/src/main/java/io/codemagic/patch/CodemagicPatchState.kt (Apache-2.0).
-// No logic changes from upstream — same state.json schema, same launch-attempt budget
-// mechanism (specs/adr/0004-update-application-and-boot-selection.md). Ported verbatim
-// because the RN/Capacitor divergence lives in how this state is *read* (this package's
-// CodemagicPatch.kt resolves a boot selection for the plugin's load(), not a JS bundle
-// file path for ReactNativeHost), not in the schema itself.
+// client/android/src/main/java/io/codemagic/patch/CodemagicPatchState.kt (Apache-2.0). See
+// specs/adr/0004-update-application-and-boot-selection.md.
 package io.codemagic.patch
 
 import org.json.JSONObject

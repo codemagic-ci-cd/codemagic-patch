@@ -1,12 +1,3 @@
-/**
- * The decisions `cmpatch selfhost install` makes, as pure functions.
- *
- * Nothing here prompts, connects, or renders a spinner: it takes the probe's
- * facts plus the CLI's own config and answers what the command must do next.
- * The command layer is the only thing that talks to the user, so every branch
- * below is testable without a terminal and without an ssh.
- */
-
 import { connect } from "node:net";
 
 import { type DatabaseTarget } from "./databaseUrl";
@@ -15,24 +6,8 @@ import { buildStorageEnv, type StorageConfig } from "./storageConfig";
 import type { SelfhostPendingInstall } from "./configStore";
 import type { CloudProvider, RemoteHostFacts } from "./selfhostRemote";
 
-// ---------------------------------------------------------------------------
-// Memory preflight
-// ---------------------------------------------------------------------------
-
 /**
- * The build floor, in bytes of `MemTotal` **as the kernel reports it** —
- * deliberately not "2 GB of advertised instance memory". A 2 GiB t3.small
- * reports around 1.9 GiB once firmware and the kernel's own reservations are
- * subtracted.
- *
- * It holds for `--build-from-source` only. Building the server image is the
- * memory-hungry step (measured peak: ~1.62 GiB for a cold-cache parallel
- * build); 1.75 GiB sits between that peak and the 1 GiB instances the build
- * reliably OOMs on, and still passes a 2 GiB instance.
- *
- * A pulled image has no memory gate: in testing the stack idled around
- * 180 MiB and peaked around 510 MiB diffing a 20 MB bundle, so the smallest
- * instances run it.
+ * Use kernel-reported memory. A nominal 2 GiB instance exposes less than 2 GiB in MemTotal.
  */
 export const BUILD_MEMORY_FLOOR_BYTES = Math.round(1.75 * 1024 * 1024 * 1024);
 
@@ -91,18 +66,9 @@ export function renderMemoryRejection(
   ];
 }
 
-// ---------------------------------------------------------------------------
-// Inbound ports
-// ---------------------------------------------------------------------------
-
 /**
- * Whether 80 and 443 accept a connection from *here*.
- *
- * Advisory on purpose, and labelled as such wherever it is rendered: a failure
- * can mean a closed firewall (the common case, and the one worth a hint) or a
- * network between the user and the server that blocks outbound 80/443, which
- * says nothing about the server. It runs early because the alternative is
- * learning the same thing from a Let's Encrypt timeout twenty minutes later.
+ * Treat failures as advisory because the caller's network may block outbound traffic even
+ * when the server is reachable.
  */
 export type PortProbeResult = {
   closedPorts: number[];
@@ -178,10 +144,6 @@ export function renderFirewallHint(
   ];
 }
 
-// ---------------------------------------------------------------------------
-// Install-state detection
-// ---------------------------------------------------------------------------
-
 export type InstallState =
   /** No `.env.selfhost`: nothing has been installed here. */
   | { kind: "fresh" }
@@ -252,10 +214,6 @@ export function classifyInstallState(input: {
     startedAt: input.pendingInstall.startedAt ?? null,
   };
 }
-
-// ---------------------------------------------------------------------------
-// Failure classification
-// ---------------------------------------------------------------------------
 
 /**
  * What the previous run died on. Its only job is to choose the default
@@ -372,10 +330,6 @@ function normalizeFailure(value: string | undefined): InstallFailure {
     ? (value as InstallFailure)
     : "unknown";
 }
-
-// ---------------------------------------------------------------------------
-// Answers -> install.sh environment
-// ---------------------------------------------------------------------------
 
 export type DeliverySelection =
   | { apiToken: string; kind: "cloudflare"; zoneId: string }
@@ -613,14 +567,8 @@ export type InstallAnswers = {
 };
 
 /**
- * The complete answer set for a first install, as `install.sh`'s own
- * environment variables.
- *
- * Env rather than argv is the whole point: the OAuth client secret and the CDN
- * credentials travel inside the script piped to the remote `bash -s`, where no
- * `ps` on the VPS can read them. A completed external StorageConfig carries
- * only runtime credentials and maps R2 to the installer's S3 mode. Recovery
- * still uses buildRepairEnv and does not change storage topology.
+ * Pipe credentials to the remote shell so they stay out of process arguments. For external
+ * storage, send only runtime credentials.
  */
 export function buildInstallEnv(
   answers: InstallAnswers,
@@ -709,15 +657,7 @@ export type RepairValues = {
 };
 
 /**
- * Exactly the keys the user supplied, and nothing else.
- *
- * `install.sh --repair-env` decides what to rewrite from which variables are
- * non-empty, so an unsupplied key must be *absent*, never an empty string:
- * both the generated secrets and an already-deployed origin-verify secret
- * survive precisely because they are never named. The delivery-adapter
- * switches (`CLOUDFLARE_ENABLED`/`CLOUDFRONT_ENABLED`) are never emitted here
- * either — repair refuses outright when it sees one, since changing the
- * adapter on an existing deployment is not a repair.
+ * Only pass supplied keys. Non-empty values tell --repair-env which settings to overwrite.
  */
 export function buildRepairEnv(values: RepairValues): Record<string, string> {
   const mapping: ReadonlyArray<[Exclude<keyof RepairValues, "oauth">, string]> = [
@@ -783,25 +723,8 @@ export function describeDomainProblem(value: string): string | null {
 }
 
 /**
- * The default download domain, derived from the server domain.
- *
- * The zone apex decides the shape. On the apex itself the only option is a
- * subdomain: `example.com` → `storage.example.com`. But when the server domain
- * is already a subdomain, nesting another label under it
- * (`storage.updates.example.com`) sits two levels below the apex, which
- * Cloudflare's free Universal SSL wildcard (`*.example.com`) does not cover —
- * so the suggestion is the sibling with the leftmost label hyphen-prefixed:
- * `updates.example.com` → `storage-updates.example.com`, and
- * `a.b.example.com` → `storage-a.b.example.com`. The download domain stays
- * one level deep whenever the server domain does.
- *
- * The apex is an argument, never guessed from label counting — `minsik.kim`
- * is an apex with two labels and `example.co.uk` is one with three, and the
- * SOA walk in `findZoneApex` is what tells them apart. Getting it wrong in
- * the hyphen direction would fabricate a registrable domain the user does not
- * own (`example.com` → `storage-example.com`), so an unknown apex (`null` —
- * port 53 blocked, nothing answered) falls back to the dot form, which is
- * always a name under the user's own.
+ * When the zone apex is unknown, use a subdomain. A sibling of the apex could belong to
+ * someone else.
  */
 export function deriveStorageDomain(
   apiDomain: string,

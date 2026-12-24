@@ -13,12 +13,8 @@ export const DASHBOARD_CSP =
 export const DASHBOARD_HSTS = "max-age=31536000; includeSubDomains";
 
 /**
- * Cache lifetimes for dashboard files. Vite names every file it emits into
- * `assets/` as `[name]-[hash].[ext]`, with an 8-character base64url content
- * hash, so a changed file always gets a new URL and can be cached for a
- * year. Everything else (`index.html`, the SPA fallback, unhashed files
- * copied from `public/`) must be revalidated, or a deploy would leave
- * browsers on a stale `index.html` that points at the old bundle.
+ * Only hashed Vite assets can be cached for a year. Revalidate HTML and unhashed files so
+ * clients pick up each deployment's bundle.
  */
 export const HASHED_ASSET_CACHE_CONTROL = "public, max-age=31536000, immutable";
 export const UNHASHED_FILE_CACHE_CONTROL = "public, max-age=0";
@@ -42,15 +38,8 @@ export function isApiPath(pathname: string): boolean {
 }
 
 /**
- * Serves the built dashboard SPA next to the API routes:
- *
- *  - static assets and `/` come from `rootDir` (`index.html` for `/`);
- *  - unknown non-API GET/HEAD paths fall back to `index.html` so SPA
- *    client-side routes (including `/auth/callback`) deep-link correctly;
- *  - unknown API paths keep Fastify's JSON 404 shape;
- *  - content-hashed files under `assets/` are cached as immutable; every
- *    other file is revalidated (ETag/Last-Modified, a 304 when unchanged);
- *  - every response gets the dashboard CSP and HSTS headers.
+ * Limit SPA fallback to navigation so missing assets and API routes retain real 404
+ * responses.
  */
 export function registerDashboardStatic(
   app: FastifyInstance,

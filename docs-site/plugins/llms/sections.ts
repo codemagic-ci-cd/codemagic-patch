@@ -1,9 +1,6 @@
 /**
- * Top-level llms.txt sections, by doc id. Keep in sync with docs-site/sidebars.ts.
- *
- * Nested sidebar categories are flattened into their parent section.
- * Troubleshooting and FAQ are grouped under Optional per the
- * llmstxt.org "Optional" section convention.
+ * Flatten nested categories into the top-level sidebar groups. Keep troubleshooting and FAQ
+ * under Optional.
  */
 export type LlmsSection = {label: string; docIds: string[]};
 
@@ -51,6 +48,7 @@ export const LLMS_SECTIONS: LlmsSection[] = [
       'using-patch/preparing-for-production',
       'using-patch/production-control',
       'using-patch/ci-integration',
+      'using-patch/switching-deployments',
       'using-patch/webhooks',
       'using-patch/analytics',
       'using-patch/security',
@@ -92,14 +90,13 @@ export const LLMS_SECTIONS: LlmsSection[] = [
   },
 ];
 
-/** The "Where to start" list at the top of llms.txt, by doc id. */
 export const LLMS_START_HERE: {label: string; docId: string}[] = [
   {label: 'Docs home', docId: 'intro'},
   {label: 'Install the Patch skill', docId: 'intro'},
   {label: 'Hosted quickstart', docId: 'hosted-quickstart'},
   {label: 'Self-hosted quickstart', docId: 'local-quickstart'},
   {label: 'How it works', docId: 'introduction/how-it-works'},
-  {label: 'Install for production', docId: 'setup/install'},
+  {label: 'Self-host install', docId: 'setup/install'},
   {label: 'Migrate from CodePush', docId: 'migration/migrating-from-codepush'},
   {
     label: 'Migrate from Expo Updates',

@@ -1,7 +1,5 @@
-// The platform an app is for. Optional on the app: null means not set, and a
-// server that predates the field never sets it. When set, a release for the
-// other platform is refused (`409 platform-mismatch`) and `cmpatch` reads the
-// platform from the app instead of a `--platform` flag.
+// Older servers omit the platform. A configured platform restricts which releases the app
+// accepts.
 
 import { HttpProblemError } from "../api/problem";
 import type { App } from "./app";

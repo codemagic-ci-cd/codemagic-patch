@@ -1,13 +1,8 @@
 import type { SqlMigration } from "./index";
 
 /**
- * A credential is live only on its owner's current credential generation.
- * Revoke-all and linking a provisioned account to a provider identity advance
- * `user_account.credential_generation`; every credential lookup compares the
- * row's own generation against it, so a credential written on an earlier
- * generation stops resolving even if its revocation missed it.
- *
- * Default 0 keeps every existing credential live.
+ * Generation zero keeps existing credentials valid. Advancing the owner's generation also
+ * invalidates credentials missed by row-level revocation.
  */
 export const credentialGenerationMigration: SqlMigration = {
   name: "0021_credential_generation",

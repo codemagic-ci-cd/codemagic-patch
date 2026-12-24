@@ -138,7 +138,15 @@ export function escapeControlCharacters(text: string): string {
   );
 }
 
-export function renderTable(headers: string[], rows: string[][]): string {
+/**
+ * `styleCell` colours a cell after it is escaped and measured, so the colour
+ * codes survive the escaping and do not count toward the column width.
+ */
+export function renderTable(
+  headers: string[],
+  rows: string[][],
+  styleCell?: (cell: string, columnIndex: number) => string,
+): string {
   const normalizedRows = (rows.length === 0 ? [headers.map(() => "-")] : rows).map(
     (row) => row.map(escapeControlCharacters),
   );
@@ -149,15 +157,23 @@ export function renderTable(headers: string[], rows: string[][]): string {
     ),
   );
 
-  const renderRow = (row: string[]) =>
+  const renderRow = (
+    row: string[],
+    style?: (cell: string, columnIndex: number) => string,
+  ) =>
     row
-      .map((cell, index) => cell.padEnd(widths[index] ?? cell.length))
+      .map((cell, index) => {
+        const padding = " ".repeat(
+          Math.max(0, (widths[index] ?? cell.length) - cell.length),
+        );
+        return `${style ? style(cell, index) : cell}${padding}`;
+      })
       .join("  ")
       .trimEnd();
 
   return `${[
     renderRow(headers.map((header) => header.toUpperCase())),
-    ...normalizedRows.map(renderRow),
+    ...normalizedRows.map((row) => renderRow(row, styleCell)),
   ].join("\n")}\n`;
 }
 

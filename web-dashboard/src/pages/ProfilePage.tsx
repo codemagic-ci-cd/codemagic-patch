@@ -1,11 +1,3 @@
-// Profile / whoami screen. Identity comes from `useMe()` (`GET /v1/users/me`);
-// the displayed name falls back to the email when `displayName` is null.
-// Sign-out is best-effort: `logoutSession()` always clears local
-// credentials even when the server-side revoke fails, then we navigate to
-// /login. The narrow
-// content column is approximated with an inner max-width wrapper
-// because AppShell owns the `.content` element for every routed page.
-
 import { useState } from "react";
 import { Link, useNavigate } from "react-router";
 import type { ReactNode } from "react";
@@ -147,10 +139,6 @@ function IdentityCard({ user }: { user: User }) {
     </div>
   );
 }
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
 
 function providerLabel(provider: string): string {
   return provider === "github" ? "GitHub" : provider;

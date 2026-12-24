@@ -3,8 +3,8 @@ title: 'Manual OTA update control (low-level SDK APIs)'
 sidebar_label: Manual control (advanced)
 pagination_label: Manual control (advanced)
 description: >-
-  Use lower-level SDK APIs when you need fine-grained control over download,
-  install, and restart.
+  Use the lower-level SDK functions instead of sync() when you need control
+  over when an OTA update is checked, downloaded, installed, and applied.
 llmsDescription: 'Low-level SDK — checkForUpdate, downloadUpdate, installUpdate, notifyAppReady.'
 ---
 
@@ -227,11 +227,11 @@ These stages are app-owned UI state, not SDK callbacks. Disable repeated checks 
 | Function | Purpose |
 | --- | --- |
 | `sync(options?, onProgress?)` | End-to-end: confirm → check → download → install. Resolves to `{ status, failure }` (`SyncResult`); never throws. |
-| `checkForUpdate(deploymentKey?)` | Returns `{ action: "up-to-date" \| "ota-update" \| "embedded-revert", remotePackage? }`. Pass `deploymentKey` to check a deployment other than the configured default. See [Test a release in production with selected users](/docs/using-patch/preparing-for-production#test-with-selected-users). |
+| `checkForUpdate(deploymentKey?)` | Returns `{ action: "up-to-date" \| "ota-update" \| "embedded-revert", remotePackage? }`. Pass `deploymentKey` to check a deployment other than the configured default. See [Switching deployments](/docs/using-patch/switching-deployments). |
 | `downloadUpdate(remotePackage, onProgress?)` | Downloads (patch or full bundle) and returns a `LocalPackage`. |
 | `installUpdate(target, options?)` | Stages/applies a downloaded package using an `installMode`. |
 | `notifyAppReady()` | Confirms the running bundle as good (rollback protection). |
-| `getRunningBundleUpdateMetadata()` | Returns `{ label, packageHash, releaseNotes }` for the running OTA bundle, or `null` for the embedded bundle. |
+| `getRunningBundleUpdateMetadata()` | Returns `{ label, packageHash, releaseNotes, deploymentKey }` for the running OTA bundle, or `null` for the embedded bundle. |
 | `isNextVersionReady()` | Whether a different package is already installed and waiting for the next reload. Does not report a staged return to the embedded bundle. |
 | `restartApp(onlyIfUpdateIsPending?)` | Reloads the JS bundle to apply a pending update. |
 | `disallowRestart()` / `allowRestart()` | Block / unblock SDK-triggered restarts during critical flows. |
@@ -242,11 +242,11 @@ These stages are app-owned UI state, not SDK callbacks. Disable repeated checks 
 | Function | Purpose |
 | --- | --- |
 | `sync(options?, onProgress?)` | End-to-end: confirm → check → download → install. Returns a `SyncStatus`; never throws. |
-| `checkForUpdate(deploymentKey?)` | Returns `{ action: "up-to-date" \| "ota-update" \| "embedded-revert", remotePackage? }`. Pass `deploymentKey` to check a deployment other than the configured default. See [Test a release in production with selected users](/docs/using-patch/preparing-for-production#test-with-selected-users). |
+| `checkForUpdate(deploymentKey?)` | Returns `{ action: "up-to-date" \| "ota-update" \| "embedded-revert", remotePackage? }`. Pass `deploymentKey` to check a deployment other than the configured default. See [Switching deployments](/docs/using-patch/switching-deployments). |
 | `downloadUpdate(remotePackage, onProgress?)` | Downloads (patch or full bundle) and returns a `LocalPackage`. |
 | `installUpdate(target, options?)` | Stages/applies a downloaded package using an `installMode`. |
 | `notifyAppReady()` | Confirms the running bundle as good (rollback protection). |
-| `getRunningBundleUpdateMetadata()` | Returns `{ label, packageHash, releaseNotes }` for the running OTA bundle, or `null` for the embedded bundle. |
+| `getRunningBundleUpdateMetadata()` | Returns `{ label, packageHash, releaseNotes, deploymentKey }` for the running OTA bundle, or `null` for the embedded bundle. |
 | `isNextVersionReady()` | Whether a different package is already installed and waiting for the next reload. Does not report a staged return to the embedded bundle. |
 | `restartApp(onlyIfUpdateIsPending?)` | Reloads the WebView to apply a pending update. |
 | `disallowRestart()` / `allowRestart()` | Block / unblock SDK-triggered restarts during critical flows. |

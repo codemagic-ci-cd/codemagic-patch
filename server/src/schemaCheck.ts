@@ -1,16 +1,6 @@
 /**
- * Read-only schema compatibility check: `node dist/schemaCheck.js [--json]`.
- *
- * Tells whether this server build can run against the configured database,
- * with the server's own connection settings (DATABASE_URL,
- * DATABASE_SEARCH_PATH, DATABASE_MAX_CONNECTIONS). It never writes: no
- * schema_migration table is created and no migration is applied.
- *
- * stdout: one JSON line (SchemaCheckResult). stderr: one human line.
- * Exit codes: 0 compatible (or a database no server has migrated yet),
- * 3 applied migrations this server does not know, 4 database unreachable or
- * the read failed, 2 usage. Exit 1 is never a verdict: it means node itself
- * failed (for example an image without this entry point).
+ * This check never runs migrations. Exit 1 means the process failed before it could report a
+ * compatibility verdict.
  */
 import { createDatabasePool } from "./db/client";
 import {

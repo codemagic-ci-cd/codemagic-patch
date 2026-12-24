@@ -1,8 +1,4 @@
-/**
- * `cmpatch selfhost backup` and `restore` on a Fly install. Postgres runs
- * inside the database machine as `-U postgres`, so no secret is read (D5);
- * see wiki/discussions/fly-setup-wizard.md, "Backup flow" and "Restore flow".
- */
+/** Running as postgres inside the database machine avoids reading credentials. */
 
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -116,10 +112,6 @@ function exclusionNotice(external: boolean): string[] {
     storageMode: "s3",
   }));
 }
-
-// ---------------------------------------------------------------------------
-// backup
-// ---------------------------------------------------------------------------
 
 const BACKUP = "cmpatch selfhost backup";
 
@@ -249,10 +241,6 @@ export async function runFlyBackup(
     removeInterruptHook();
   }
 }
-
-// ---------------------------------------------------------------------------
-// restore
-// ---------------------------------------------------------------------------
 
 const RESTORE = "cmpatch selfhost restore";
 
@@ -519,8 +507,8 @@ export async function runFlyRestore(
     const pinned = await pinDatabaseMachine(fly, db.app, db.machineId);
     const file: RemoteFile = { app: db.app, machineId: db.machineId, path: `/tmp/cmpatch-restore-${stamp}.dump` };
 
-    // Step 2: the record, before the dump or the keep-awake touches the
-    // database machine. Its first write failing stops the restore there.
+    // Persist the recovery record before changing the database machine so a failed write can
+    // halt the restore safely.
     const initial: RestoreRecordInput = {
       app,
       backup: {
@@ -553,12 +541,8 @@ export async function runFlyRestore(
     await update(() => initial);
     checkpoint();
 
-    // Step 2b: keep the database machine awake, before the upload. The proxy
-    // suspends an idle machine within about a minute, whatever an ssh session
-    // inside it is doing: live, pg_restore hung inside a suspended machine
-    // until the machine was started by hand. The hold ends every proxy
-    // connection to it, and an idle install's suspended Patch has none even
-    // before. Recorded before it is sent, so a stop here still turns it back on.
+    // SSH activity cannot prevent Fly from suspending the database mid-restore. Record the
+    // hold before sending it so cleanup can resume the proxy even on interruption.
     const previous = pinned.autostop;
     if (previous === "stop" || previous === "suspend") {
       fly.progress.write(`Keeping ${db.machineId} awake for the restore`);
@@ -567,7 +551,7 @@ export async function runFlyRestore(
       await advance(`Kept awake: ${db.machineId} no longer ${previous === "suspend" ? "suspends" : "stops"} when idle, until the restore is over.`);
     }
 
-    // Step 3: the upload, while Patch still runs.
+    // Upload while Patch is still serving requests to minimize downtime.
     remote = file;
     fly.progress.write(`Uploading the dump to ${db.machineId}`);
     // `fly ssh sftp put <local> <remote> --app <db> --machine <id>` uploads one file and refuses an existing remote path (flyctl source).
@@ -578,7 +562,6 @@ export async function runFlyRestore(
     }
     await advance(`Dump uploaded to ${db.machineId}:${file.path} and checked.`);
 
-    // Step 4: hold.
     fly.progress.write(`Holding ${app} (no machines while the database is replaced)`);
     await advance(`Hold sent: fly scale count 0 --app ${app}.`, { phase: "hold-sent" });
     // `fly scale count 0 --app <app> --yes` destroys every machine without asking (flyctl source).
@@ -586,7 +569,6 @@ export async function runFlyRestore(
     await waitForNoMachines(fly, app);
     await advance(`Patch held: fly machine list --app ${app} is empty.`, { phase: "held" });
 
-    // Step 5: the safety snapshot.
     const snapshot = await takeSnapshot(fly, db.app, db.volumeId, {
       operation: "this restore",
       unchanged: "The database is untouched.",
@@ -600,7 +582,6 @@ export async function runFlyRestore(
     }
     checkpoint();
 
-    // Step 6: replace the database.
     await pinDatabaseMachine(fly, db.app, db.machineId);
     fly.progress.write("Replacing the database");
     await advance("Drop sent: sessions on patch ended, DROP DATABASE patch, CREATE DATABASE patch.", { phase: "drop-sent" });
@@ -620,7 +601,6 @@ export async function runFlyRestore(
     }
     await advance("Restored: pg_restore exited 0.", { phase: "restored" });
 
-    // Step 7: validate.
     fly.progress.write("Checking the restored database");
     let count: number | null;
     try {
@@ -638,7 +618,6 @@ export async function runFlyRestore(
     }
     await advance(`Validated: ${count} schema_migration rows, as in the backup.`, { phase: "validated" });
 
-    // Step 8: release.
     fly.progress.write(`Deploying ${liveTag} again on the restored database`);
     await advance(`Release sent: fly deploy --image ${preflight.liveImage} --env PATCH_SERVER_TAG=${liveTag}.`, { phase: "release-sent" });
     // From zero machines, `fly deploy --config <saved> --image <live image> --env …` creates one machine on that image and writes a complete release with the marker (flyctl source).
@@ -736,7 +715,7 @@ function stoppedGuidance(record: RestoreRecordInput, recordPath: string): string
   return lines;
 }
 
-/** D10: the hold holds only once the app has no machines at all. */
+/** The hold applies only once every machine has been removed. */
 async function waitForNoMachines(fly: FlyContext, app: string): Promise<void> {
   const held = await pollUntil(fly.deps, { intervalMs: 2_000, waitMs: HOLD_WAIT_MS }, async () => {
     const machines = parseFlyMachines(await run(fly, "fly", ["machine", "list", "--app", app, "--json"], { timeoutMs: POLL_CALL_TIMEOUT_MS }));

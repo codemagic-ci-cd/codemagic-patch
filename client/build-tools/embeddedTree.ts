@@ -1,7 +1,5 @@
-// Selects the embedded bundle tree from build output (spec §4.1, §4.2) and
-// derives both embeddedPackageHash and embeddedFiles from ONE canonical entry
-// set. Walking is separate from hashing (packageHash.ts) so the digest can be
-// tested with fixed inputs.
+// Derive the package hash and file list from the same entries so they always describe the
+// same bundle.
 
 import { createHash } from "node:crypto";
 import {
@@ -40,10 +38,7 @@ const READ_BUFFER_SIZE = 64 * 1024;
 const OPEN_FLAGS =
   fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0);
 
-/**
- * Producer path limits of PROTOCOL.md › Full Bundle Archive Format: the one
- * parser rule (spec §4.3 rule 9) the walk below does not already guarantee.
- */
+/** The directory walk alone cannot guarantee that paths fit the bundle archive. */
 const MAX_PATH_BYTES = 512;
 const MAX_SEGMENT_BYTES = 255;
 
@@ -66,11 +61,7 @@ function lstatOrNull(target: string): Stats | null {
   }
 }
 
-/**
- * Directory entry names exactly as the file system returned them (§4.1 rule
- * 7). A name that is not valid UTF-8 cannot be recorded without replacing
- * bytes, so it is an error instead of a silently different path.
- */
+/** Reject invalid UTF-8 before decoding can silently replace bytes in a filename. */
 function readNames(directory: string): string[] {
   let raw: Buffer[];
   try {
@@ -221,17 +212,7 @@ export type EmbeddedTree = EmbeddedPair & {
   entries: PackageHashEntry[];
 };
 
-/**
- * Reads the React Native embedded tree from an explicit build-output
- * directory: iOS `main.jsbundle` plus every regular file under `assets/`
- * (optional), Android `index.android.bundle` only. The input directory itself
- * may be reached through a symlink (an iOS archive's `.app`); it is resolved,
- * and symlinks inside the tree are still rejected.
- *
- * A missing bundle file is an error: deciding that a build intentionally has
- * no bundle is the caller's explicit bundle expectation, never this function's
- * guess (spec §5.2 rule 3).
- */
+/** Hash the files the platform will embed, including assets left by incremental builds. */
 export function collectEmbeddedTree(
   platform: ReactNativePlatform,
   inputDirectory: string,

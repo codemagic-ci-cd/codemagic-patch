@@ -116,10 +116,6 @@ function toHex(n: number): string {
   ).join("");
 }
 
-// ---------------------------------------------------------------------------
-// Rollout hash
-// ---------------------------------------------------------------------------
-
 /**
  * Deterministic rollout hash: md5(deviceId + "-" + releaseLabel) % 100.
  * Same input always produces the same bucket (0-99).

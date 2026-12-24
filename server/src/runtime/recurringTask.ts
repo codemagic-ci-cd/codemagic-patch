@@ -34,17 +34,7 @@ export interface RecurringTaskOptions {
   run(signal: AbortSignal): void | Promise<void>;
 }
 
-/**
- * Runs `run` every `intervalMs`, one run at a time, on `unref()`ed timers: a
- * recurring task never holds the process open.
- *
- * A tick that lands during a run is dropped, so a run slower than its interval
- * is not followed at once by another. A poke that lands during a run queues one
- * more, because it announces work the run may already have looked past. A
- * failed run goes to `onError` and the next tick retries.
- *
- * Locking across server instances is not handled here; each task keeps its own.
- */
+/** Skip overlapping ticks and let the process exit while the timer is idle. */
 export function createRecurringTask(options: RecurringTaskOptions): RecurringTask {
   const { initialDelayMs, intervalMs, name } = options;
   const onError =

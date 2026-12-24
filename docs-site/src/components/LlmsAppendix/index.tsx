@@ -1,9 +1,10 @@
 import {type ReactNode} from 'react';
+import {useDoc} from '@docusaurus/plugin-content-docs/client';
 
-/**
- * Invisible on the human page. The llms plugin replaces this tag in the
- * markdown twin with the page's `llmsAppendix` front matter.
- */
+/** Leave a hidden marker for the markdown generator to insert the page's appendix. */
 export default function LlmsAppendix(): ReactNode {
-  return null;
+  // Custom keys are typed on metadata.frontMatter, not the hook's frontMatter.
+  const text = useDoc().metadata.frontMatter.llmsAppendix;
+  if (typeof text !== 'string' || text.trim() === '') return null;
+  return <div hidden>{text}</div>;
 }

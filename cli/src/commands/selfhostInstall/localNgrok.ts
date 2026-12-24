@@ -1,18 +1,3 @@
-/**
- * `cmpatch selfhost install --ngrok` — the self-host stack on this machine,
- * reached at the free https:// address an ngrok account comes with, so an
- * app of the user's own can be connected and tested on any device. No ssh,
- * no domain, no DNS records, no certificate, no open port: ngrok's edge holds
- * the certificate and forwards to the stack, which publishes nothing on this
- * machine.
- *
- * A thin wrapper, like the ssh install: `scripts/selfhost/ngrok-address.sh`
- * finds the address and `scripts/selfhost/install.sh --ngrok` installs, both
- * run as children of this process from a checkout the CLI keeps (or one the
- * user names). What the CLI adds is the asking — the ngrok token, the
- * sign-in app, the administrator — and pointing `cmpatch` at the result.
- */
-
 import { readFile, realpath } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 
@@ -277,10 +262,6 @@ function renderWelcome(): string[] {
   ];
 }
 
-// ---------------------------------------------------------------------------
-// The checkout
-// ---------------------------------------------------------------------------
-
 type Checkout = { managed: boolean; path: string };
 
 /**
@@ -478,15 +459,7 @@ async function readPreviousInstall(
   };
 }
 
-/**
- * The settings file read the way the installer reads it — common.sh's
- * load_selfhost_env and selfhost_env_value_from_file, after Compose's dotenv:
- * an optional `export`, whitespace around `=`, a quoted value up to its
- * closing quote, an unquoted one trimmed and cut at an inline comment (a `#`
- * after whitespace), and the last assignment wins. A line the installer
- * accepts but this skipped would read as the default scheme, https, and turn
- * a commented or reformatted ngrok install away as another kind.
- */
+/** Match the installer's dotenv parsing so reruns use the values Compose sees. */
 function readEnvValues(text: string): Map<string, string> {
   const values = new Map<string, string>();
   for (const line of text.split(/\r?\n/u)) {
@@ -508,10 +481,6 @@ function readEnvValue(raw: string): string {
   }
   return value.replace(/\s#.*$/u, "").trimEnd();
 }
-
-// ---------------------------------------------------------------------------
-// A first install's answers
-// ---------------------------------------------------------------------------
 
 /**
  * The address first when someone is at the terminal — the sign-in app's form
@@ -568,13 +537,8 @@ function firstInstall(input: {
 }
 
 /**
- * The address, asked of ngrok with the first token available: the account's
- * own, or the reserved domain `--ngrok-domain` names. A token ngrok turns
- * down is asked for again when someone is there to paste one — and a saved
- * one is forgotten either way. An address another agent holds, or a domain
- * the plan cannot serve, is answered at the terminal with the choice of
- * another reserved domain, since that is what a paid plan has; anything else
- * ends the run with what to do about it.
+ * Forget rejected tokens even in unattended runs. Offer another domain when the first is
+ * busy or unavailable on this plan.
  */
 async function findAddress(
   deps: CommandDeps,
@@ -706,10 +670,6 @@ function suppliedFirstInstallAnswers(parsed: ParsedArgs): boolean {
   );
 }
 
-// ---------------------------------------------------------------------------
-// The install itself
-// ---------------------------------------------------------------------------
-
 /**
  * Runs `install.sh --ngrok` with the answers in its environment, and returns
  * the address it reports — which is the only place a rerun learns it from.
@@ -769,10 +729,6 @@ async function runInstaller(
 
   return reported;
 }
-
-// ---------------------------------------------------------------------------
-// The ending
-// ---------------------------------------------------------------------------
 
 /**
  * The dashboard, offered with what to do on it said first. Over ssh the
@@ -848,8 +804,6 @@ function renderBanner(input: {
     `${planNote} For production, install on your own domain: cmpatch selfhost install user@vps`,
   ].join("\n");
 }
-
-// ---------------------------------------------------------------------------
 
 async function exists(deps: CommandDeps, path: string): Promise<boolean> {
   try {

@@ -1,10 +1,5 @@
-// Copied from cli/src/doctor/deliveryVerification.ts (@codemagic/patch-cli 0.6.0), so
-// `--verify-delivery` probes, validates and reports exactly as `cmpatch doctor` does. Three
-// differences: the release-inspect command it suggests is this CLI's; `buildDownloadUrl`
-// is copied in below from cli/src/delivery.ts, which this CLI does not otherwise need; and
-// a deployment key that is any server-issued token, OAuth ones included, is refused before
-// it can reach a public URL, where cmpatch checks for `cm_pat_` only. Keep the two in
-// step — see cli-capacitor-tech-spec › Provenance.
+// Ported from cli/src/doctor/deliveryVerification.ts (0.6.0). Reject all server-issued
+// tokens before constructing a public URL.
 
 import { buildApiUrl, isServerCredential, normalizeBearerToken } from "../api";
 import { isPathSafeBinaryVersion } from "../binaryVersion";

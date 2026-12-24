@@ -1,10 +1,5 @@
 // Adapted from codemagic-ci-cd/codemagic-patch@f22294f7c2599b79979b8620e5cb6db4bf3bdf0a
-// client/android/src/main/java/io/codemagic/patch/CodemagicPatchModule.kt's
-// `flushMetricEventsLocked`/`scheduleMetricRetry`/`resetMetricRetry`/`acknowledgedMetricFiles`
-// (Apache-2.0). One deliberate divergence, consistent with every other network call in this
-// port (see specs/UPSTREAM-DIVERGENCE.md): plain `HttpURLConnection`, not OkHttp — upstream
-// itself already uses `HttpURLConnection` for this one call site (not its own OkHttp
-// client), so this is a non-divergence in practice, just ported as-is.
+// client/android/src/main/java/io/codemagic/patch/CodemagicPatchModule.kt (Apache-2.0).
 package io.codemagic.patch
 
 import org.json.JSONArray
@@ -21,14 +16,7 @@ import kotlin.math.pow
 /** What a batch response status means for the WAL — see [CodemagicPatchMetricsDelivery.outcomeForStatus]. */
 internal enum class BatchOutcome { ACKNOWLEDGE, DROP, RETRY }
 
-/**
- * Batches and delivers the metrics WAL to `POST {apiUrl}/v1/metrics/events`
- * (client/specs/metrics/Spec.md § Delivery Strategy). [enqueue] runs on Capacitor's
- * plugin-call thread and the flush on this class's own executor, with no lock between
- * them: the queue is safe to interleave for the reasons in client/specs/metrics/Spec.md §
- * Thread Safety. A lock held across the upload would let one stalled request block
- * [enqueue], and with it the plugin-call thread that every plugin in the app shares.
- */
+/** Delivery runs independently of enqueueing so network retries cannot block new events. */
 internal class CodemagicPatchMetricsDelivery(
     private val queue: CodemagicPatchMetricsQueue,
     // Real production defaults; overridable so tests can exercise the full retry/
@@ -51,11 +39,8 @@ internal class CodemagicPatchMetricsDelivery(
             }
 
         /**
-         * client/specs/metrics/Spec.md § Delivery Strategy: 2xx acknowledges: 4xx other
-         * than 408/429 is permanent (drop the batch, it cannot succeed on retry); 408,
-         * 429, and every 5xx are transient (retry with backoff). A pure function of the
-         * status code, with no I/O, so this is testable as a plain JVM unit test rather
-         * than needing a real HTTP round trip per case.
+         * Retry timeouts, rate limits, and server errors. Other client errors cannot succeed
+         * on retry.
          */
         fun outcomeForStatus(status: Int): BatchOutcome =
             when {
@@ -69,22 +54,14 @@ internal class CodemagicPatchMetricsDelivery(
     private var retryScheduled = false
     private var backoffUntilMs = 0L
 
-    /**
-     * Persists [eventJson] synchronously on the calling thread (already a Capacitor
-     * plugin-call background thread, never the UI thread — see the class doc comment),
-     * so `enqueueMetricEvent()` resolves only once the write attempt has actually
-     * completed, per client/specs/metrics/Spec.md § Native Queue Bridge Contract.
-     */
+    /** The bridge must wait for the write attempt to finish before resolving. */
     fun enqueue(eventJson: String) {
         queue.enqueue(eventJson)
     }
 
     /**
-     * Triggers a flush attempt on the metrics executor — never call this from the
-     * caller's own thread, since it performs blocking network I/O. Safe to call from a
-     * lifecycle callback (`Plugin.handleOnResume()`): "flush only on native-observed
-     * foreground entry ... not immediately after enqueue, after notifyAppReady(), or on
-     * background entry" (client/specs/metrics/Spec.md § Native Queue Bridge Contract).
+     * Only foreground entry triggers a flush. Keep blocking network calls off the lifecycle
+     * thread.
      */
     fun flushAsync(apiUrl: String) {
         if (apiUrl.isBlank()) return
@@ -160,9 +137,8 @@ internal class CodemagicPatchMetricsDelivery(
     }
 
     /**
-     * Per client/specs/metrics/Spec.md § Batch Transmission: an empty/invalid body, or
-     * one missing `acknowledged_event_ids`, is treated as whole-batch acknowledgment on
-     * a 2xx; otherwise only the named ids are removed.
+     * A successful response without a usable acknowledged_event_ids list acknowledges the
+     * entire batch.
      */
     private fun acknowledged(
         batch: List<CodemagicPatchMetricEvent>,
@@ -186,12 +162,7 @@ internal class CodemagicPatchMetricsDelivery(
         backoffUntilMs = 0L
     }
 
-    /**
-     * Exponential backoff with jitter, capped at [MAX_RETRY_ATTEMPTS] per flush cycle —
-     * client/specs/metrics/Spec.md § Retry with Exponential Backoff. Once exhausted,
-     * this stops rescheduling itself entirely; the queue is retried again only on the
-     * next natural `flushAsync()` call (the next foreground entry).
-     */
+    /** After the retry budget runs out, leave queued events for the next foreground entry. */
     private fun scheduleRetry(
         apiUrl: String,
         retryAfterHeader: String?,

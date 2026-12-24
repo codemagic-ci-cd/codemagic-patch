@@ -1,11 +1,4 @@
-/* ============================================================================
-   Codemagic Patch — Web Dashboard
-   Self-hosted webfonts keep the dashboard compatible with CSP
-   `default-src 'self'` without CDN imports.
-
-   Metropolis — same woff2 files as docs-site/static/fonts (Codemagic cut).
-   Fira Code  — SIL OFL 1.1. Vendored from the tonsky/FiraCode v6.2 release.
-   ============================================================================ */
+/* Self-host fonts to satisfy the same-origin content security policy. */
 
 @font-face {
   font-family: "Metropolis";

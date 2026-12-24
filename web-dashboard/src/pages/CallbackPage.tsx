@@ -1,22 +1,3 @@
-// OAuth callback (error mapping). Full-page "Signing you in…" spinner while the mount
-// effect parses `?code&state` and runs exchangeCallback; success navigates to
-// the stashed returnTo ?? "/" (replace, so Back never re-runs the exchange).
-// A run-once ref guards the exchange against React StrictMode's double
-// effect — the PKCE stash is single-use, so a second run would always fail.
-//
-// Errors render the error card with DISTINCT messages and no retry
-// loop: invalid state, 401 code-rejected, 403 account-disabled
-// (suspension), 403 registration-closed (invite-only — discriminated via
-// extensions.outcome by classifyProblem), 409 identity conflict
-// (contact support), 501 server misconfiguration, 503 provider failure, and
-// network failure. Every error offers a "Back to sign-in" link; retrying
-// means restarting the flow from /login because the authorization code and
-// the PKCE verifier are both single-use (the stash is consumed even on
-// failure). An authorize denial (`?error=` without a code) is bounced to
-// /login?error=… — the login screen owns that banner. When the provider
-// returns the matching state, the callback also preserves the stashed
-// returnTo so a retried CLI sign-in can resume /cli/authorize.
-
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 
@@ -29,7 +10,11 @@ import {
   providerDisplayName,
 } from "../auth/webConfig";
 import { buttonVariants } from "../components/ui/Button";
-import { AUTH_CARD, AuthBackdrop } from "../components/ui/AuthBackdrop";
+import {
+  AUTH_BUTTON,
+  AUTH_CARD,
+  AuthBackdrop,
+} from "../components/ui/AuthBackdrop";
 import { CALLOUT, CALLOUT_TONE } from "../components/ui/callout";
 import { MODAL_ICON, MODAL_ICON_TONE } from "../components/overlay/Modal";
 
@@ -114,7 +99,7 @@ export function CallbackPage() {
             <div>{errorMessage}</div>
           </div>
           <Link
-            className={`${buttonVariants({ intent: "ghost", block: true })} mt-[18px]`}
+            className={`${buttonVariants({ intent: "secondary", size: "lg", block: true })} ${AUTH_BUTTON} mt-[18px]`}
             to="/login"
           >
             <ChevronLeftIcon /> Back to sign-in
@@ -156,14 +141,7 @@ function localhostMismatchHint(): string {
 }
 
 /**
- * Distinct message per error row. The wrapped HttpProblemError is classified
- * first (registration-closed / account-disabled / provider failure carry
- * type-suffix or extensions semantics), then `extensions.reason`
- * discriminates the unconfirmed-provider-email 401, and the remaining rows
- * key off the HTTP status — the 409 identity conflict and the 501
- * missing-adapter problems are suffix-less, so status is their only
- * discriminator. The flow's provider (from CallbackProblemError) keeps the
- * 409/email copy provider-accurate.
+ * Classify the problem before reading extensions so specific account errors take precedence.
  */
 function callbackErrorMessage(error: unknown): string {
   if (error instanceof InvalidSignInStateError) {

@@ -1,23 +1,3 @@
-// Team-scoped sidebar: brand, the team's apps (with deployments nested under
-// the app currently in view), and a foot section (Profile, Status, Members
-// for `iam.manage`, Connectors, Docs, Star on GitHub) above Collapse.
-// The DOM/class structure is ported from the mockup; its hardcoded `.html`
-// hrefs and global `DB` are not. Members is HIDDEN, not disabled,
-// when the server does not grant `iam.manage` (useTeamRole — a failed access
-// read and the still-loading state both hide it, so forbidden links never
-// flash).
-// Profile (`/account/profile`) and Status (`/account/server`) are
-// account-scoped; Profile is always shown, Status only once
-// `GET /v1/server/status` has answered anything but 501 (a deployment
-// without a status handler). API tokens and log out live on the Profile page.
-// Profile's active match covers `/account/profile` and `/account/tokens`
-// only, so Status can light independently. The chrome
-// renders immediately: nav needs only the route's teamId; on team-less
-// routes (/teams, /account/*) the shell passes the last-team fallback, and
-// with no team at all only brand/collapse render. Collapse state is
-// owned by AppShell (the wrapper's `data-collapsed` drives the
-// group-data-collapsed/app: variants here); the button reports the toggle.
-
 import { Link, NavLink, useLocation, useParams } from "react-router";
 import type { ReactElement, ReactNode } from "react";
 
@@ -36,15 +16,8 @@ import { PatchBrand } from "../brand/PatchBrand";
 import { KBD } from "../ui/kbd";
 import { Skeleton } from "../ui/Skeleton";
 
-// nav-item is split base + state under the no-merge contract: the idle/active
-// skins swap wholesale (background, color, and the svg opacity/tint), so each
-// state carries its own `[&_svg]:opacity-*` and the base carries none. `hover`
-// lives ONLY in the idle state — legacy `.nav-item.active` beat `:hover` by
-// source order, so active items must not gain a hover: background/color that
-// would win under co-application. `nav-active-bar` anchors the ::before
-// indicator (keep-list); active links add `is-active` to light it. Labels are
-// <span>s — collapsed hides them (legacy `.app.collapsed .nav-item span`); no
-// .badge is rendered here so its legacy margin/hide rules drop with the rule.
+// Keep state-specific styles mutually exclusive so utility ordering cannot override the
+// active state.
 const NAV_ITEM =
   "nav-active-bar relative flex items-center gap-3 whitespace-nowrap rounded-[10px] py-[9px] pl-3 pr-[9px] text-[15px] font-medium [transition:.15s] [&_svg]:size-[18px] [&_svg]:flex-none group-data-collapsed/app:justify-center group-data-collapsed/app:p-2.5 group-data-collapsed/app:[&_span]:hidden";
 
@@ -168,8 +141,6 @@ export function SidebarBody({
     </>
   );
 }
-
-// --- Team-scoped navigation (separate component so hooks stay unconditional)
 
 interface TeamNavItem {
   key: string;
@@ -555,8 +526,6 @@ function SidebarNavLink({
     </NavLink>
   );
 }
-
-// --- Ported icon set (lucide-style strokes) --------------------------------
 
 function NavIcon({ children }: { children: ReactNode }) {
   return (

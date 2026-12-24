@@ -1,20 +1,10 @@
 // Adapted from codemagic-ci-cd/codemagic-patch@f22294f7c2599b79979b8620e5cb6db4bf3bdf0a
-// client/ios/CodemagicPatchModule.swift's
-// `flushMetricEventsLocked`/`scheduleMetricRetry`/`resetMetricRetry`/`acknowledgedMetricUrls`
-// (Apache-2.0). Same synchronous `URLSession` + `DispatchSemaphore` shape this project's
-// own `CodemagicPatchManifestClient`/`CodemagicPatchDownloader` already use — safe off
-// the main thread for the same reason documented there (Capacitor's own plugin-call
-// dispatch queue).
+// client/ios/CodemagicPatchModule.swift (Apache-2.0). Keep synchronous network waits off the
+// main thread.
 import Foundation
 import UIKit
 
-/// Batches and delivers the metrics WAL to `POST {apiUrl}/v1/metrics/events`
-/// (client/specs/metrics/Spec.md § Delivery Strategy). `enqueue` runs on Capacitor's
-/// plugin-call dispatch queue and the flush on this class's own serial queue, with no
-/// lock between them: the queue is safe to interleave for the reasons in
-/// client/specs/metrics/Spec.md § Thread Safety. A lock held across the upload would let
-/// one stalled request block `enqueue`, and with it the dispatch queue that every plugin
-/// in the app shares.
+/// Delivery runs independently of enqueueing so network retries cannot block new events.
 final class CodemagicPatchMetricsDelivery {
     private static let batchLimit = 100
     private static let maxRetryAttempts = 5
@@ -46,19 +36,13 @@ final class CodemagicPatchMetricsDelivery {
         self.maxRetryInterval = maxRetryInterval
     }
 
-    /// Persists `eventJson` synchronously on the calling thread (already off the main
-    /// thread — see the class doc comment), so `enqueueMetricEvent()` resolves only
-    /// once the write attempt has actually completed, per client/specs/metrics/Spec.md §
-    /// Native Queue Bridge Contract.
+    /// The bridge must wait for the write attempt to finish before resolving.
     func enqueue(_ eventJson: String) {
         queue.enqueue(eventJson)
     }
 
-    /// Triggers a flush attempt on the metrics dispatch queue — never call this from
-    /// the caller's own thread, since it performs blocking network I/O. Safe to call
-    /// from a foreground-entry notification: "flush only on native-observed foreground
-    /// entry ... not immediately after enqueue, after notifyAppReady(), or on
-    /// background entry" (client/specs/metrics/Spec.md § Native Queue Bridge Contract).
+    /// Only foreground entry triggers a flush. Keep blocking network calls off the lifecycle
+    /// thread.
     func flushAsync(apiUrl: String) {
         guard !apiUrl.isEmpty else { return }
         let trimmed = apiUrl.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
@@ -136,17 +120,8 @@ final class CodemagicPatchMetricsDelivery {
         return false
     }
 
-    /// Per client/specs/metrics/Spec.md § Batch Transmission: an empty/invalid body, or
-    /// one missing `acknowledged_event_ids`, is treated as whole-batch acknowledgment on
-    /// a 2xx; otherwise only the named ids are removed.
-    ///
-    /// Code-review finding: this used to require `as? [String]` on the whole array, so
-    /// a single non-string element (a stray number, say) failed the cast and silently
-    /// whole-batch-acknowledged everything else too — treating "one element the wrong
-    /// type" the same as "the whole body is unparseable", which loses more than it
-    /// needs to. Android's equivalent already coerces per element rather than failing
-    /// the whole array; this now does the same, keeping only the elements that are
-    /// actually strings and ignoring the rest, rather than discarding all of them.
+    /// An absent acknowledgement list accepts the whole batch. An explicit list accepts only
+    /// the named events.
     private func acknowledged(batch: [CodemagicPatchMetricEvent], data: Data?) -> [CodemagicPatchMetricEvent] {
         guard let data, !data.isEmpty,
               let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
@@ -167,10 +142,7 @@ final class CodemagicPatchMetricsDelivery {
         backoffUntil = nil
     }
 
-    /// Exponential backoff with jitter, capped at `maxRetryAttempts` per flush cycle —
-    /// client/specs/metrics/Spec.md § Retry with Exponential Backoff. Once exhausted,
-    /// this stops rescheduling itself entirely; the queue is retried again only on the
-    /// next natural `flushAsync()` call (the next foreground entry).
+    /// After the retry budget runs out, leave queued events for the next foreground entry.
     private func scheduleRetry(apiUrl: String, retryAfter: String?) {
         guard retryAttempt < Self.maxRetryAttempts, !retryScheduled else { return }
 
@@ -188,16 +160,7 @@ final class CodemagicPatchMetricsDelivery {
 }
 
 extension CodemagicPatchMetricsDelivery {
-    /// "Flush only on native-observed foreground entry, including first foreground
-    /// entry after process launch and later background → foreground resume
-    /// transitions" (client/specs/metrics/Spec.md § Native Queue Bridge Contract).
-    /// `CAPPlugin` has no Android-style `handleOnResume()` hook on iOS, so this
-    /// subscribes directly to the same notification Capacitor's own lifecycle plumbing
-    /// is built on — `didBecomeActive` fires for both cases (a fresh launch's first
-    /// activation and every later resume), so no separate first-launch hook is needed.
-    /// `apiUrl` is resolved lazily on each firing (not captured once) so this stays
-    /// correct across a config that resolves only after this call — pass a closure
-    /// reading whatever the caller's own config state is at that moment.
+    /// Flush on native foreground entry, including the first one after launch.
     func observeForegroundEntry(resolvingApiUrl apiUrl: @escaping () -> String?) {
         NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: nil) { [weak self] _ in
             guard let url = apiUrl() else { return }

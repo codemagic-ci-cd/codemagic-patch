@@ -1,10 +1,5 @@
-// Bitbucket Cloud OAuth + REST helpers. Provider-specific contracts (checked
-// against Atlassian docs 2026-07-20):
-// - Token endpoint client auth is HTTP Basic (client_id:secret), not body
-//   params.
-// - Scopes live on the OAuth consumer; the token response reports the granted
-//   set in a space-separated `scopes` field.
-// - `GET /2.0/user/emails` is paginated (`values` + absolute `next` link).
+// Bitbucket uses Basic authentication at the token endpoint. Its consumer sets the scopes
+// and its email API paginates with absolute links.
 
 import { providerError, readJsonObject } from "./githubApi";
 

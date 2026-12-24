@@ -1,16 +1,6 @@
 // Adapted from codemagic-ci-cd/codemagic-patch@f22294f7c2599b79979b8620e5cb6db4bf3bdf0a
-// client/android/src/main/java/io/codemagic/patch/CodemagicPatchDownloader.kt
-// (Apache-2.0). Same HttpURLConnection-based streaming download, byte-count check (not
-// a hash check — package_hash verification happens later, over the *extracted* contents
-// tree, in CodemagicPatchPackageInstaller.install(); see specs/PROTOCOL-CONFORMANCE.md
-// H10/A9), and download.json record shape, including the `deployment_key` taken from the
-// `downloadUpdate` request that installUpdate() checks its own request's key against.
-//
-// The release time in the download record follows upstream's `metadata.releasedAt`
-// (client/specs/sdk-native/Spec.md, the internal monorepo's commit
-// a91334717c3e925095746946c6ce768bf36bb34a, CMP-176). Upstream stores the request's
-// metadata as received; this package copies it field by field, so the field is named
-// in `Request` and in `codemagicPatchDownloadRecord`.
+// client/android/src/main/java/io/codemagic/patch/CodemagicPatchDownloader.kt (Apache-2.0).
+// Release timestamps from a91334717c3e925095746946c6ce768bf36bb34a.
 package io.codemagic.patch
 
 import org.json.JSONObject

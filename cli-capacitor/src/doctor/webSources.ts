@@ -1,14 +1,4 @@
-// `sdk-update-flow`: whether the app's web sources call the SDK's update flow —
-// `start()`, `sync()` or `notifyAppReady()` from @codemagic/capacitor-patch. Source
-// evidence only, never proof that a call is reached (specs/doctor/Spec.md › Checks).
-//
-// `cmpatch doctor` follows the React Native import graph from the package entry point
-// (cli/src/doctor/jsDiscovery.ts). A Capacitor app has no such entry: its bundler —
-// Vite, Angular, webpack — starts from its own config. So this walks the project's
-// source files instead, within fixed budgets, skipping dependencies, native projects,
-// build output and tests, and parses each with @babel/parser (never executing it).
-// A call through a wrapper module or a dynamic import is not followed, so finding none
-// leaves the check unresolved rather than failed.
+// A wrapper or dynamic import can hide an update call, so absence is inconclusive.
 
 import { lstat, opendir } from "node:fs/promises";
 import { join, relative } from "node:path";

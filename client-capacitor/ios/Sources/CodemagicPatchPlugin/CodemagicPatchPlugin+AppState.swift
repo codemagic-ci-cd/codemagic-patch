@@ -1,11 +1,7 @@
 import Foundation
 import UIKit
 
-/// App-state signal for JS: its lifecycle activation (`ON_NEXT_RESUME`/`ON_NEXT_SUSPEND`)
-/// and `start()`'s `ON_APP_RESUME` re-check both run on it — see
-/// specs/adr/0013-native-app-state-events.md. A separate file for the same reason as
-/// `CodemagicPatchPlugin+NetworkError.swift`/`+Signature.swift`: SwiftLint's
-/// `type_body_length`.
+/// Native state changes drive deferred activation and resume checks in JS.
 extension CodemagicPatchPlugin {
     static let appStateChangeEvent = "CodemagicPatchAppStateChange"
 

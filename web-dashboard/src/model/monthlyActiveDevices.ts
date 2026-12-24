@@ -1,10 +1,4 @@
-// Logic for the Monthly active devices chart. The server counts whole UTC days
-// once a day, so the newest month usually covers part of the month, and a month
-// can also start late. These helpers say which.
-//
-// Every date is a UTC calendar value. A date-only string parses as UTC midnight,
-// which is still the previous day west of Greenwich, so the labels format in UTC
-// rather than through model/format.ts, whose formatDate uses the local timezone.
+// The first and last months may both be partial because the server reports whole UTC days.
 
 export interface MonthlyActiveDevicesMonth {
   activeDevices: number;

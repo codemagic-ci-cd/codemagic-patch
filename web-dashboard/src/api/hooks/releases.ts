@@ -1,15 +1,3 @@
-// TanStack Query bindings for the release lifecycle endpoints.
-// Conventions as established in teams.ts. Release envelopes carry more
-// than one meaningful field (`{ release, job }`, `{ releases, pagination }`),
-// so they are returned as-is per that convention — job-terminal logic lives
-// in model/release.ts.
-// List design: `useInfiniteQuery` over offset pages — the offset IS the
-// pageParam, so the "Load more" table calls fetchNextPage()
-// and invalidation refetches every loaded page in order.
-// Lifecycle mutations are NOT optimistic (the worker job is asynchronous —
-// the UI reconciles via refetch/poll, optimistic vs async); they
-// invalidate the affected deployment's list + the release detail key.
-
 import {
   artifactToReleaseForm,
   releaseFormPoliciesFromUploadPolicy,
@@ -74,7 +62,6 @@ export interface ReleaseListParams {
   limit: number;
 }
 
-/** Query keys for the releases domain, lists scoped by owning deployment. */
 export const releaseKeys = {
   all: ["releases"] as const,
   /** Prefix over every deployment's history — fallback invalidation target. */
@@ -109,16 +96,7 @@ export interface UseReleasesOptions {
   poll?: boolean;
 }
 
-/**
- * `GET /v1/deployments/:deploymentId/releases?include=metrics&limit&offset`
- * (plus `binary_version` / `binary_version_prefix` when filtered)
- * (`release.view`) → pages of `{ releases: [{ release, job, metrics? }],
- * pagination }`.
- *
- * Infinite query: `offset` is managed internally as the pageParam (starts at
- * 0, advances by the rows actually received); render `data.pages` flattened
- * and wire "Load more" to `fetchNextPage()`/`hasNextPage`.
- */
+/** Advance by the number of rows received. A page may be shorter than the requested limit. */
 export function useReleases(
   deploymentId: string,
   {
@@ -207,7 +185,6 @@ export interface UseReleaseOptions {
   poll?: boolean;
 }
 
-/** `GET /v1/releases/:releaseId` (`release.view`) → `{ release, job }`. */
 export function useRelease(
   releaseId: string,
   { poll = false }: UseReleaseOptions = {},
@@ -230,7 +207,8 @@ export function useRelease(
             return RELEASE_POLL_INTERVAL_MS;
           }
           if (data.job === null || isTerminalJobStatus(data.job.status)) {
-            return false;
+            const phase = data.release.phasedRollout;
+            return phase && phase.state !== "completed" && phase.state !== "not_eligible" ? RELEASE_POLL_INTERVAL_MS : false;
           }
           return RELEASE_POLL_INTERVAL_MS;
         }
@@ -246,12 +224,19 @@ export interface PatchReleaseMetadataVariables {
   body: ReleaseMetadataPatch;
 }
 
-/**
- * `PATCH /v1/releases/:releaseId` with metadata fields only
- * (`release.deploy`: `rollout_percentage` increase-only / `is_mandatory` /
- * `release_notes` / `target_binary_version` — never combined with `status`).
- * Resolves `undefined` when the server answers 204 (empty/no-op patch).
- */
+export function usePauseRollout(releaseId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (paused: boolean) => authenticatedRequest({
+      method: "PATCH",
+      path: "/releases/" + encodeURIComponent(releaseId) + "/phased-rollout",
+      body: { paused },
+    }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: releaseKeys.detail(releaseId) }),
+  });
+}
+
+/** A no-op patch returns 204. Send status changes separately. */
 export function usePatchReleaseMetadata() {
   const queryClient = useQueryClient();
   return useMutation({
@@ -274,7 +259,6 @@ export interface PatchReleaseStatusVariables {
   status: "disabled" | "published";
 }
 
-/** `PATCH /v1/releases/:releaseId { status }` — the dedicated disable/enable action (`release.deploy`). */
 export function usePatchReleaseStatus() {
   const queryClient = useQueryClient();
   return useMutation({
@@ -426,7 +410,6 @@ export interface RollbackDeploymentVariables {
   targetReleaseLabel?: string;
 }
 
-/** `POST /v1/deployments/:deploymentId/rollback` (`release.deploy`) → 201 `{ release, job }`. */
 export function useRollbackDeployment() {
   const queryClient = useQueryClient();
   return useMutation({

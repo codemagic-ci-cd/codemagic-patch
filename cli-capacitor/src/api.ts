@@ -1,10 +1,5 @@
-// Where the server is and how to address it: the URL helpers of
-// cli/src/commands/shared.ts (@codemagic/patch-cli 0.4.0), unchanged, and its
-// `withUnavailableFeatureMessage` (0.7.0), plus the server URL resolution. `cmpatch` reads a server URL from its project config file as
-// well; this CLI has no project config, so it goes from the flag to the environment to
-// the user config file (userConfig.ts). The flag and environment variable names are
-// `cmpatch`'s, so a CI job configured for one works for the other.
-// See cli-capacitor-tech-spec › Provenance.
+// Adapted from cli/src/commands/shared.ts (0.4.0). Both CLIs accept the same server settings
+// in CI.
 
 import { HttpStatusError } from "./http";
 import { CLI_NAME } from "./branding";

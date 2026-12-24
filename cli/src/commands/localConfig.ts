@@ -454,14 +454,7 @@ async function linkProjectFlow(
     flags.token,
     "apps",
   );
-  // Creating an app is part of linking a project, not a separate command the
-  // user has to discover: the picker used to refuse an empty list, and only
-  // list what was already there otherwise, so both a server that has never had
-  // an app and a team holding somebody else's ended the run at
-  // `cmpatch app create`. One app per platform, because a deployment serves
-  // one platform's releases and the documented model is an app per platform.
-  // Nothing here is self-host-specific — it is about what the team holds,
-  // however the project got there.
+  // Allow creation from the picker so linking also works for an empty team.
   const projectName = await detectProjectName(deps, projectRoot);
   const createApp =
     interactive && deps.prompt !== undefined
@@ -691,24 +684,6 @@ async function chooseHosting(prompt: PromptFn): Promise<Hosting> {
   return value === "hosted" ? "hosted" : "self-hosted";
 }
 
-/**
- * Where a self-hosted project gets its server.
- *
- * Reached after the user says they host the server themselves, and also when
- * this machine already knows a server URL (the hosted question is skipped
- * then).
- *
- * With nothing known there are three answers and no fourth: a URL the user
- * already has, an install performed right here, or a way out that is not an
- * error. Someone who wants to read first should not have to type a URL to
- * escape a prompt.
- *
- * With a server already known to this machine the known URL takes the top
- * slot and the exit goes, but entering another URL and installing stay. A
- * remembered address is a default, not a decision made for every project on
- * the machine. The note says where the address came from so a stale user
- * default or an env override is recognisable before it is accepted.
- */
 async function chooseServerSource(
   deps: CommandDeps,
   prompt: PromptFn,
@@ -756,17 +731,7 @@ async function chooseServerSource(
 
 const SERVER_PROBE_TIMEOUT_MS = 10_000;
 
-/**
- * A typed URL, checked against the server behind it before anything is built
- * on it. The form check inside `promptServerUrl` catches a missing scheme;
- * this catches the likelier mistake — a host typed wrong, or the address of
- * something that is not a Patch server — which used to surface as the team
- * listing failing and the run ending. A mistake found here costs one more
- * question, with the typed value left in the field to correct.
- *
- * The probe is `/health/ready`, which needs no sign-in: whether the user is
- * signed in to this server is the next step's question, not this one's.
- */
+/** Verify the server before relying on a syntactically valid URL. */
 async function askReachableServerUrl(
   deps: CommandDeps,
   prompt: PromptFn,
@@ -869,20 +834,8 @@ const SIGN_IN_PREVIEW =
   "Next, your browser opens the new dashboard. Signing in there creates the administrator account and connects cmpatch to the server.";
 
 /**
- * The first sign-in to a server this run just installed, done here rather than
- * left as a `cmpatch login` the user runs afterwards.
- *
- * It is one browser round-trip because the dashboard's `/cli/authorize` sits
- * behind its sign-in and preserves the request across it: the GitHub sign-in
- * that creates the admin account, the approval, and the CLI token all happen
- * on that one visit. The method question `cmpatch login` asks is skipped —
- * init is mid-flow, and the browser is the only method that can create the
- * admin account it needs next.
- *
- * An abort here is not a dead end: the server URL was persisted before the
- * browser ever opened (the wizard commits it the moment the server is
- * healthy), so the printed recovery command works, and re-running `cmpatch
- * init` resumes at this sign-in instead of offering a second install.
+ * Only browser sign-in can create the first admin. Save the server URL first so an
+ * interrupted sign-in can resume without reinstalling.
  */
 async function signInToNewServer(
   deps: CommandDeps,
@@ -898,12 +851,8 @@ async function signInToNewServer(
   });
 
   try {
-    // A pause between the install and the sign-in. The summary just printed
-    // is the only place the dashboard address and anything the CDN step left
-    // over appear, and the browser about to open would push it off the screen
-    // unread. The wait also says what init does next, so the project questions
-    // moments from now do not arrive as a change of subject. A Ctrl-C here is
-    // the same abort as one at the browser: the recovery below still applies.
+    // Pause before the browser takes focus so the user can read the dashboard address and
+    // any remaining CDN steps.
     if (deps.prompt !== undefined) {
       if (deps.stderr !== undefined) {
         writeLine(deps.stderr, SIGN_IN_PREVIEW);

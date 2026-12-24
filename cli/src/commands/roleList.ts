@@ -1,7 +1,3 @@
-// `cmpatch role list`: the role catalogue, as `GET /v1/iam/roles` returns it —
-// each role's key, name and permissions. The same route resolves `--role` on
-// the member commands; this prints it.
-
 import { authenticatedRequest } from "../authenticatedRequest";
 import type { RoleListCommand } from "../commandTypes";
 import {

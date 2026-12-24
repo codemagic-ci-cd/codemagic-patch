@@ -1,8 +1,5 @@
-// Bounded, non-throwing rendering of a decoded value for an error message.
-// Values reach diagnostics straight from an artifact (JSON, plist), so the
-// rendering must survive anything a decoder can produce: a BigInt, deep
-// nesting, a huge string or container, a cycle. It renders JSON-like text and
-// stops once the budget is spent; it never calls JSON.stringify on the value.
+// Bound diagnostics for untrusted decoded values. BigInts, cycles and deep nesting can break
+// JSON.stringify.
 
 const DEFAULT_MAX_LENGTH = 80;
 const MAX_DEPTH = 4;

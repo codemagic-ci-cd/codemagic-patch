@@ -3,8 +3,8 @@ title: 'Signed OTA release webhooks & Slack digest'
 sidebar_label: Webhooks
 pagination_label: Webhooks
 description: >-
-  Get a signed HTTP request in your own systems when a release goes live,
-  changes, or fails.
+  Get a signed HTTP request in your own systems when an OTA release goes live,
+  changes, or fails, or when its crash-rollback rate crosses a threshold.
 llmsDescription: 'Webhooks — register a URL per team, event types, payload, verifying the Standard Webhooks signature, retries, delivery history, cmpatch webhook commands.'
 ---
 
@@ -91,6 +91,7 @@ The body is JSON:
 }
 ```
 
+- When [phased rollout](/docs/using-patch/production-control#phased-rollout) advances automatically, `release.updated` includes `data.phased_rollout` with the crash rollback fraction (`rate`) and cumulative report count (`reports`) used for that step. Manual increases omit this field.
 - `changes` is present on `release.updated` only, with one entry per field that changed (`rollout_percentage`, `is_mandatory`, `release_notes`, `target_binary_version`, or `delivered_binary_versions` after `cmpatch` / `cmpatch-capacitor` `binary register` or `remove`). For a binary version registration or removal, `changes.delivered_binary_versions` can have the same `from` and `to` when the versions the release reaches did not change and the job ran to build a patch from the registered store build or to update what sits behind the current release. A receiver that acts on a change in that list should compare `from` and `to`. A registration that queues no job sends no webhook.
 - `release.failed` adds `failure`, with `operation` (`publish`, `promote`, `rollback`, `update`, `disable`, or `enable`), `stage`, and `reason`. When a job queued by `binary register` or `binary remove` fails for good, `release.failed` arrives with `failure.operation: "update"` for the release that job ran on, even though nobody edited that release.
 - `release.disabled` adds `auto_disable` when [auto-disable](/docs/using-patch/production-control#auto-disable-a-bad-release) disabled the release (`rate` from 0 to 1, and `reports` for Applied plus crash rollbacks) and sets `requested_by` to `null`.

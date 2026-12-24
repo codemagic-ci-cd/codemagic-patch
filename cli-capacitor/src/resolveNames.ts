@@ -1,9 +1,5 @@
-// Name → id resolution: the team → app → deployment → release walk of
-// cli/src/commands/resolveNames.ts (@codemagic/patch-cli 0.4.0), with the same
-// endpoints and the same matching rule (exact name, then a unique case-insensitive
-// match; release labels match exactly). Deliberate differences: there is no
-// interactive picker, a miss lists what the server does have, and one `--team` takes
-// a name or an id. See cli-capacitor-tech-spec › Provenance.
+// Adapted from cli/src/commands/resolveNames.ts (0.4.0). This CLI accepts a team name or ID
+// without a picker.
 
 import { buildApiUrlWithQuery } from "./api";
 import { teamAppsPath } from "./appFramework";

@@ -1,8 +1,4 @@
-// Executing a decided plan: the package install first, then every file
-// edit, then CocoaPods, then a read-back of each edit. A failed install
-// defers the edits that assume the SDK; a file that changed since the plan
-// was made fails its step rather than being overwritten; completed changes
-// are never rolled back — the next run re-reads the project as it is.
+// Defer SDK-dependent edits when installation fails.
 
 import { rename, stat, writeFile } from "node:fs/promises";
 import path from "node:path";

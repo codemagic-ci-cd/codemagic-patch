@@ -1,8 +1,4 @@
-// What the dashboard knows about the framework an app is built with. The
-// server stores `framework` and never branches on it, and validates its shape
-// rather than its membership — a CLI for a framework that does not exist yet
-// can label its apps on an older server. So an unknown value is expected here,
-// not an error: it falls back to neutral guidance everywhere below.
+// The server accepts new framework names before this dashboard knows how to handle them.
 
 import { PATCH_DOCS_SITE_URL } from "../branding";
 

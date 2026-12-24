@@ -1,3 +1,5 @@
+import type { PhasedRolloutDecision } from "./phasedRolloutPolicy";
+import { type PhasedRolloutPatch } from "./phasedRolloutPolicy";
 import type { FastifyBaseLogger } from "fastify";
 
 import type { StorageAdapter } from "../adapters";
@@ -368,6 +370,7 @@ export interface DeploymentCreateRouteHandler {
 export interface DeploymentUpdateHandlerInput {
   /** Whether the caller may rename a protected deployment (holds `app.manage`). */
   allowProtected: boolean;
+  phasedRollout?: PhasedRolloutPatch;
   autoDisable?: AutoDisablePolicyPatch;
   deploymentId: string;
   name?: string;
@@ -1200,7 +1203,7 @@ export interface ReleaseCreationHandlerInput {
   platform?: AppPlatform | null;
   releaseId: string;
   releaseNotes: string | null;
-  rolloutPercentage: number;
+  rolloutPercentage?: number;
   safetyPolicy: ReleaseCreationSafetyPolicy;
   sourceMapStorageKey: string | null;
   signature: string | null;
@@ -1234,6 +1237,7 @@ export type ReleaseCreationHandlerResult =
       job: ReleaseJob;
       outcome: "created";
       release: Release;
+      phasedRollout?: PhasedRolloutDecision | null;
       warnings?: ReleaseCreationWarning[];
     }
   | {
@@ -1311,11 +1315,14 @@ export interface ReleaseCreationPreflightRouteHandler {
   ): Promise<ReleaseCreationPreflightHandlerResult>;
 }
 
+export type RolloutPauseHandler = (releaseId: string, paused: boolean) => Promise<ReleaseReadHandlerResult>;
+
 export type ReleaseReadHandlerResult =
   | {
       job: ReleaseJob | null;
       outcome: "found";
       release: Release;
+      phasedRollout?: PhasedRolloutDecision | null;
       targets?: ReleaseTargetView[];
     }
   | {
@@ -1675,7 +1682,7 @@ export type ReleasePatchHandlerResult =
   | {
       outcome: "invalid";
       reason:
-        | "auto_disable_not_applicable"
+        | "automation_not_applicable"
         | "release_not_patchable"
         | "rollout_percentage_decrease"
         | "signature_required"
@@ -1704,7 +1711,7 @@ export interface ReleasePromoteHandlerInput {
   noDuplicateReleaseError: boolean;
   releaseId: string;
   releaseNotes?: string | null;
-  rolloutPercentage: number;
+  rolloutPercentage?: number;
   sourceReleaseId: string;
   targetBinaryVersion?: string;
 }
@@ -1714,6 +1721,7 @@ export type ReleaseLifecycleCreateHandlerResult =
       job: ReleaseJob;
       outcome: "created";
       release: Release;
+      phasedRollout?: PhasedRolloutDecision | null;
       warnings?: ReleaseCreationWarning[];
     }
   | {
@@ -1825,11 +1833,7 @@ export interface MetricEventIngestHandlerInput {
   emittedAt: Date;
   eventId: string;
   eventName: "Downloaded" | "Ready" | "Applied" | "Failed" | "Active";
-  /**
-   * Decoded `attributes.payload`; null when absent or undecodable. The raw
-   * string stays in `attributes` either way (PROTOCOL.md §Metric Event
-   * `Failed` Payload).
-   */
+  /** Keep the raw attributes.payload even if decoding fails. */
   failurePayload: Record<string, unknown> | null;
   id: string;
   platform: string | null;
@@ -2078,6 +2082,7 @@ export interface BuildAppOptions {
   releaseFailureEventsHandler?: FailureEventsRouteHandler;
   releaseListHandler?: ReleaseListRouteHandler;
   releaseMetricsReadHandler?: ReleaseMetricsReadRouteHandler;
+  rolloutPauseHandler?: RolloutPauseHandler;
   releasePatchHandler?: ReleasePatchRouteHandler;
   releasePreviewHandler?: ReleasePreviewRouteHandler;
   releasePromoteHandler?: ReleasePromoteRouteHandler;

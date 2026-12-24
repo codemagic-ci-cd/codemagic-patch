@@ -1,0 +1,267 @@
+---
+title: 'Switch which deployment a running app checks'
+sidebar_label: Switching deployments
+pagination_label: Switching deployments
+description: >-
+  Pass deploymentKey to check a deployment other than the one in the native
+  binary. One way is a tester flag after sign-in. Another is a link from a
+  QR code.
+llmsDescription: 'Pass deploymentKey per check. A tester flag after sign-in, or a QR link for a pull request preview.'
+---
+
+import SdkTabs from '@site/src/components/SdkTabs';
+import TabItem from '@theme/TabItem';
+
+# Switching deployments
+
+By default, a check does not pass `deploymentKey`. `sync()`, `Patch.wrap()`, and `start()` then use the deployment key in the native binary. The SDK does not keep a key of its own.
+
+That key is set at build time. Changing it needs a new binary. See [Build for different deployments](/docs/setup/native-setup#build-for-different-deployments) for React Native, or the [Capacitor setup](/docs/setup/native-setup-capacitor#build-for-different-deployments).
+
+The below are options for dynamically switching deployments without switching binaries.
+
+## Check a different deployment
+
+A call can pass `deploymentKey` for that check only.
+
+<SdkTabs>
+  <TabItem value="react-native" label="React Native">
+
+```tsx
+const { status } = await sync({ deploymentKey: betaDeploymentKey });
+```
+
+`sync()`, `Patch.wrap()`, and `checkForUpdate()` take the key. `Patch.wrap()` fixes its options when the component is wrapped, so pass the key there only when it is known at startup.
+
+  </TabItem>
+  <TabItem value="capacitor" label="Capacitor">
+
+```ts
+const status = await sync({ deploymentKey: betaDeploymentKey });
+```
+
+`start()`, `sync()`, and `checkForUpdate()` take the key. Each `start()` replaces the options from earlier `start()` calls, including `checkFrequency` and `installMode`.
+
+  </TabItem>
+</SdkTabs>
+
+The key has to belong to this device's platform. Field rules are on [`deploymentKey`](/docs/reference/sdk-reference#syncoptions-onprogress).
+
+Pass the install options for that deployment in the same call. See [Applying updates](/docs/setup/applying-updates#different-behavior-per-deployment).
+
+## Pass the same key on every check
+
+Pass the same `deploymentKey` on every update check, or pass it once to `wrap()` or `start()`. A call that omits it uses the native key. Mixing keys moves the device between deployments and downloads a full bundle each time. The SDK logs one warning per launch when a check reaches the server under a different key from the previous check.
+
+If you choose the key after startup, remove `Patch.wrap()` or wait to call `start()` until the key is known. A second check on the native key is the mix.
+
+## When the deployment has no release for this binary
+
+A deployment that has never had a release for this binary leaves the current package in place. Switching back to the native key does the same when that deployment has no release: the phone keeps what it is already running. A key the server does not know does this too. `sync()` resolves `"up-to-date"`, including after `deployment remove`.
+
+To put the phone back on the embedded bundle, disable every release for that binary version in the deployment it is checking, while it is still checking that deployment. Disabling only the latest release serves the previous enabled release. After the phone is back on the embedded bundle, stop passing the other key.
+
+A control that clears the key first has to get that revert from the deployment it checks next. If that deployment has no release you still want to serve, publish one for the binary and then disable every release for it.
+
+To check which deployment the running package belongs to, call [`getRunningBundleUpdateMetadata()`](/docs/reference/sdk-reference#getrunningbundleupdatemetadata) and read `deploymentKey`. When a phone keeps a tester package after switching back to the native key, `deploymentKey` still shows the tester deployment's key. That is useful on a debug screen or in a bug report. The call returns `null` on the embedded bundle.
+
+```ts
+const running = await getRunningBundleUpdateMetadata();
+const bundleInfo = running
+  ? `${running.label} (${running.deploymentKey})`
+  : "embedded";
+```
+
+## A tester flag after sign-in
+
+This switches deployments based on a server lookup such as a user email match. Publish to `Staging` or a tester deployment, pass that deployment's key for users the app flags as testers, and [promote](/docs/using-patch/releasing-updates#step-3-promote-to-production) to `Production` after testing.
+
+Call `notifyAppReady()` before the flag is known. A signed-out launch or a slow sign-in then does not count as a crash of a pending update.
+
+<SdkTabs>
+  <TabItem value="react-native" label="React Native">
+
+Remove `Patch.wrap()` from the root. That drops its foreground check, so call `sync()` when the flag is known and again when the app returns to the foreground. Read the key at call time, so a flag that changed in the background is the one you pass. iOS and Android use different keys.
+
+```tsx
+import { Platform } from "react-native";
+import { InstallMode, notifyAppReady, sync } from "@codemagic/react-native-patch";
+
+const testerKey =
+  Platform.OS === "ios"
+    ? "ios-staging-deployment-key"
+    : "android-staging-deployment-key";
+
+const deploymentKey = isTester ? testerKey : undefined;
+
+// After the first render, before the flag is known.
+await notifyAppReady();
+
+// Once the flag is known, and again on return to the foreground.
+await sync({
+  deploymentKey,
+  installMode: InstallMode.ON_NEXT_RESTART,
+});
+```
+
+  </TabItem>
+  <TabItem value="capacitor" label="Capacitor">
+
+Call `notifyAppReady()` after the first screen renders. Call `start()` once the flag is known, with the full options object, and call it again when the flag changes, including on sign-out. Calling `start()` before the flag is known checks the native key first, and a second call while that check is running returns `"sync-in-progress"`. iOS and Android use different keys.
+
+```ts
+import { Capacitor } from "@capacitor/core";
+import {
+  CheckFrequency,
+  InstallMode,
+  notifyAppReady,
+  start,
+} from "@codemagic/capacitor-patch";
+
+const testerKey =
+  Capacitor.getPlatform() === "ios"
+    ? "ios-staging-deployment-key"
+    : "android-staging-deployment-key";
+
+// After the first screen renders, before the flag is known.
+await notifyAppReady();
+
+// Once the flag is known, and again when it changes, including on sign-out.
+await start({
+  deploymentKey: isTester ? testerKey : undefined,
+  checkFrequency: CheckFrequency.ON_APP_RESUME,
+  installMode: InstallMode.ON_NEXT_RESTART,
+});
+```
+
+  </TabItem>
+</SdkTabs>
+
+## Deployment previews with QR codes {#from-a-qr-code}
+
+This is another way to choose the string. The app reads a link, stores the deployment key from it, and passes that key on every later check. A QR code of the link is one way to open it. Clearing the stored key makes the next check use the native key.
+
+On iOS, the link that opened the app is still there on the next launch. Handle it once, or the phone follows it again.
+
+### A deployment per pull request
+
+Create the deployment when the pull request opens, and publish that branch on each update. Skip create when `pr-123` is already in the list. `1.4.0` below is the version on the phone. After a new store binary, register that version and publish each open pull request again.
+
+Creating and removing the deployment need a team-wide developer token. That token can publish to every app in the team, so a separate team keeps these publishes off real apps. See [Per-pull-request deployments](/docs/using-patch/ci-integration#per-pull-request-deployments).
+
+<SdkTabs>
+  <TabItem value="react-native" label="React Native">
+
+```bash
+# When the pull request opens
+cmpatch deployment create --app MyApp-iOS --name pr-123
+
+# On each update. The key is what the QR code carries.
+key="$(cmpatch deployment list --app MyApp-iOS --format json \
+  | jq -r '.deployments[] | select(.name == "pr-123") | .deployment_key')"
+
+# The store build's fingerprint, copied from Production, so a native change is refused.
+fingerprint="$(cmpatch binary list --app MyApp-iOS --deployment Production --format json \
+  | jq -r '.binary_versions[] | select(.binary_version == "1.4.0") | .fingerprint')"
+
+cmpatch binary register \
+  --app MyApp-iOS --deployment pr-123 \
+  --platform ios --target-binary-version 1.4.0 \
+  --fingerprint "$fingerprint" \
+  --force --yes
+
+cmpatch release-react \
+  --app MyApp-iOS --platform ios --deployment pr-123 \
+  --target-binary-version 1.4.0 \
+  --no-duplicate-release-error \
+  --yes
+```
+
+Production has to already have `1.4.0` registered. `--force` replaces the fingerprint on `pr-123` when a new store build of that version was registered on Production. It does not change Production's registration. See [Register each store build](/docs/using-patch/fingerprinting#register-each-store-build). If the job has the store artifact, `binary register --artifact` records the embedded bundle as well, and the first update can be a patch.
+
+An Expo app that does not commit `ios/` and `android/` runs `npx expo prebuild --platform ios --no-install` in this job before `release-react`. See [CI integration](/docs/using-patch/ci-integration).
+
+  </TabItem>
+  <TabItem value="capacitor" label="Capacitor">
+
+```bash
+# When the pull request opens
+cmpatch-capacitor deployment create --app MyApp-iOS --name pr-123
+
+# On each update. The key is what the QR code carries.
+key="$(cmpatch-capacitor deployment list --app MyApp-iOS --format json \
+  | jq -r '.deployments[] | select(.name == "pr-123") | .deployment_key')"
+
+# Once, from the store build already on the phone.
+cmpatch-capacitor binary register \
+  --app MyApp-iOS --deployment pr-123 \
+  --artifact build/MyApp.ipa \
+  --force --yes
+
+cmpatch-capacitor release create \
+  --app MyApp-iOS --deployment pr-123 \
+  --bundle-path www \
+  --target-binary-version 1.4.0 \
+  --no-duplicate-release-error \
+  --yes
+```
+
+See [Register the store build](/docs/using-patch/binary-version-capacitor#register-the-store-build).
+
+  </TabItem>
+</SdkTabs>
+
+The phone runs the branch you publish. On a [stacked pull request](https://docs.github.com/en/pull-requests/get-started/about-stacked-prs), that branch includes the layers below it, so the preview is the stack up through the pull request you opened. After a cascading rebase, publish each updated pull request again. `--no-duplicate-release-error` publishes a bundle the deployment already has. Without it, that publish fails with `409`.
+
+A pull request from a fork must not run this job. Its code would see your token. Keep preview keys off binaries that real users run. A native change still needs a new binary.
+
+When the pull request closes:
+
+```bash
+cmpatch deployment remove --app MyApp-iOS --deployment pr-123 --yes
+# Capacitor: cmpatch-capacitor deployment remove --app MyApp-iOS --deployment pr-123 --yes
+```
+
+Removing the deployment leaves a phone that still holds the key on the preview package. [Leave the preview](#leave-the-preview) is the check that uses the native key again.
+
+### Make the QR code
+
+The link is your app's URL scheme, then the key from `deployment list`. A server key is `dep_` and 32 hex characters.
+
+```bash
+npx --yes qrcode -o qr.png "myapp://preview/${key}"
+```
+
+Put `qr.png` where the reviewer will see it, such as the pull request comment. The phone camera opens the link when the app is installed. Replace `myapp` with the scheme the app registers.
+
+Read that key out of the link, store it, and pass it on later checks. Use `InstallMode.IMMEDIATE` on the check after a scan, so the preview applies without a restart:
+
+```ts
+export function keyFromLink(link: string): string | null {
+  return /^myapp:\/\/preview\/(dep_[0-9a-f]{32})\/?$/.exec(link)?.[1] ?? null;
+}
+```
+
+### Leave the preview
+
+A Leave control clears the stored key and calls `sync()` with no `deploymentKey`. That check uses the key in the native binary. `InstallMode.IMMEDIATE` applies it without a restart.
+
+```tsx
+await clearStoredPreviewKey();
+await sync({ installMode: InstallMode.IMMEDIATE });
+```
+
+The phone goes back to the embedded bundle only when that deployment has no enabled release for this binary. When it has nothing you still want to serve, publish one release for the phone's version and disable it. Disable every enabled release for that version. One label is enough when the release you just published is the only one. Run this once per store build. Closing the pull request does not press Leave.
+
+```bash
+cmpatch release-react \
+  --app MyApp-iOS --platform ios --deployment Production \
+  --target-binary-version 1.4.0 --yes
+
+label="$(cmpatch release list --app MyApp-iOS --deployment Production --format json \
+  | jq -r '.releases[0].release.release_label')"
+
+cmpatch release disable --app MyApp-iOS --deployment Production --label "$label" --yes
+```
+
+Capacitor uses `cmpatch-capacitor release create` and `cmpatch-capacitor release disable` with the same deployment, version, and label. See [When the deployment has no release for this binary](#when-the-deployment-has-no-release-for-this-binary).

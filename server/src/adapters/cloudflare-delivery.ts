@@ -6,20 +6,6 @@ import type {
   PurgeResult,
 } from "./delivery";
 
-/**
- * CloudflareDeliveryAdapter — serves artifacts from a Cloudflare-fronted origin
- * and invalidates the edge cache after a release via Cloudflare's URL purge API.
- *
- * `resolveUrl` is identical to {@link BaseUrlDeliveryAdapter}: `PUBLIC_BASE_URL`
- * is the Cloudflare domain, so manifest URLs embedded for clients are already
- * the CDN URLs. `purge` maps the public storage keys to full URLs and POSTs them
- * to `/zones/{zoneId}/purge_cache`.
- *
- * Purge is best-effort per the {@link DeliveryAdapter} contract: this method
- * never throws. HTTP errors, `success: false` bodies, and network failures are
- * captured as {@link PurgeFailure}s so the caller can log/meter them.
- */
-
 export const DEFAULT_CLOUDFLARE_API_BASE_URL =
   "https://api.cloudflare.com/client/v4";
 

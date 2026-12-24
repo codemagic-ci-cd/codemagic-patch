@@ -1,11 +1,5 @@
-// Copied from cli/src/credentialStore.ts (@codemagic/patch-cli 0.4.0), with two
-// differences. The file: `cmpatch` keeps its sign-ins in credentials.json; this CLI keeps
-// its own in credentials-capacitor.json, in the same directory (~/.codemagic-patch, or
-// $CODEMAGIC_PATCH_HOME). The two CLIs never read or write each other's file, so signing
-// in or out with one leaves the other as it was, and neither can break the other's
-// store. And no reading of an OAuth credential that lacks a `kind`: `cmpatch` wrote those
-// before it had token logins, and only into its own file, so this one has never held
-// one. See cli-capacitor-tech-spec › Provenance.
+// Ported from cli/src/credentialStore.ts (0.4.0). Separate files keep sign-ins independent.
+// This store never used credentials without a kind.
 
 import {
   mkdir,
@@ -149,12 +143,8 @@ const LOCK_STALE_MS = 30_000;
 const LOCK_RETRY_MS = 50;
 
 /**
- * Runs `task` while holding `<store>.lock`, so that runs sharing a credential store
- * refresh one at a time. Refresh tokens rotate, and the server revokes the whole
- * session when a used one is presented again, so a second run must see the first
- * one's rotated session instead of refreshing with the token it read earlier. A lock
- * older than LOCK_STALE_MS belongs to a run that died and is broken; after
- * LOCK_WAIT_MS the task runs without the lock rather than hang the command.
+ * Serialize refreshes because reusing a rotated token revokes the session. After the lock
+ * timeout the command proceeds unlocked.
  */
 export async function withCredentialStoreLock<T>(
   options: CredentialStoreOptions,

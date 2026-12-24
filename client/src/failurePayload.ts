@@ -1,13 +1,4 @@
-// `Failed(reason=network)` payload construction — the download-failure payload
-// defined in PROTOCOL.md §Metric Event `Failed` Payload.
-//
-// `code` is the HTTP status of the failed response, or `"0"` when the request
-// produced no HTTP response at all. Native knows the status and hands it back
-// through the rejection's `userInfo.detail_code`; the public
-// `CodemagicPatchError.code` an app catches is deliberately left alone.
-// Anything that does not arrive as a plain status becomes `"0"` rather than a
-// freely invented value, so the aggregation key space stays the enumerable set
-// of HTTP statuses.
+// Preserve HTTP status for aggregation separately from the app-facing error code.
 
 import { state } from "./runtime";
 import type { MetricsFailurePayload } from "./types";
@@ -15,15 +6,7 @@ import type { MetricsFailurePayload } from "./types";
 /** Native's HTTP-status channel on a rejected NativeModule promise. */
 const DETAIL_CODE_KEY = "detail_code";
 
-/**
- * The failure text destined for the payload, carried separately from the
- * rejection's own `message`. The two have different jobs: the rejection message
- * is host-facing and may prepend context a developer wants in a stack trace —
- * iOS prefixes the requested URL — while PROTOCOL.md asks the payload to relay
- * what the platform or origin reported and nothing else. Keeping them apart is
- * what stops that URL, deployment key and all, from riding into telemetry on
- * text the SDK was only supposed to pass through.
- */
+/** Keep the aggregation message separate from the app-facing error. */
 const DETAIL_MESSAGE_KEY = "detail_message";
 
 /** PROTOCOL.md: no HTTP response was received. */

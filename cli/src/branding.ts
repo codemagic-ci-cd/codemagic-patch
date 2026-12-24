@@ -1,7 +1,4 @@
-// Single source of truth for the user-facing product name in CLI prose
-// (errors, prompts, help text, doctor diagnostics). Mirrors the dashboard's
-// branding constant. Code tokens like `CodemagicPatchDeploymentKey`, env vars
-// (`CODEMAGIC_PATCH_*`), and SDK log tags are NOT brand prose — leave them as-is.
+// Branding changes must leave SDK identifiers, environment variables and log tags intact.
 export const PRODUCT_NAME = "Codemagic Patch";
 
 // The public hosted control plane. `cmpatch init` offers it when nothing on

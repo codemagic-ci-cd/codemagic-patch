@@ -1,9 +1,3 @@
-/**
- * Everything `cmpatch selfhost install` does to the host before install.sh can
- * run: the preflight checks, the Docker and base-package bootstraps, the source
- * checkout, and the start-over edge that removes a previous attempt.
- */
-
 import { existsSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
@@ -42,20 +36,7 @@ import {
 import { DeclinedError, UsageError, type CommandDeps } from "../shared";
 import { askValue, notice } from "./ask";
 
-/**
- * `get.docker.com` supports these; anything else is sent to the docs rather
- * than handed a script that will fail halfway through as root.
- *
- * Hand-maintained against an unpinned upstream, so it can drift: `sles` and
- * `almalinux` used to be listed here, but the script now hard-rejects both
- * with an unconditional `exit 1` (verified live 2026-09-01), so they get the
- * docs-link rejection like Amazon Linux 2. The env-gated contract test in
- * `test/docker-bootstrap-contract.e2e.test.ts` (the P2-2 drift guard) checks
- * every entry against the live script — run it when touching this list.
- *
- * `linuxmint` and `pop` never appear in the script's own case statement; its
- * `check_forked` step remaps them to their Ubuntu/Debian base at runtime.
- */
+/** Only run the installer as root on distributions it supports. */
 export const DOCKER_BOOTSTRAP_DISTROS = new Set([
   "centos",
   "debian",
@@ -69,36 +50,15 @@ export const DOCKER_BOOTSTRAP_DISTROS = new Set([
 ]);
 
 /**
- * Deliberate pins, bumped by hand when a new release is vetted.
- *
- * Amazon Linux 2023 packages Docker Engine itself but neither Compose v2
- * (amazon-linux-2023#186) nor a usable buildx — its RPM bundles buildx 0.12.1,
- * and `docker compose build`, which `install.sh --build-from-source` and
- * `upgrade.sh --build-from-source` run, needs 0.17 or newer
- * (amazon-linux-2023#1032). So the amzn bootstrap downloads both CLI plugins
- * from their GitHub releases at these exact versions and verifies each against
- * the checksums those releases publish.
+ * Amazon Linux 2023 ships Docker Engine without the required plugins. Review new plugin
+ * versions before changing the pins.
  */
 const AMAZON_LINUX_COMPOSE_VERSION = "v5.5.0";
 const AMAZON_LINUX_BUILDX_VERSION = "v0.36.1";
 
-// ---------------------------------------------------------------------------
-// Which source and which server image
-// ---------------------------------------------------------------------------
-
 /**
- * What an install checks out and how install.sh gets the server image.
- *
- * | Situation                                     | Checkout                  | Image  |
- * |-----------------------------------------------|---------------------------|--------|
- * | no flag                                       | latest release with image | pull   |
- * | `--build-from-source`, an eligible tag exists | that tag                  | build  |
- * | `--build-from-source`, none yet (first cycle) | the default branch        | build  |
- * | `--image <ref>`                               | latest eligible tag, else the default branch | pull |
- * | a source bundle (internal test builds)        | none: the bundle is the source | build, unless `--image` |
- * | a checkout already there (a rerun)            | left as it is             | the flag, else install.sh reads the tag at HEAD |
- *
- * "Eligible" is a server tag at or above the minimum image-install tag.
+ * Prefer a release checkout matching the image. Source builds and explicit images can fall
+ * back to the default branch before the first eligible tag.
  */
 export type ServerSourcePlan = {
   /** Builds the image on the host, which is what the memory floor and buildx are for. */
@@ -187,10 +147,6 @@ export function readImageFlags(parsed: ParsedArgs): {
   };
 }
 
-// ---------------------------------------------------------------------------
-// Host preflight
-// ---------------------------------------------------------------------------
-
 export async function runHostPreflight(
   deps: CommandDeps,
   session: SelfhostSession,
@@ -250,22 +206,7 @@ export async function runHostPreflight(
   }
 }
 
-/**
- * Asks again for the address the survey could only have answered with curl.
- *
- * The survey rides along with the pairing round trip, so on a host that turned
- * out to have no curl its metadata calls could not run and `publicIp` fell back
- * to the interface address — which on a cloud host is private and therefore
- * dropped. Left that way, the DNS step has no A-record value to print and skips
- * the check entirely: the beginner is given nothing to type, and finds out at
- * certificate issuance.
- *
- * Best effort, and only ever additive. A re-probe that fails, or that still
- * cannot name an address (curl works now, but this host has no metadata
- * service and sits behind NAT), leaves the surveyed facts exactly as they were,
- * so the run degrades to the same copy it showed before rather than to a worse
- * one.
- */
+/** The pairing survey runs before curl is available on a bare host. */
 async function refreshPublicAddress(
   deps: CommandDeps,
   session: SelfhostSession,
@@ -293,10 +234,6 @@ async function refreshPublicAddress(
 export function hostOf(sshTarget: string): string {
   return sshTarget.slice(sshTarget.lastIndexOf("@") + 1);
 }
-
-// ---------------------------------------------------------------------------
-// Docker bootstrap
-// ---------------------------------------------------------------------------
 
 async function ensureDocker(
   deps: CommandDeps,
@@ -448,13 +385,8 @@ type DockerBootstrap = {
 };
 
 /**
- * Which generated bootstrap fits this host, or null when none does.
- *
- * Amazon Linux 2023 gets its own branch: `get.docker.com` hard-rejects
- * `ID=amzn`, so the engine comes from Amazon's own package and the two CLI
- * plugins from their pinned GitHub releases. Amazon Linux 2 shares the same
- * `ID` (with `VERSION_ID=2`) but not the packages, so it keeps the docs-link
- * rejection — as does an `amzn` host whose version the probe could not read.
+ * get.docker.com rejects Amazon Linux. Only Amazon Linux 2023 provides the packages this
+ * bootstrap expects.
  */
 function dockerBootstrapFor(facts: RemoteInstallFacts): DockerBootstrap | null {
   if (facts.osId === "amzn") {
@@ -664,10 +596,6 @@ function sshUser(sshTarget: string): string {
     : "this account";
 }
 
-// ---------------------------------------------------------------------------
-// Base-package bootstrap (curl, git)
-// ---------------------------------------------------------------------------
-
 /**
  * A tool the install cannot run without, and that a minimal cloud image may
  * not ship. Both are base packages on every distribution — unlike Docker,
@@ -753,14 +681,8 @@ function packageBootstrapScript(pkg: string): string {
     "  exit 3",
     "fi",
     "if command -v dnf >/dev/null 2>&1; then",
-    // Retried like the Docker package: on a freshly booted instance the SSM
-    // agent's auto-update can hold the dnf lock for a while
-    // (amazon-linux-2023#397).
-    //
-    // A plain install, deliberately not `--allowerasing`: on Amazon Linux 2023
-    // `curl` conflicts with the preinstalled `curl-minimal`, but that package
-    // already provides /usr/bin/curl, so this branch is only ever reached on a
-    // host where neither is present and nothing needs erasing.
+    // SSM updates can hold the dnf lock on new instances. Skip installation if curl-minimal
+    // already provides curl.
     "  tries=0",
     `  until dnf_output="$($sudo_prefix dnf install -y ${pkg} 2>&1)"; do`,
     "    tries=$((tries + 1))",
@@ -860,21 +782,7 @@ async function confirmPackageBootstrap(
   );
 }
 
-// ---------------------------------------------------------------------------
-// The checkout
-// ---------------------------------------------------------------------------
-
-/**
- * The internal-testing escape hatch: when a git bundle rides along with the
- * build (`dist/source.bundle`, placed there only by
- * `scripts/dev/pack-internal-test-cli.sh`) or is named by
- * `CMPATCH_SOURCE_BUNDLE`, the checkout is cloned from that bundle instead of
- * from GitHub — so a build of source that has not been exported to the public
- * repo yet can still be installed, without the server needing any GitHub
- * credentials. Published builds can never carry the file: `npm publish`
- * regenerates dist/ from scratch (scripts/build.mjs deletes it first), and
- * prepublishOnly refuses a tree where one survived anyway.
- */
+/** Internal test builds can carry an unpublished checkout in dist/source.bundle. */
 export function sourceBundlePath(deps: Pick<CommandDeps, "env">): string | null {
   const named = deps.env.CMPATCH_SOURCE_BUNDLE;
   if (named !== undefined && named !== "") {
@@ -1022,22 +930,14 @@ export async function ensureCheckout(
   session.remotePath = cloned;
 }
 
-// ---------------------------------------------------------------------------
-// Start over
-// ---------------------------------------------------------------------------
-
 export async function startOver(
   deps: CommandDeps,
   session: SelfhostSession,
   parsed: ParsedArgs,
   interactive: boolean,
 ): Promise<void> {
-  // Only `--discard-data` stands in for the typed word, never `--yes`. `--yes`
-  // is the generic "skip the confirmations" flag a user adds to any command
-  // without a thought about what the confirmations guard; on install it skips
-  // the non-destructive ones (the Cloudflare rule check). `--discard-data` is
-  // the flag that says out loud what is lost, and it is what the flags-only
-  // path already demands next to `--start-over` (readRequestedEdge).
+  // Data loss requires explicit consent. Only `--discard-data` can replace the typed
+  // confirmation.
   if (interactive && !readBooleanFlag(parsed, "--discard-data")) {
     session.progress.settle();
     notice(

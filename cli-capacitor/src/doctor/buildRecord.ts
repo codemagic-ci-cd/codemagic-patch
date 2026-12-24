@@ -1,10 +1,4 @@
-// `sdk-build-metadata` (specs/doctor/Spec.md › Capacitor discovery): whether the
-// platform's web directory carries the build record the SDK's `capacitor:copy:after`
-// hook writes (specs/build-metadata.md §5.3), and whether that file is one a reader
-// will accept. The native build packages the web directory as it is, so this is what
-// the next build embeds. The id is `cmpatch doctor`'s (cli/src/doctor/buildMetadata.ts),
-// which asks the same question of a React Native project: will a build carry the
-// record. Read only: doctor never runs the hook.
+// Inspect the record that the next build would embed without invoking sync hooks.
 
 import { constants } from "node:fs";
 import { lstat, open, readdir, stat } from "node:fs/promises";
@@ -27,7 +21,6 @@ import { SDK_PACKAGE } from "./webSources";
 const CHECK_ID = "sdk-build-metadata";
 /** The hook an SDK that writes the record declares in its own package.json. */
 const COPY_HOOK = "capacitor:copy:after";
-/** The opt-out of specs/build-metadata.md §1. */
 const OPT_OUT = "CODEMAGIC_PATCH_SKIP_BUILD_FINGERPRINT";
 /** The store-artifact reader's bound for the same file. */
 const MAX_RECORD_BYTES = 8 * 1024 * 1024;
@@ -37,14 +30,8 @@ const MAX_RECORD_BYTES = 8 * 1024 * 1024;
 const OPEN_FLAGS = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
 
 /**
- * The platform's web directory, where the SDK's writer puts the record
- * (client-capacitor/build-tools/hookTarget.ts, which follows the Capacitor CLI). An iOS
- * project from before Capacitor 3 keeps `public` next to the Xcode project; the CLI
- * tells the two apart by the `sourceTree` of the `public` reference, and so does this.
- *
- * A project file that is there and cannot be read within the diagnostic limits leaves
- * the layout unknown: the writer reads it without those limits, so the default
- * directory would be a guess.
+ * If the project file is unreadable, the writer may use a different directory than the
+ * default.
  */
 async function webDirectory(platform: NativePlatform, nativeRoot: string): Promise<{ directory: string } | { unreadable: string }> {
   if (platform === "android") return { directory: join(nativeRoot, "app", "src", "main", "assets", "public") };
@@ -55,9 +42,8 @@ async function webDirectory(platform: NativePlatform, nativeRoot: string): Promi
 }
 
 /**
- * Web directories of Android source sets other than `main`, for which the SDK writes no
- * record (specs/build-metadata.md §5.3 rule 6). Best effort: it only explains a record
- * that is missing, so a source set that cannot be inspected counts as having none.
+ * Only the main source set gets a build record. Other source sets are inspected solely to
+ * explain a missing record.
  */
 async function variantWebDirectories(nativeRoot: string): Promise<string[]> {
   const sourceSets = join(nativeRoot, "app", "src");

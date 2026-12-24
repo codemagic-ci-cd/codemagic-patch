@@ -1,23 +1,9 @@
 import type { SqlMigration } from "./index";
 
 /**
- * Daily aggregates that raw `metric_event` rows are folded into once they
- * leave the eight-day raw window (`foldExpiredMetricDays`), plus the watermark
- * that says which days have been folded.
- *
- * The aggregate tables carry no unique constraint. Their dimensions are
- * nullable like the raw columns they come from, and a constraint that treats
- * NULLs as equal (`NULLS NOT DISTINCT`) needs PostgreSQL 15, which an external
- * database is not guaranteed to run. Each day is instead folded exactly once
- * because the fold holds the watermark row lock and advances the watermark in
- * the same transaction that writes the day's aggregates.
- *
- * The `metric_event (emitted_at)` index is what lets the fold find and delete
- * one day at a time. Building it scans the table and ingest writes wait for it
- * (the runner applies migrations inside one transaction, so CONCURRENTLY is
- * not available here, as in 0016). It is built first because every lock the
- * migration takes is held until it commits: the new foreign keys block
- * `deployment` writes, and taking them after the build keeps that short.
+ * Lock and advance the watermark with each fold to prevent duplicate days on databases
+ * without NULLS NOT DISTINCT. Build the index before taking foreign key locks on
+ * deployments.
  */
 export const metricEventDailyAggregatesMigration: SqlMigration = {
   name: "0019_metric_event_daily_aggregates",

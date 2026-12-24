@@ -27,7 +27,6 @@ import {
   type WebhookEndpointRow,
 } from "./rowMappers";
 
-/** `server/specs/webhooks-tech-spec.md`, Management API → Create. */
 export const WEBHOOK_ENDPOINT_LIMIT_PER_TEAM = 10;
 
 /**
@@ -838,14 +837,8 @@ export function createPostgresWebhookRepository(
 }
 
 /**
- * The ids of a team's active endpoints that take `type`, oldest first.
- * Runs on the caller's client so a settling transaction can use it.
- *
- * The rows are held (KEY SHARE) until the caller commits. Without that, an
- * endpoint deleted between this read and the delivery inserts would fail the
- * insert that references it and take the whole event down with it, losing it
- * for the endpoints that are still there. A delete in progress is waited for
- * and then simply not selected.
+ * Hold the selected endpoints through delivery insertion so deleting one cannot roll back
+ * the entire event.
  */
 export async function selectWebhookEndpointIdsForEvent(
   client: Pick<PoolClient, "query">,

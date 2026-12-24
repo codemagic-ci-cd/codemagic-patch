@@ -1,12 +1,5 @@
-// Production build for the published CLI. esbuild bundles the `cmpatch` bin into a
-// single self-contained file, inlining our own source AND the private
-// `@codemagic/patch-shared` workspace (resolved from its TypeScript source via the
-// alias below) so the shipped package has no unpublishable workspace dependency.
-//
-// Every real npm dependency stays external (installed from the registry) — only
-// our first-party code is bundled. The output lives at dist/cmpatch.js (one level
-// under dist/) so version.ts's `join(__dirname, "..", "package.json")` still
-// resolves to the package root, exactly as it did under the old tsc layout.
+// Bundle the private shared workspace so the published CLI has no workspace dependency. Keep
+// the entry one level below the package root for version lookup.
 
 import { readFile, rm } from "node:fs/promises";
 import { dirname, resolve } from "node:path";

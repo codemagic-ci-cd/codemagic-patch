@@ -1,8 +1,3 @@
-// The "more" menu on a webhook row, for the actions used less often than
-// Send test and Deliveries. Same open/outside-click/Esc behavior as the other
-// hand-rolled row menus (see ui/menu.ts); the panel is portaled so the table's
-// scroll wrapper cannot clip it.
-
 import { useEffect, useId, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 

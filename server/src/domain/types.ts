@@ -6,10 +6,6 @@
  * from these types at the edge.
  */
 
-// ---------------------------------------------------------------------------
-// Branded ID helpers
-// ---------------------------------------------------------------------------
-
 /**
  * Prefixed text IDs (e.g. "tm_cuid...", "rel_cuid...").
  * The brand prevents accidental cross-entity assignment at compile time.
@@ -149,9 +145,7 @@ export type AuthorizationResult =
       outcome: "not_found";
     };
 
-// ---------------------------------------------------------------------------
 // Core domain entities
-// ---------------------------------------------------------------------------
 
 export interface UserAccount {
   id: UserId;
@@ -263,7 +257,16 @@ export interface AutoDisablePolicy {
   warningThreshold: number | null;
 }
 
+export interface PhasedRolloutPolicy {
+  enabled: boolean;
+  steps: number[];
+  soakMinutes: number;
+  minReports: number;
+  maxCrashRollbackRate: number;
+}
+
 export interface Deployment {
+  phasedRollout: PhasedRolloutPolicy;
   id: DeploymentId;
   appId: AppId;
   teamId: TeamId;
@@ -318,6 +321,8 @@ export interface Release {
   autoDisabledRate: number | null;
   /** When `release.health_alert` was recorded. Cleared on enable. */
   autoDisableAlertedAt: Date | null;
+  phasedRolloutPausedAt?: Date | null;
+  phasedRolloutStepAt?: Date | null;
   createdBy: UserId | null;
   createdAt: Date;
   updatedAt: Date;
@@ -423,11 +428,7 @@ export interface MetricEvent {
   deviceId: string;
   platform: string | null;
   attributes: Record<string, unknown> | null;
-  /**
-   * Decoded `attributes.payload` (PROTOCOL.md §Metric Event `Failed` Payload).
-   * Null when the event carried no payload or the payload could not be
-   * decoded — the raw string stays in `attributes` either way.
-   */
+  /** Invalid or missing payloads yield null without losing the failure count. */
   failurePayload: Record<string, unknown> | null;
   createdAt: Date;
 }
@@ -446,22 +447,9 @@ export interface ReleaseMetrics {
   active: number;
   downloaded: number;
   failed: number;
-  /**
-   * Failed-event counts keyed by the client-reported `attributes.reason`
-   * (client/specs/metrics/Spec.md §`Failed` Event Reason Values). Events
-   * missing a reason land in the `"unknown"` bucket, so values sum to
-   * `failed`.
-   */
+  /** Group missing failure reasons under unknown. */
   failureReasons: Record<string, number>;
-  /**
-   * How many of each reason's failures carried a decodable `payload` with a
-   * `code`, `message`, or `android_previous_process_exit` (PROTOCOL.md
-   * §Metric Event `Failed` Payload), keyed the same way. The
-   * dashboard needs it to decide whether a reason row is worth opening: a
-   * reason no device ever sent detail for has nothing behind it, and offering
-   * a drill-down into an empty dialog is a dead end. Reasons with no detail
-   * at all are absent rather than zero.
-   */
+  /** Only reasons with a code, message or exit reason have detail to display. */
   failureReasonDetailCounts: Record<string, number>;
   /**
    * Failed-event counts nested by `reason` → `attributes.failure_subtype`
@@ -484,13 +472,8 @@ export interface ReleaseDeliveryLane {
 }
 
 /**
- * Patch vs full-bundle mix for one release. `patch` covers patches diffed
- * from a release: its size is the one-step jump from the previous published
- * release in the explicit binary-version chain, not a range across every
- * from-hash, and its downloads count every patch download from any release.
- * `embeddedPatch` covers patches diffed from the embedded bundle of the
- * release's binary version: its size is the patch from the registered
- * embedded hash, else from the newest recorded one that has a patch.
+ * Patch size uses the previous release, while downloads cover all source releases. Embedded
+ * patches use the registered hash when available.
  */
 export interface ReleaseDeliveryBreakdown {
   embeddedPatch: ReleaseDeliveryLane;
@@ -516,14 +499,7 @@ export interface FailureCodeBreakdown {
   lastSeenAt: Date;
 }
 
-/**
- * Every distinct code under one reason, highest count first.
- *
- * Not paged. The value space is the enumerable set of HTTP statuses plus two
- * sentinels (PROTOCOL.md §Metric Event `Failed` Payload), so the result is
- * small and bounded by the contract rather than by the data — the same shape
- * as the reason counts this drills into, which are also returned whole.
- */
+/** No pagination is needed because codes are limited to HTTP statuses and two sentinels. */
 export interface FailureCodeBreakdownList {
   codes: FailureCodeBreakdown[];
 }
@@ -584,10 +560,6 @@ export interface AuditEvent {
   requestId: string | null;
   result: "success" | "failure";
 }
-
-// ---------------------------------------------------------------------------
-// Webhooks (server/specs/webhooks-tech-spec.md)
-// ---------------------------------------------------------------------------
 
 /** Event types an endpoint can filter on. */
 export const WEBHOOK_RELEASE_EVENT_TYPES = [

@@ -1,12 +1,3 @@
-// 404 catch-all for the route map `*`.
-// Mounted inside the guarded AppShell (the shell wraps ALL
-// guarded routes), so this page renders only the content column — the card
-// with the empty state. The shared <Breadcrumbs/> derives nothing
-// from unmatched paths (renders null for most), so a static "404"
-// crumb is reproduced here. "Back to
-// overview" targets `/`, whose loader re-runs the last-team redirect. Icon
-// inlines the `zap` path.
-
 import { Link } from "react-router";
 
 import { EmptyState } from "../components/ui/EmptyState";

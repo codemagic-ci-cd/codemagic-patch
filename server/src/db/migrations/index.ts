@@ -34,6 +34,8 @@ import { autoDisableMigration } from "./0033_autoDisable";
 import { deploymentReleaseGatesMigration } from "./0034_deploymentReleaseGates";
 import { deploymentManagePermissionMigration } from "./0035_deploymentManagePermission";
 import { appScopedAccessMigration } from "./0036_appScopedAccess";
+import { phasedRolloutMigration } from "./0037_phasedRollout";
+import { metricFailureBinaryVersionMigration } from "./0038_metricFailureBinaryVersion";
 
 export interface SqlMigration {
   name: string;
@@ -77,4 +79,6 @@ export const dbMigrations: readonly SqlMigration[] = [
   deploymentReleaseGatesMigration,
   deploymentManagePermissionMigration,
   appScopedAccessMigration,
+  phasedRolloutMigration,
+  metricFailureBinaryVersionMigration,
 ];

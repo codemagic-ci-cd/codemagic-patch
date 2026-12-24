@@ -1,41 +1,3 @@
-// Members screen (through the single Add-member modal). The ENTIRE screen is
-// `iam.manage`-gated: while useTeamRole resolves → skeleton; a caller the
-// server does not grant `iam.manage` gets a FULL-PAGE permission notice
-// instead of a broken table (the bindings list is not even requested); a
-// failed access read or bindings read renders the problem-mapped ErrorState
-// with retry. Invitations are
-// merged into the members table (Status column): pending rows sit on top,
-// expired rows sit greyed-out below the members as history; revoked and
-// accepted invitations are hidden (accepted ones exist as member rows). Only
-// pending rows carry a Revoke action — the server 409s on any other status.
-// Removal follows
-// the optimistic pattern — the confirm closes immediately, the row is
-// dropped from the cached bindings list (in-flight fetches cancelled first)
-// and restored on error; `409 last-owner` renders the inline blocking callout
-// instead of a toast. Role changes are NOT optimistic: the confirm dialog
-// stays open until the PATCH lands, so both 409s (last-owner, the member
-// already holds the role) surface in its inline error slot where the user can
-// pick a different role. A row the server lists with a restriction (the last
-// owner) disables the actions it blocks and shows the server's reason.
-// Service-account rows (an account this team
-// provisioned, `user.ownerTeamId`) carry a badge and a Rotate token action:
-// a type-to-confirm dialog with the provision form's optional token name and
-// expiry, then the same show-once modal. The
-// Add-member modal is ONE flow over the three IAM endpoints: it tries
-// role-bindings first and falls back to an invitation on 404 user_not_found
-// (no invitation is ever "sent" — access materializes on the invitee's next
-// sign-in, and the copy says so), goes straight to an invitation for GitHub
-// handles (the only handle kind the server can resolve; gated on a configured
-// GitHub provider via web-config), and uses provisioning when "Provision with
-// an API token" is checked (new accounts only — 409 user-exists renders the
-// add-without-token callout). Whether an add or an invitation created
-// anything is the server's `created`, never a guess from the cached lists; when
-// the server does not send it the message claims neither. Provision success swaps to the
-// show-once PAT modal (`disableEscapeClose`, Copyable full token — bindings
-// refresh is already handled by useProvisionMember's invalidation). Helpers
-// (Glyph icons, gate, dates) are file-local — promote to components/ui if a
-// third consumer appears.
-
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useParams, useSearchParams } from "react-router";
 import { useQueryClient } from "@tanstack/react-query";
@@ -121,15 +83,10 @@ import { SUMMARY_ARROW } from "../components/ui/summary";
 export function MembersPage() {
   const { teamId } = useParams();
   if (teamId === undefined) {
-    // Unreachable: the route declares `:teamId` (router.tsx).
     return null;
   }
   return <MembersScreen teamId={teamId} />;
 }
-
-// ---------------------------------------------------------------------------
-// Screen
-// ---------------------------------------------------------------------------
 
 function MembersScreen({ teamId }: { teamId: string }) {
   const { isLoading, error: accessError, retry, can } = useTeamRole(teamId);
@@ -366,10 +323,6 @@ function MembersScreen({ teamId }: { teamId: string }) {
   );
 }
 
-// ---------------------------------------------------------------------------
-// ManagedMembersTable (bindings + pending invitations, revoke confirm)
-// ---------------------------------------------------------------------------
-
 function ManagedMembersTable({
   teamId,
   bindingsQuery,
@@ -527,10 +480,6 @@ function ManagedMembersTable({
     </>
   );
 }
-
-// ---------------------------------------------------------------------------
-// MemberTable (pending invitations on top, members, expired history below)
-// ---------------------------------------------------------------------------
 
 type MemberTableRow =
   | { kind: "member"; binding: RoleBinding }
@@ -920,18 +869,7 @@ function RowKebab({
   );
 }
 
-// ---------------------------------------------------------------------------
-// Change role dialog
-// ---------------------------------------------------------------------------
-
-/**
- * Tier-1 confirm around `PATCH /iam/role-bindings/:id`: a role picker plus a
- * `viewer → admin` summary of the pending move. Mounted only while a binding is
- * pending, so the picker resets with the dialog.
- *
- * Errors stay inline rather than becoming toasts: both 409s (last-owner,
- * role-binding-exists) are blocking conditions the user resolves right here.
- */
+/** Keep the picker open on a conflict so the user can choose another role. */
 function ChangeRoleDialog({
   binding,
   teamId,
@@ -1022,10 +960,6 @@ function ChangeRoleDialog({
   );
 }
 
-// ---------------------------------------------------------------------------
-// Add member modal (one flow over role-bindings / invitations / provision)
-// ---------------------------------------------------------------------------
-
 interface AddMemberModalProps {
   teamId: string;
   open: boolean;
@@ -1033,11 +967,6 @@ interface AddMemberModalProps {
   onProvisioned: (result: IamUserProvisionResponse) => void;
 }
 
-// Segmented control (legacy `.segmented` + `.segmented button` / `.active`).
-// File-local: this modal is the only remaining consumer. The button's
-// background / color / shadow swap wholesale per state (active vs idle), so the
-// base button string carries none of them — two co-applied classes never set
-// the same property (no-merge contract, see Button.tsx).
 const SEGMENTED =
   "inline-flex gap-[3px] rounded-control border border-border bg-surface-2 p-[3px]";
 const SEGMENTED_BTN =
@@ -1045,11 +974,8 @@ const SEGMENTED_BTN =
 const SEGMENTED_BTN_IDLE = "bg-transparent text-fg-2";
 const SEGMENTED_BTN_ACTIVE = "bg-surface text-blue shadow-xs";
 
-// Target kind, chosen explicitly (no @-sniffing): email/user-ID goes through
-// role-bindings (with the invitation fallback), a handle binds to the GitHub
-// account id. The handle target only renders when web-config lists a GitHub
-// provider — it is the sole handle kind the server can resolve, and saying so
-// beats a 422 after the fact (Bitbucket exposes no handle-lookup API).
+// Require an explicit target type because an @ sign alone cannot distinguish a handle from
+// an email.
 const ADD_TARGETS = [
   { value: "email", label: "Email" },
   { value: "githubHandle", label: "GitHub handle" },
@@ -1288,7 +1214,6 @@ function AddMemberModalContent({
           );
           return;
         }
-        // Covers 400 role-not-supported and the rest, inline.
         setFormError(problemDescription(error));
       },
     });
@@ -1837,21 +1762,10 @@ function TokenFields({
   );
 }
 
-// ---------------------------------------------------------------------------
-// Rotate token dialog (service accounts this team owns)
-// ---------------------------------------------------------------------------
-
 const ROTATE_SESSION_ENDED_DESCRIPTION =
   "This sign-in had already ended before the token could be rotated, so the account's token was not changed. Sign in again and retry.";
 
-/**
- * Type-to-confirm around `POST /iam/users/:userId/rotate-token`: rotation ends
- * the account's current token at once, as irreversible as revoking one.
- * Mounted only while a binding is pending, so the fields reset with it.
- * Problems (the 409 service-account-conflict reasons among them) show the
- * server's `detail` inline; an ended sign-in is reported by the hook, which
- * outlives this dialog.
- */
+/** Rotation invalidates the current token immediately, so require typed confirmation. */
 function RotateTokenDialog({
   binding,
   teamId,
@@ -1915,10 +1829,6 @@ function RotateTokenDialog({
   );
 }
 
-// ---------------------------------------------------------------------------
-// Show-once PAT modal (non-dismissible until acknowledged)
-// ---------------------------------------------------------------------------
-
 /** A just-issued token (provisioned or rotated) and the copy around it. */
 interface IssuedToken {
   token: string;
@@ -1966,10 +1876,6 @@ function IssuedTokenModal({
     </Modal>
   );
 }
-
-// ---------------------------------------------------------------------------
-// Shared screen states + helpers (file-local)
-// ---------------------------------------------------------------------------
 
 /** Full-page permission notice (deep link without `iam.manage`). */
 function PermissionNotice() {
@@ -2048,8 +1954,6 @@ function grantedLine(
   const granter = emailById.get(binding.createdBy);
   return granter === undefined ? date : `by ${granter} · ${date}`;
 }
-
-// --- Icons (paths mirror the shared icon set) ------------------------------
 
 function Glyph({
   style,

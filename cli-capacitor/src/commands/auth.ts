@@ -1,8 +1,5 @@
-// login, logout, whoami and the access-token commands. login/logout keep their
-// behaviour in ../login.ts; whoami and token * are cli/src/commands/{whoami,
-// tokenCreate,tokenList,tokenRevoke}.ts (@codemagic/patch-cli 0.4.0) — the same
-// endpoints and bodies — with `token revoke`'s confirmation and --name from 0.7.0.
-// See cli-capacitor-tech-spec › Provenance.
+// Ported from cli/src/commands/{whoami,tokenCreate,tokenList,tokenRevoke}.ts (0.4.0) with
+// revocation confirmation from 0.7.0.
 
 import { authenticatedRequest, type ApiTarget } from "../authenticatedRequest";
 import { CLI_NAME } from "../branding";

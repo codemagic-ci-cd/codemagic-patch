@@ -76,21 +76,8 @@ export function isFlyMapping(entry: SelfhostEntry): entry is SelfhostFlyMapping 
 }
 
 /**
- * An install that started and has not been recorded as finished.
- *
- * This is what separates install-state (c) — an incomplete install, which may
- * be resumed, repaired, or discarded — from state (d), an unknown deployment
- * that is merely unhealthy right now. `.env.selfhost` present plus a failing
- * health check looks identical in both cases, and every mutating option is
- * wrong for a server that installed fine months ago and is simply down. So the
- * distinction is drawn from evidence the CLI owns rather than from a guess
- * about the server: this record is written immediately before the first
- * `install.sh` run and cleared when the install completes.
- *
- * Keyed by ssh host, not by server URL: at that point no server URL exists.
- * Its honest limitation is that an install that failed on another machine
- * leaves no record here, so that server reads as (d) — the conservative
- * default for a machine that cannot know what happened.
+ * An unhealthy server may be an existing deployment. Offer install recovery only with local
+ * evidence of an unfinished attempt. Key it by SSH host because no URL exists yet.
  */
 export interface SelfhostPendingInstall {
   /**
@@ -223,22 +210,7 @@ export async function loadCliConfig(
   });
 }
 
-/**
- * A malformed entry is dropped, not fatal.
- *
- * Everything else in this file is validated strictly, and a bad `serverUrl`
- * rightly takes the whole config down — but the `selfhost` section is read
- * only by the `selfhost` commands, and refusing to load the file for its sake
- * would break `login`, `release`, and everything else over a section they
- * never touch. A dropped mapping degrades to "no pairing recorded", which the
- * commands already handle by pairing again; a refused config file does not
- * degrade to anything.
- *
- * Fields this version does not know are carried through, not stripped: the
- * loaded view is also what `saveCliConfig` writes back, so dropping them here
- * would mean an older CLI permanently erases what a newer one recorded the
- * first time it saves.
- */
+/** A malformed pairing must not make unrelated server settings unreadable. */
 function normalizeSelfhostMappings(
   value: unknown,
 ): Record<string, SelfhostEntry> | undefined {

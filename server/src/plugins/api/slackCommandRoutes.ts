@@ -27,11 +27,7 @@ const SLACK_RESPONSE_URL_HOSTS: ReadonlySet<string> = new Set([
 ]);
 const RESPONSE_URL_TIMEOUT_MS = 10_000;
 
-/**
- * Public Slack slash-command endpoint (`server-tech-spec.md` → Slack `/patch`
- * command). Each team connects its own Slack app; the request's `api_app_id`
- * picks the team, whose signing secret then verifies it.
- */
+/** The app ID selects the team's signing secret before authentication. */
 export const slackCommandRoutes: FastifyPluginAsync<SlackCommandRoutesOptions> = async (
   app,
   options,

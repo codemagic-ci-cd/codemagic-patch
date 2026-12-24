@@ -1,11 +1,4 @@
-/**
- * Public prop shape for the `@codemagic/react-native-patch` Expo config plugin.
- *
- * Deployment keys differ per platform, so the plugin takes a separate config
- * block for iOS and Android. Each block is written verbatim into the native
- * config resource the SDK already reads at runtime (Info.plist / strings.xml);
- * see `withIosConfig` / `withAndroidConfig`.
- */
+/** Deployment keys differ by platform. Configure only the platforms the app builds. */
 export interface CodemagicPatchPlatformConfig {
   /** `CodemagicPatchDeploymentKey` — deployment identifier for manifest fetches. */
   deploymentKey: string;

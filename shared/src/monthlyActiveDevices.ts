@@ -1,9 +1,3 @@
-// The months `cmpatch` and `cmpatch-capacitor` list for
-// `GET /v1/metrics/deployments/:deploymentId/monthly-active-devices`, by the
-// dashboard's chart rule. Pure and non-throwing: the response is server data,
-// and a malformed value drops out instead of failing the command.
-
-/** The route lists the current UTC month and the eleven before it. */
 export const MONTHLY_ACTIVE_DEVICES_MONTHS = 12;
 
 export interface MonthlyActiveDevicesRow {
@@ -17,14 +11,7 @@ export interface MonthlyActiveDevicesRow {
 const MONTH = /^(\d{4})-(0[1-9]|1[0-2])$/;
 const DAY = /^(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
 
-/**
- * Newest first: from the month `data_through` falls in (or the newest listed
- * month, if later) back to the oldest listed month, at most 12. Every deployment
- * is counted daily, so a month in between with no entry had no Active devices
- * and is 0. Months before the oldest entry are left out: nothing says counting
- * had started. `first_day` is server-wide, so a late one marks a short month.
- * No rows before the server's first count (`data_through` not a date).
- */
+/** Zero-fill gaps between reported months. Earlier months may predate tracking. */
 export function monthlyActiveDevicesRows(response: unknown): MonthlyActiveDevicesRow[] {
   if (!isRecord(response)) return [];
   const through = parseDay(response.data_through);

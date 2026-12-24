@@ -1,10 +1,6 @@
 /**
- * Which server a `selfhost` command acts on, and where its key lives.
- *
- * The config maps a normalized server URL to an ssh target, but the two are
- * not interchangeable and the asymmetry is deliberate: the URL exists only
- * after an install succeeds, so anything written *during* an install — the key
- * file, the pending-install record — is keyed by the ssh host instead.
+ * Before installation succeeds there is no server URL. Key pending records and keys by SSH
+ * host.
  */
 
 import { join } from "node:path";
@@ -53,14 +49,8 @@ export type SelfhostTargetResolution =
   | { kind: "unpaired" };
 
 /**
- * The config key and key-file name for a host.
- *
- * `user@` is dropped on purpose: the key belongs to the machine, and a user
- * who first paired as `root@` and later as `ubuntu@` is talking to the same
- * server and should reuse the same key. Everything outside a conservative
- * character set becomes `-` because this value is also a filename — an IPv6
- * literal's colons and brackets would otherwise produce a path no Windows
- * filesystem accepts.
+ * Reuse the key across login names on the same host. Sanitize IPv6 literals for Windows
+ * filenames.
  */
 export function normalizeSshHost(sshTarget: string): string {
   const withoutUser = sshTarget.includes("@")
@@ -186,12 +176,8 @@ export function withSelfhostMapping(
 ): CliConfig {
   const key = selfhostMappingKey(serverUrl);
   const existing = config.selfhost?.[key];
-  // Merged over an existing entry of the same kind rather than replacing it:
-  // an entry may carry fields this CLI version does not know (written by a
-  // newer one), and re-pairing must not strip them. An entry of another kind
-  // describes a different server that happened to have this URL, so none of
-  // it carries over; nor does anything when the caller is rebuilding the
-  // entry from the provider (`--register`), where a stale field is wrong.
+  // Retain fields written by newer CLIs when re-pairing the same kind of server. Discard
+  // stale fields on a provider change or explicit registration.
   const merge =
     options.replace !== true &&
     existing !== undefined &&

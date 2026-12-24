@@ -1,22 +1,4 @@
-// Drill-down for one failure reason: code list → one code's detail.
-//
-// Both levels live in the same dialog rather than in a route of their own. The
-// drill-down is a lookup an operator performs while reading the metrics card,
-// so moving them to a separate page would cost them the card they were reading
-// and a navigation back to it, in exchange for nothing the dialog cannot hold.
-//
-// The second level pairs two aggregates with the raw feed on purpose: the bars
-// answer "what does this code usually look like", the feed answers "what
-// exactly happened". Neither substitutes for the other, and the bars are NOT
-// derived from the loaded feed pages — see model/metrics.ts FailureDistribution.
-//
-// Every list here pages on scroll rather than truncating, and there is exactly
-// one scroll region: the dialog body. Giving the lists boxes of their own would
-// nest a scrollbar inside a scrollbar as soon as the ten bars above them made
-// the dialog exceed its own height, and a reader who scrolled the wrong one
-// would conclude the list had ended.
-//
-// Shapes: PROTOCOL.md §Metric Event `Failed` Payload. Paging: api/hooks/metrics.ts.
+// Keep the drill-down in a dialog so closing it restores the reader's place in the chart.
 
 import { useEffect, useRef, useState } from "react";
 
@@ -113,16 +95,25 @@ function DialogBody({
   const codes = codesQuery.data ?? [];
   const shares = failureCodeShares(codes, reasonTotal);
 
-  if (view.kind === "detail") {
-    const selected = shares.find((share) => share.code === view.code);
+  // A reason whose failures carry no code, such as an iOS crash rollback, has
+  // one bucket; listing it alone only adds a click before the events.
+  const onlyNoCode = codes.length === 1 && codes[0].code === null;
+
+  if (view.kind === "detail" || onlyNoCode) {
+    const code = view.kind === "detail" ? view.code : null;
+    const selected = shares.find((share) => share.code === code);
 
     return (
       <CodeDetail
-        code={view.code}
+        code={code}
         count={selected?.count ?? 0}
-        onBack={() => {
-          setView({ kind: "codes" });
-        }}
+        onBack={
+          onlyNoCode
+            ? null
+            : () => {
+                setView({ kind: "codes" });
+              }
+        }
         reason={reason ?? ""}
         scope={scope}
         share={selected?.share ?? 0}
@@ -226,7 +217,8 @@ function CodeDetail({
 }: {
   code: string | null;
   count: number;
-  onBack: () => void;
+  /** Null when there is no code list to go back to. */
+  onBack: (() => void) | null;
   reason: string;
   scope: FailureScope;
   share: number;
@@ -241,22 +233,23 @@ function CodeDetail({
   // Both views share the dialog's one scroll region, so arriving here from a
   // code far down the list would otherwise open this view already scrolled
   // past its own heading.
-  const topRef = useRef<HTMLButtonElement>(null);
+  const topRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     topRef.current?.scrollIntoView({ block: "start" });
   }, []);
 
   return (
-    <div>
-      <button
-        ref={topRef}
-        type="button"
-        className="-ml-1 mb-2 flex items-center gap-1 rounded-sm bg-transparent px-1 py-1 text-[12px] text-fg-2 [transition:.12s] hover:text-fg"
-        onClick={onBack}
-      >
-        <Chevron back />
-        All error codes
-      </button>
+    <div ref={topRef}>
+      {onBack === null ? null : (
+        <button
+          type="button"
+          className="-ml-1 mb-2 flex items-center gap-1 rounded-sm bg-transparent px-1 py-1 text-[12px] text-fg-2 [transition:.12s] hover:text-fg"
+          onClick={onBack}
+        >
+          <Chevron back />
+          All error codes
+        </button>
+      )}
 
       <div className="flex items-baseline justify-between gap-3.5 border-b border-border pb-3">
         <span
@@ -288,7 +281,9 @@ function CodeDetail({
       ) : distribution.messages.length === 0 &&
         distribution.exitReasons.length === 0 ? (
         <p className="pt-3.5 text-[12.5px] text-fg-3">
-          These failures reported nothing beyond the code itself.
+          {code === null
+            ? "These failures reported no code, message or process exit."
+            : "These failures reported nothing beyond the code itself."}
         </p>
       ) : (
         <>
@@ -336,6 +331,10 @@ function CodeDetail({
             Retry loading events
           </Button>
         </div>
+      ) : events.length === 0 ? (
+        <p className="text-[12.5px] text-fg-3">
+          No events left to list. Individual events are kept for 8 days.
+        </p>
       ) : (
         <>
           <ul className="m-0 flex list-none flex-col p-0">
@@ -439,15 +438,7 @@ function EventRow({ event }: { event: FailureEvent }) {
   );
 }
 
-/**
- * Requests the next page once the end of a list comes within reach of the
- * viewport, and reserves the row the loading placeholder will occupy.
- *
- * An IntersectionObserver rather than a scroll handler because the element
- * that scrolls is the dialog body, several levels up and not this component's
- * to know about. The observer accounts for clipping by whatever ancestor
- * happens to scroll, so a list nested one level deeper keeps working.
- */
+/** Reserve space for the next page's loading indicator to avoid a layout shift. */
 function FetchMoreSentinel({
   ariaLabel,
   hasMore,

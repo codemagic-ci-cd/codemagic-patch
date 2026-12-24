@@ -1,19 +1,10 @@
-// Stat-tile literals (legacy `.stat` family). Used by metrics counters with a
-// coloured top strip. The strip (`.stat::after`, a pseudo-element painting
-// `var(--accent)`) cannot be a utility — it stays in app.css's component
-// keep-list as the `.stat-strip::after` rule, and STAT carries the
-// `stat-strip` marker plus `relative overflow-hidden` so it paints.
-//
-// `--accent` / `--accent-tint` are injected inline by the caller; the icon
-// reads them with the legacy blue fallbacks. Team Overview uses a plain card
-// without this strip.
+// The accent strip uses a pseudo-element styled in app.css.
 export const STAT =
   "stat-strip relative overflow-hidden rounded-lg border border-border bg-surface px-5 py-[18px] shadow-sm";
 
 export const STAT_TOP =
   "flex items-center gap-[9px] text-[14px] font-semibold text-fg-2";
 
-/** Icon-chip geometry (legacy `.stat__ico` minus its accent fill/color). */
 export const STAT_ICO_BASE =
   "grid size-[30px] place-items-center rounded-sm [&_svg]:size-[17px]";
 

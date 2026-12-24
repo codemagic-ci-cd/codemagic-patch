@@ -1,37 +1,8 @@
 // Adapted from codemagic-ci-cd/codemagic-patch@b41c6f556e13346ff9b666eb82490900672f1dd9
-// client/src/checkForUpdate.ts (Apache-2.0). Changes from upstream, documented in
-// specs/UPSTREAM-DIVERGENCE.md:
-// 1. `NativeCodemagicPatch` -> `CodemagicPatch` (../nativeCodemagicPatch), with the
-//    object-wrapped return shapes this package's native boundary uses (see
-//    specs/ARCHITECTURE.md § 4): `verifyJwtSignature()` returns `{ valid }`, not a bare
-//    boolean.
-// 2. `fetchManifest()`'s result is a real discriminated union at this package's native
-//    boundary (`ManifestFetchResult` in ../definitions), not upstream's flat
-//    status/source struct — a consequence of ADR-0001's divergence (Capacitor's bridge
-//    has no RN-codegen constraint against unions). This removes upstream's
-//    `result.source as "running-package" | "binary-version"` cast: the union already
-//    narrows correctly once `result.status === "ok"` is checked.
-// 3. `CodemagicPatchError`/`CodemagicPatchErrorCode` now come from ../definitions, not
-//    ./types — see specs/adr/0008-unified-error-taxonomy.md.
-// 4. A rejected `fetchManifest()` records `Failed(status=check, reason=network)`,
-//    once per distinct deployment key and failure code per process
-//    (`state.lastCheckFailureCode`, `state.lastCheckFailureDeploymentKey`).
-//    client/specs/metrics/Spec.md's `network` reason covers manifest fetches, but
-//    upstream's own checkForUpdate.ts records nothing there — see
-//    specs/CHANGELOG.md#e4--network-failure-reason-metrics.
-//
-// The release-age rule (`context.buildTime`, the two `isOlderThanBinary` checks in
-// `evaluateManifest`, `releasedAt` on the remote package) is ported from the same file
-// at the internal monorepo's commit a91334717c3e925095746946c6ce768bf36bb34a (CMP-176), with
-// one omission:
-// 5. Upstream's `logReleaseOlderThanBinary()` (a `console.debug` naming the skipped
-//    release, gated on React Native's `__DEV__`) is left out, for the reason sync.ts
-//    leaves out its `__DEV__` warning: Capacitor has no such build flag.
-//
-// The per-call deployment key (the `deploymentKey` argument and its validation, the
-// check's key on every event and on the remote package, the key-change warning, the
-// restamp and the stale-pending discard on an up-to-date check) is implemented here
-// independently of the React Native SDK's same change, with the same names.
+// client/src/checkForUpdate.ts (Apache-2.0). Release age checks from
+// a91334717c3e925095746946c6ce768bf36bb34a. Capacitor supports a discriminated manifest
+// result. Record rejected fetches against the resolved deployment key. See
+// specs/adr/0008-unified-error-taxonomy.md.
 
 import {
   CodemagicPatchError,
@@ -43,7 +14,14 @@ import CodemagicPatch from '../nativeCodemagicPatch';
 
 import { emitActiveIfDue, recordEvent } from './events';
 import { commonFailurePayload, networkFailurePayload, readDataString } from './failurePayload';
-import { isBinaryRevert, isNoOp, isOlderThanBinary, parseReleasedAt, selectTarget } from './manifest';
+import {
+  isBinaryRevert,
+  isNoOp,
+  isOlderThanBinary,
+  parseReleasedAt,
+  selectTarget,
+  type SelectedTarget,
+} from './manifest';
 import { parseManifestJson, parseStoreUpdateMetadata, type StoreUpdateMetadata } from './parser';
 import { computeRolloutHash } from './rollout';
 import { clearSuspendActivationTimer, ensureHydrated, queueRunningPackageReport, state } from './runtime';
@@ -109,40 +87,50 @@ async function discardStalePendingPackage(runningPackageHash: string): Promise<v
 
 /**
  * Moves the confirmed running package's metrics to the deployment that just served its
- * hash: its stored key becomes `deploymentKey` and `Active` is due again. `Applied` is
- * never resent, so a package still awaiting confirmation is left alone.
+ * hash: its stored key becomes `deploymentKey`, it takes `release`'s label and notes (labels
+ * are per deployment), and `Active` is due again. `Applied` is never resent, so a package
+ * still awaiting confirmation is left alone.
  */
-async function restampRunningPackage(deploymentKey: string): Promise<void> {
+async function restampRunningPackage(deploymentKey: string, release: SelectedTarget): Promise<void> {
   const running = state.runningPackage;
   if (!running || state.pendingPackage || state.pendingEmbeddedRevert || running.deploymentKey === deploymentKey) {
     return;
   }
+  const label = release.releaseLabel;
+  const releaseNotes = release.releaseNotes ?? null;
   try {
-    await CodemagicPatch.setPackageDeploymentKey({ packageHash: running.packageHash, deploymentKey });
+    await CodemagicPatch.setPackageDeploymentKey({
+      packageHash: running.packageHash,
+      deploymentKey,
+      label,
+      releaseNotes,
+    });
   } catch {
     return;
   }
   for (const runtimePackage of new Set([running, state.confirmedPackage])) {
     if (runtimePackage?.packageHash === running.packageHash) {
       runtimePackage.deploymentKey = deploymentKey;
+      runtimePackage.label = label;
+      runtimePackage.releaseNotes = releaseNotes;
       runtimePackage.lastActiveReportedAt = null;
     }
   }
   await emitActiveIfDue(running);
 }
 
-/** The manifest names the running package's hash: nothing to install under `deploymentKey`. */
-function settleUpToDateAtRunningPackage(deploymentKey: string): Promise<void> {
-  return queueRunningPackageReport(() => reconcile(deploymentKey));
+/** `release` names the running package's hash: nothing to install under `deploymentKey`. */
+function settleUpToDateAtRunningPackage(deploymentKey: string, release: SelectedTarget): Promise<void> {
+  return queueRunningPackageReport(() => reconcile(deploymentKey, release));
 }
 
-async function reconcile(deploymentKey: string): Promise<void> {
+async function reconcile(deploymentKey: string, release: SelectedTarget): Promise<void> {
   const running = state.runningPackage;
   if (!running) {
     return;
   }
   await discardStalePendingPackage(running.packageHash);
-  await restampRunningPackage(deploymentKey);
+  await restampRunningPackage(deploymentKey, release);
 }
 
 function createRemotePackageView(remotePackage: RuntimeRemotePackage, previouslyFailed: boolean): RemotePackage {
@@ -298,7 +286,8 @@ async function evaluateManifest(
   const runningHash = currentBundleHash(embeddedPackageHash);
 
   if (isNoOp(manifest, runningHash)) {
-    await settleUpToDateAtRunningPackage(deploymentKey);
+    // The root release; a null target returned above.
+    await settleUpToDateAtRunningPackage(deploymentKey, selectTarget(manifest, true)!);
     return upToDateResult();
   }
 
@@ -322,7 +311,7 @@ async function evaluateManifest(
   }
 
   if (target.isPreviousFallback && target.packageHash === runningHash) {
-    await settleUpToDateAtRunningPackage(deploymentKey);
+    await settleUpToDateAtRunningPackage(deploymentKey, target);
     return upToDateResult();
   }
 
@@ -354,10 +343,7 @@ async function evaluateManifest(
     releaseNotes: target.releaseNotes ?? null,
     isMandatory: target.isMandatory,
     fullBundleUrl: target.fullBundleUrl,
-    // PROTOCOL.md: responses on the fallback path MUST omit patch_url, and any
-    // patch_url present there is a protocol violation the client must ignore.
-    // Enforced here rather than trusted from the manifest, regardless of what a
-    // (possibly buggy) server actually sent — see specs/PROTOCOL-CONFORMANCE.md J5.
+    // Ignore any patch_url on a fallback response, even if a server includes one.
     patchUrl: source === 'binary-version' ? null : (target.patchUrl ?? null),
     fullBundleSize: target.fullBundleSize,
     patchSize: source === 'binary-version' ? null : (target.patchSize ?? null),
@@ -427,22 +413,8 @@ export async function checkForUpdate(deploymentKey?: string): Promise<UpdateChec
       throw error;
     }
 
-    // A rejected CodemagicPatch.fetchManifest() call — anything else thrown in
-    // this block already surfaced as its own CodemagicPatchError above and is
-    // handled by its own reason (missing_binary_version, signature_verification,
-    // invalid_manifest), not this one. client/specs/metrics/Spec.md's `network`
-    // reason is explicitly "Manifest fetch or artifact download failed", so a
-    // manifest-fetch failure gets the same reason downloadUpdate.ts already
-    // records for a download failure — read from the native rejection itself,
-    // before it's wrapped below, since that's where detail_code/detail_message
-    // (PROTOCOL.md § Metric Event `Failed` Payload) actually live.
-    // state.binaryVersion has no source until a manifest fetch actually resolves
-    // once (see applyNativeManifestContext below) — for a device where this is
-    // the first check of the process, or one stuck in a sustained outage, that
-    // may never have happened yet. Native attaches the key it resolved for this
-    // fetch and its binaryVersion onto the rejection for exactly this reason,
-    // under the same `data` channel as detail_code/detail_message; a blank key
-    // would make the server's required-field validation drop the event.
+    // Read network details before wrapping the native rejection. The first fetch can fail
+    // before JS knows the binary version or deployment key.
     const failedDeploymentKey = readDataString(error, 'deployment_key') ?? requestedDeploymentKey ?? '';
     const binaryVersion = readDataString(error, 'binary_version');
     const payload = networkFailurePayload(error);
@@ -452,16 +424,8 @@ export async function checkForUpdate(deploymentKey?: string): Promise<UpdateChec
     // ever actually missing for a `network` payload.
     const failureCode = payload.code ?? null;
 
-    // Code-review finding: a sustained outage (artifact origin and metrics API
-    // both unreachable, or the device simply offline) re-enters this catch
-    // block on every foreground sync, each with its own unique event_id
-    // (events.ts never collapses these), so an extended outage could fill the
-    // WAL's 100-event cap with near-identical reports of the same failure —
-    // oldest-first eviction (enforceEventQueueCap) would then push out genuinely
-    // distinct earlier events (Downloaded/Installed) first. Only the first
-    // occurrence of a given failure code under a given key is recorded; a change
-    // in code (a different failure mode), in key (another deployment), or a
-    // successful check in between (which resets both above) starts recording again.
+    // Collapse repeated check failures for the same deployment and code during sustained
+    // outages.
     if (state.lastCheckFailureCode !== failureCode || state.lastCheckFailureDeploymentKey !== failedDeploymentKey) {
       state.lastCheckFailureCode = failureCode;
       state.lastCheckFailureDeploymentKey = failedDeploymentKey;

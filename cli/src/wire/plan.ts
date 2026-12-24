@@ -1,10 +1,3 @@
-// The wiring plan: what this run would install, edit, run and leave to the
-// developer, computed before anything is touched. Discovery supplies the
-// observed facts; policy decides between already configured, an edit it can
-// make, and a manual instruction with the reason; a destination whose
-// current values point elsewhere is a decision the plan carries unresolved
-// until the developer (or an explicit flag) settles it.
-
 import path from "node:path";
 
 import type { NativePlatform } from "../projectAnalysis";
@@ -270,8 +263,6 @@ export function stepTitle(id: WireStep["id"], platform?: NativePlatform): string
   }
 }
 
-// --- SDK package -----------------------------------------------------------
-
 function planInstall(shape: ProjectShape, iosDependencyManager?: IosDependencyManager): {
   step: PlannedStep;
   /** Whether Patch.wrap can be generated once this run's install step has succeeded. */
@@ -360,8 +351,6 @@ function installCommand(manager: PackageManager, root: string): { command: strin
           };
   }
 }
-
-// --- Destinations ----------------------------------------------------------
 
 function renderDestinationLines(values: DestinationValues): string[] {
   return [
@@ -505,8 +494,6 @@ function expoUpdatesActive(shape: ProjectShape): boolean {
   return !(typeof updates === "object" && updates !== null && (updates as Record<string, unknown>).enabled === false);
 }
 
-// --- Native hooks ----------------------------------------------------------
-
 function hookStep(
   platform: NativePlatform,
   file: string,
@@ -544,8 +531,6 @@ function planNativeHook(platform: NativePlatform, facts: NativeHookFacts): Plann
   }
   return hookStep(platform, facts.file, facts.text, facts.result, manual);
 }
-
-// --- Build metadata step ---------------------------------------------------
 
 function planBuildStep(
   shape: ProjectShape,
@@ -641,8 +626,6 @@ function planBuildStep(
       );
   }
 }
-
-// --- JavaScript root -------------------------------------------------------
 
 const JS_ROOT_MOUNT_NOTES = [
   "Mounting the wrapped root acknowledges the running bundle as healthy and starts an update check.",
@@ -784,7 +767,7 @@ function planJsRoot(
   return steps;
 }
 
-// --- CocoaPods -------------------------------------------------------------
+// CocoaPods
 
 function planPodInstall(
   shape: ProjectShape,
@@ -811,8 +794,6 @@ function planPodInstall(
   const detail = `\`${command.join(" ")}\` in ${path.relative(shape.root, iosRoot) || "ios"}${why}`;
   return planStep("pod-install", "ios", { kind: "command", command, cwd: iosRoot, decision: "ask", detail }, detail, manual);
 }
-
-// --- Materialising writes --------------------------------------------------
 
 export type PlannedWrite = { file: string; before: string | null; after: string };
 

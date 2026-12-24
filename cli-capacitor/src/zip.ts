@@ -1,10 +1,5 @@
-// Adapted from cli/src/zip.ts (@codemagic/patch-cli 0.4.0). Two changes: the archive
-// is returned as bytes instead of being written to a temp file the caller reads
-// straight back — this CLI has no other consumer of the file — and an entry that
-// cannot be archived is a UsageError, like every other rejected --bundle-path.
-// Listing, normalization, compression level and the fixed timestamp are untouched,
-// so the same directory yields the same package hash from either CLI.
-// See cli-capacitor-tech-spec › Provenance.
+// Adapted from cli/src/zip.ts (0.4.0). Keep ordering, timestamps and compression identical
+// for reproducible hashes.
 
 import { promises as fs } from "node:fs";
 import path from "node:path";

@@ -3,73 +3,38 @@
 SELFHOST_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SELFHOST_REPO_ROOT="$(cd "${SELFHOST_SCRIPT_DIR}/../.." && pwd)"
 SELFHOST_COMPOSE_FILE="${SELFHOST_COMPOSE_FILE:-${SELFHOST_REPO_ROOT}/docker-compose.selfhost.yml}"
-# Optional operator overlay, merged after the base file (standard compose
-# override semantics). Lets deployments layer local tweaks — extra environment,
-# resource limits, a different server command — that every maintenance script
-# (install/backup/restore/upgrade) then honors consistently. Ignored when the
-# file does not exist.
+# Apply operator overrides last so maintenance commands use the same stack as installation.
 SELFHOST_COMPOSE_OVERRIDE_FILE="${SELFHOST_COMPOSE_OVERRIDE_FILE:-${SELFHOST_REPO_ROOT}/docker-compose.selfhost.override.yml}"
-# Mode overlays, selected per compose invocation by the SELFHOST_DATABASE_MODE /
-# SELFHOST_STORAGE_MODE flags in the env file (see selfhost_mode_from_env_file).
-# The base file carries neither the database nor the bundled MinIO: overlays
-# can add keys but never remove them, so the bundled pieces live in
-# compose.bundled-db.yml / compose.bundled-storage.yml.
+# Compose overlays can add services but cannot remove them. Keep bundled services out of the
+# base file.
 SELFHOST_COMPOSE_BUNDLED_DB_FILE="${SELFHOST_REPO_ROOT}/deploy/selfhost/compose.bundled-db.yml"
 SELFHOST_COMPOSE_EXTERNAL_DB_FILE="${SELFHOST_REPO_ROOT}/deploy/selfhost/compose.external-db.yml"
 SELFHOST_COMPOSE_BUNDLED_STORAGE_FILE="${SELFHOST_REPO_ROOT}/deploy/selfhost/compose.bundled-storage.yml"
 SELFHOST_COMPOSE_BUNDLED_STORAGE_CDN_ORIGIN_FILE="${SELFHOST_REPO_ROOT}/deploy/selfhost/compose.bundled-storage-cdn-origin.yml"
 SELFHOST_COMPOSE_STORAGE_S3_FILE="${SELFHOST_REPO_ROOT}/deploy/selfhost/compose.external-storage-s3.yml"
 SELFHOST_COMPOSE_STORAGE_GCS_FILE="${SELFHOST_REPO_ROOT}/deploy/selfhost/compose.external-storage-gcs.yml"
-# Plain-HTTP overlay, appended after the storage overlays when the env file
-# records SELFHOST_SCHEME=http (see selfhost_scheme_from_env_file). It only
-# adds to the caddy service, so it comes after every Caddyfile-selecting
-# overlay and before the operator override.
 SELFHOST_COMPOSE_HTTP_FILE="${SELFHOST_REPO_ROOT}/deploy/selfhost/compose.http.yml"
-# ngrok overlay, appended in the same position when the env file records
-# SELFHOST_SCHEME=ngrok: it swaps caddy's Caddyfile for the single-origin
-# Caddyfile.ngrok, publishes no port, and adds the ngrok agent.
 SELFHOST_COMPOSE_NGROK_FILE="${SELFHOST_REPO_ROOT}/deploy/selfhost/compose.ngrok.yml"
 # The agent image, for the throwaway container selfhost_ngrok_address starts
 # before the stack exists. compose.ngrok.yml pins the same reference; the
 # environment override exists for test harnesses.
 SELFHOST_NGROK_IMAGE="${SELFHOST_NGROK_IMAGE:-ngrok/ngrok:3.39.11-alpine@sha256:187e588f6c4efe3b29cd3eea9fcd768a1afa7342319e3cee9aeb5af6a9cf64fd}"
-# The stock Caddy image the caddy service runs (2.11.7, alpine, multi-arch
-# index digest). docker-compose.selfhost.yml's CODEMAGIC_PATCH_CADDY_IMAGE
-# default and docker-compose.dev.yml's dashboard pin the same reference;
-# compose-rendering.test.sh keeps them in step. install.sh writes it into a
-# new env file, where any other value is the operator's override.
+# Keep the pinned Caddy image consistent across the installer and Compose defaults.
 SELFHOST_CADDY_IMAGE="caddy:2-alpine@sha256:eb4d35b7452d1ab6171fbdbe8d9275b2301dad6dad92115d91e19fb9b24d510f"
 # The value installs wrote while caddy was built on the host from the source
 # tree (deploy/selfhost/Dockerfile.caddy, now gone). Nothing builds it any more
 # and no registry has it, so migrate_selfhost_caddy_image replaces it.
 SELFHOST_LEGACY_CADDY_IMAGE="codemagic-patch-caddy:selfhost"
-# GCS service-account key the gcs storage overlay bind-mounts into the server
-# container (gitignored). The overlay references the fixed repo-root path, so
-# like the operator override the file's presence is part of the deployment's
-# identity: backup/restore carry it alongside the env file. The environment
-# override exists for test harnesses that must not read or leak a real
-# checkout's key; deployments keep the default — the overlay's bind mount
-# does not follow the override.
+# Back up the GCS key with the deployment. Only tests can override its path because
+# the Compose overlay always mounts the default file.
 # shellcheck disable=SC2034  # consumed by the sourcing scripts (install/backup/restore/upgrade)
 SELFHOST_GCS_KEY_FILE="${SELFHOST_GCS_KEY_FILE:-${SELFHOST_REPO_ROOT}/gcs-service-account.json}"
 SELFHOST_ENV_FILE="${SELFHOST_ENV_FILE:-${SELFHOST_REPO_ROOT}/.env.selfhost}"
 SELFHOST_PROJECT_NAME="${SELFHOST_PROJECT_NAME:-codemagic-patch-selfhost}"
 SELFHOST_DEFAULT_TIMEOUT_SECONDS="${SELFHOST_TIMEOUT_SECONDS:-300}"
 
-# OAuth sign-in providers, in the order the scripts validate and write them.
-# Every provider <P> has <P>_OAUTH_CLIENT_ID, <P>_OAUTH_CLIENT_SECRET and the
-# derived <P>_OAUTH_ALLOWED_REDIRECT_URIS; the rest is per-provider data:
-#   SELFHOST_OAUTH_<P>_NAME            display name in messages
-#   SELFHOST_OAUTH_<P>_SECRET_NOUN     what the provider calls the secret
-#                                      ("consumer secret", "application secret")
-#   SELFHOST_OAUTH_<P>_SCOPES_DEFAULT  default for <P>_OAUTH_SCOPES; empty
-#                                      means the provider has no scopes key
-#   SELFHOST_OAUTH_<P>_OPTIONAL_KEYS   env keys written only when given
-# An install flag is its env key lowercased with '-' for '_'
-# (GITLAB_API_BASE_URL -> --gitlab-api-base-url); see selfhost_oauth_flag.
-# GitHub keeps two behaviours of its own in install.sh and
-# ensure_selfhost_oauth_env: it is the provider the installer prompts for,
-# and a GitHub id without a secret is a real legacy env-file shape.
+# Provider order determines validation and output order. Only GitHub supports legacy
+# installations with a client ID but no secret.
 SELFHOST_OAUTH_PROVIDERS="GITHUB BITBUCKET GITLAB"
 # shellcheck disable=SC2034  # read by name (${!var}) from the loops over SELFHOST_OAUTH_PROVIDERS
 {
@@ -147,11 +112,8 @@ require_selfhost_env_var() {
   fi
 }
 
-# Load the env file the same way docker compose's --env-file does: parse literal
-# KEY=VALUE lines, NOT shell `source`. Sourcing executes the file, so a value
-# with spaces, a `#`, or a `$(...)` substitution that compose accepts fine would
-# break every maintenance script (or run arbitrary code). This reads each line
-# literally instead, stripping one layer of matching surrounding quotes.
+# Parse dotenv values literally. Sourcing the file could execute operator-supplied text as
+# shell commands.
 load_selfhost_env() {
   require_env_file_selfhost
   local line key value
@@ -203,16 +165,7 @@ load_selfhost_env() {
   done <"$SELFHOST_ENV_FILE"
 }
 
-# A deployment whose env file sets SELFHOST_REQUIRE_COMPOSE_OVERRIDE=true was
-# installed with a compose override that changes what the stack runs (e.g. a
-# different server command). Losing that file must not silently boot the base
-# stack, so every compose invocation fails until the override is restored.
-# The caller's environment wins over the env file, letting an operator bypass
-# deliberately with SELFHOST_REQUIRE_COMPOSE_OVERRIDE=false. Snapshot that
-# value at source time: load_selfhost_env re-exports the env file's value
-# (usually true), which would otherwise overwrite the caller's bypass before
-# the guard ever checks it. Assign-if-unset so re-sourcing after a load keeps
-# the original snapshot.
+# Refuse to start without an override that the installed stack depends on.
 : "${SELFHOST_REQUIRE_COMPOSE_OVERRIDE_FROM_CALLER=${SELFHOST_REQUIRE_COMPOSE_OVERRIDE:-}}"
 
 selfhost_compose_override_required() {
@@ -226,17 +179,8 @@ selfhost_compose_override_required() {
       "$SELFHOST_ENV_FILE"
 }
 
-# Read a SELFHOST_*_MODE flag straight out of the env file (last assignment
-# wins, optional `export ` prefix, one layer of matching quotes stripped, same
-# as selfhost_compose_override_required). The env file is the SOLE authority —
-# never read the modes from exported shell variables: restore.sh calls
-# compose_selfhost before load_selfhost_env has run, and an ambient-environment
-# override would assemble the wrong stack against live data. Missing file or
-# missing flag prints nothing (callers default to bundled).
-# Reads one value straight out of the env FILE, parsed the way
-# load_selfhost_env and compose's dotenv parse it. Used where the file — not
-# the ambient environment — has to be the authority: mode flags, the delivery
-# adapter, and --repair-env's view of what is already configured.
+# Read the last value in the file so exported shell variables cannot silently change the
+# stack layout.
 selfhost_env_value_from_file() {
   local flag="$1"
   local line value
@@ -268,15 +212,7 @@ selfhost_mode_from_env_file() {
   selfhost_env_value_from_file "$1"
 }
 
-# The scheme the stack serves on, from the env FILE like the mode flags and
-# for the same reason: https (the default, and what an env file written
-# before the flag existed means — Caddy obtains certificates), http (plain
-# HTTP on port 80, no certificates; written by `install.sh --allow-http`), or
-# ngrok (one public https address from ngrok, no certificate on this machine
-# and no published port; written by `install.sh --ngrok`). Prints the raw
-# value; validate_selfhost_stack_shape rejects anything but those three words
-# before any compose invocation. URLs are built with selfhost_url_scheme, not
-# with this value.
+# The recorded scheme selects the overlay. ngrok still uses HTTPS for public URLs.
 selfhost_scheme_from_env_file() {
   local scheme
   scheme="$(selfhost_env_value_from_file SELFHOST_SCHEME)"
@@ -299,13 +235,8 @@ selfhost_env_file_has_key() {
   grep -Eq "^[[:space:]]*(export[[:space:]]+)?${flag}[[:space:]]*=" "$SELFHOST_ENV_FILE"
 }
 
-# Assembly-affecting validation only: what decides WHICH compose files are
-# selected, plus a selected overlay whose values would render a stack that
-# cannot boot. compose_selfhost runs this on every invocation — backup.sh,
-# restore.sh, and upgrade.sh included — so a check that merely describes a
-# misconfigured delivery adapter must not live here. Blocking a backup is a
-# price worth paying only for the wrong-stack-against-live-data class that the
-# SELFHOST_*_MODE rules exist to prevent.
+# Check only what is needed to select the Compose files. Maintenance must still work with
+# invalid delivery settings.
 validate_selfhost_stack_shape() {
   local storage_mode origin_mode origin_domain origin_secret scheme
   storage_mode="$(selfhost_mode_from_env_file SELFHOST_STORAGE_MODE)"
@@ -347,15 +278,7 @@ validate_selfhost_stack_shape() {
   # state rather than a config error.
 }
 
-# The delivery settings the server itself reads at startup. resolveRuntimeConfig
-# throws on either of these and main.ts turns that into exit 1, so an env file
-# carrying them cannot produce a running server — unlike the rest of
-# validate_selfhost_delivery_config, where the stack comes up and only the
-# operator's intent goes unmet. Every path that is about to recreate the server
-# checks this, next to the OAuth/SERVER_URL assertions that exist for the same
-# reason (upgrade.sh, restore.sh). backup.sh deliberately does not: it asserts
-# no boot-critical value at all, because its job is to work on a sick
-# deployment.
+# Validate the settings the server needs to boot before restarting it.
 validate_selfhost_delivery_bootable() {
   local delivery_adapter distribution_id
   local cloudfront_access_key cloudfront_secret_key
@@ -373,13 +296,8 @@ validate_selfhost_delivery_bootable() {
   fi
 }
 
-# The full install-time delivery judgement: bootability, plus the coherence
-# checks below that only install.sh makes. Those describe an operator intent
-# the running stack will not fulfil, not a stack that fails to run, so
-# compose_selfhost deliberately skips them — failing there would abort a backup
-# on a deployment that is otherwise perfectly backup-able (and abort it without
-# a message, since backup.sh reads `compose_selfhost ps` inside a command
-# substitution that discards stderr).
+# Reserve delivery consistency checks for installation so a broken configuration remains
+# repairable.
 validate_selfhost_delivery_config() {
   local storage_mode origin_mode delivery_adapter
   storage_mode="$(selfhost_mode_from_env_file SELFHOST_STORAGE_MODE)"
@@ -416,16 +334,7 @@ validate_selfhost_delivery_config() {
   fi
 }
 
-# Plain HTTP serves this machine alone, and that promise is a port binding:
-# the http overlay replaces the base file's port list with loopback ones
-# (`ports: !override`). Caddy's localhost site address is no boundary — it
-# matches the request's Host header, which any machine on the network can
-# send. Two things can quietly undo the binding after the overlay did its
-# job: the operator override, merged later, adding a plain `ports:` entry
-# (compose appends port lists, so `80:80` lands next to `127.0.0.1:80:80`),
-# and a compose release that does not know the `!override` tag and appends
-# instead of replacing. So the merged stack is rendered and refused when any
-# published port lacks host_ip 127.0.0.1. Takes the assembled -f arguments.
+# Validate the merged ports because a later override can expose a loopback-only HTTP stack.
 validate_selfhost_http_loopback_only() {
   local rendered published loopback
   # A rendering error is left to the real invocation, which reports it.
@@ -512,13 +421,8 @@ compose_selfhost() {
     esac
   fi
 
-  # Compose interpolation gives an exported shell variable precedence over
-  # --env-file, so a value still exported in the operator's shell would shadow
-  # the env file this deployment is validated against. The rotation slot is the
-  # one where that silently un-revokes a secret: deleting the line is supposed
-  # to stop the old origin header from being accepted. Blank it for this
-  # invocation only — the overlay's :- fallback then resolves it to the current
-  # secret, and a real rotation value in the env file is unaffected.
+  # Exported variables override --env-file in Compose. Clear stale values before applying
+  # the deployment settings.
   CLOUDFRONT_ORIGIN_VERIFY_SECRET_PREVIOUS="$(selfhost_mode_from_env_file CLOUDFRONT_ORIGIN_VERIFY_SECRET_PREVIOUS)" \
     docker compose \
     --project-name "$SELFHOST_PROJECT_NAME" \
@@ -641,12 +545,8 @@ wait_for_selfhost_http() {
   fail_selfhost "${label} did not become reachable at ${url}; check DNS, firewall, and Caddy certificate logs"
 }
 
-# ngrok hands an account an ephemeral address when nothing is holding its dev
-# domain: the first label carries the client IP, as in
-# 3c16-203-0-113-7.ngrok-free.app, and the next run is given a different one.
-# A dev domain's label is a slug (brave-otter-4821) and never has that shape.
-# Both kinds live under ngrok-free.app and ngrok-free.dev, so the base domain
-# says nothing about which one this is; the label is what separates them.
+# Stable and ephemeral ngrok addresses share suffixes. Only the first label distinguishes
+# them.
 selfhost_ngrok_address_is_ephemeral() {
   local label="${1#https://}"
   label="${label%%/*}"
@@ -655,22 +555,8 @@ selfhost_ngrok_address_is_ephemeral() {
     grep -Eq '^[0-9a-f]+(-(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){4}$'
 }
 
-# Prints the https:// address ngrok serves for NGROK_AUTHTOKEN's account, by
-# starting a throwaway agent and reading back the endpoint it reports. With no
-# argument that is usually the account's dev domain, which never changes, but
-# an account whose dev domain nothing is holding is given an ephemeral address
-# instead, and that one cannot carry an install, so it fails here (see
-# selfhost_ngrok_address_is_ephemeral above). A domain given as $1 — the
-# account's own dev domain, or one a paid plan has reserved — is requested with
-# --url instead, so a domain the account cannot serve also fails here, before
-# anything is installed. The address has to be known before the stack exists:
-# SERVER_URL, the download URL, and the OAuth callback the
-# provider must allow are all derived from it. The agent API (inside the
-# container) is asked first; the agent's JSON log is the fallback. The token
-# reaches the container by name (-e NGROK_AUTHTOKEN), never as a value on
-# argv. The failure messages are matched by the CLI: "rejected the
-# authtoken", "already online", "cannot serve", "ephemeral address", "did not
-# report an address", and "Docker".
+# Pass the token by environment name to keep it out of argv. The CLI classifies errors by
+# their wording.
 selfhost_ngrok_address() {
   local domain="${1:-}"
   # Names the caller's own flag in the ephemeral failure below: --domain
@@ -691,16 +577,7 @@ selfhost_ngrok_address() {
   fi
 
   export NGROK_AUTHTOKEN
-  # A lookup stopped part-way — Ctrl+C, a closed terminal, a TERM — must not
-  # leave the probe running: its agent would keep the address online, and the
-  # next lookup would find it busy (ERR_NGROK_334) because of it. These traps
-  # are the calling shell's, which is why this runs as its own process
-  # (ngrok-address.sh) or in a command substitution (install.sh); every way
-  # out below removes the probe and clears them. A kill no trap sees — SIGKILL,
-  # which the CLI sends when its own deadline passes, or a machine going down —
-  # is caught up with here instead: a probe an earlier lookup left behind is
-  # removed before a new one starts. (A lookup running at the same moment in
-  # another terminal loses its probe too, and fails; run it again.)
+  # A leftover agent holds the address and prevents the real stack from starting.
   local stale
   stale="$(docker ps -aq --filter "name=codemagic-patch-ngrok-probe-" 2>/dev/null || true)"
   if [ -n "$stale" ]; then
@@ -845,13 +722,7 @@ ensure_selfhost_oauth_env() {
     fail_selfhost "Neither GITHUB_OAUTH_CLIENT_ID, BITBUCKET_OAUTH_CLIENT_ID, nor GITLAB_OAUTH_CLIENT_ID is set in ${SELFHOST_ENV_FILE}. At least one OAuth sign-in provider is required. Create a GitHub OAuth App, a Bitbucket OAuth consumer, or a GitLab application and add its client id and secret to the env file, then rerun. Existing API tokens keep working."
   fi
 
-  # Per-provider config is all-or-nothing: the server refuses to boot with a
-  # client id and no secret. Callers run this preflight right before
-  # destructive steps (upgrade.sh recreates the stack, restore.sh wipes the
-  # data volumes), so a half-configured provider must fail here, not at boot.
-  # A GitHub id without a secret is a real legacy shape: the retired device
-  # flow needed no secret, so old env files and backups can carry it, and its
-  # message walks the operator through adding one.
+  # The server rejects partially configured OAuth providers.
   for provider in $SELFHOST_OAUTH_PROVIDERS; do
     id_var="${provider}_OAUTH_CLIENT_ID"
     secret_var="${provider}_OAUTH_CLIENT_SECRET"
@@ -905,12 +776,8 @@ set_selfhost_env_value() {
   local tmp
   tmp="$(mktemp "${SELFHOST_ENV_FILE}.XXXXXX")"
 
-  # The replacement line travels through the environment, never through
-  # `awk -v`: awk applies C-escape processing to -v values, so a secret
-  # containing a backslash would be silently altered (`\` dropped, `\n`
-  # expanded into a real newline) while every check before this write saw the
-  # intact value. ENVIRON hands the bytes over untouched. The key is a shell
-  # identifier literal in this codebase and stays a -v value.
+  # Pass the replacement through the environment because awk -v interprets backslash
+  # escapes.
   CMPATCH_ENV_LINE="${key}=${value}" awk -v key="$key" '
     BEGIN { replaced = 0; line = ENVIRON["CMPATCH_ENV_LINE"] }
     index($0, key "=") == 1 {
@@ -930,11 +797,7 @@ set_selfhost_env_value() {
   mv "$tmp" "$SELFHOST_ENV_FILE"
 }
 
-# The single-quoted variant, for the keys write_env_file writes single-quoted
-# (secrets, tokens, connection URLs). compose's dotenv parser expands $
-# sequences in an unquoted value — silently mangling a password containing $
-# while every script-side check still sees the intact value — so the quoting a
-# key was created with must be the quoting it is repaired with.
+# Keep secrets single-quoted so Compose cannot interpolate them.
 set_selfhost_env_literal() {
   local key="$1"
   local value="$2"
@@ -1021,14 +884,8 @@ selfhost_server_tag_at_head() {
     grep "^${SELFHOST_SERVER_TAG_PREFIX}" | head -n 1 || true
 }
 
-# SELFHOST_SOURCE_REVISION in the env file: the commit of this checkout the
-# stack last started from, written after every successful install and
-# upgrade, both of which start HEAD's image. upgrade.sh reads it only to
-# default its previous ref: a checkout that has not moved since has nothing to
-# roll back to, one moved to a new release just before the run takes the
-# reflog's previous entry. It guards nothing; what the database can run is
-# settled by the schema check below. Not a git checkout: nothing
-# to record.
+# Use the last successful checkout as a rollback hint. Only the schema check determines
+# database compatibility.
 record_selfhost_source_revision() {
   local revision
   [ -f "$SELFHOST_ENV_FILE" ] || return 0
@@ -1037,24 +894,8 @@ record_selfhost_source_revision() {
   set_selfhost_env_value SELFHOST_SOURCE_REVISION "$revision"
 }
 
-# --- schema check ---------------------------------------------------------------
-#
-# The server must not be older than the database: a server migrates the
-# database it meets at startup, and one that does not know a migration the
-# database already has runs code from before that migration against the
-# schema after it. The server that would run is the image an upgrade is about
-# to start, so the check is that image's own: `node dist/schemaCheck.js` reads
-# schema_migration with the server's own connection settings (DATABASE_URL,
-# DATABASE_SEARCH_PATH, SSL), compares it with the migrations the image ships,
-# and prints one JSON line ({"schemaVersion":1,"status":…,"unknown":[…],
-# "known":N,"applied":N,"server":"<version>"}) on stdout and a human message on
-# stderr. Its exit code is the answer:
-#   0  compatible: every applied migration is known, or the database is fresh
-#   3  the database has migrations the image does not know ("unknown")
-#   4  the database could not be reached
-#   2  usage
-# An image from before the check has no such file: node's own exit 1 with
-# "Cannot find module".
+# Check the target image against applied migrations before allowing a downgrade. An older
+# server may not understand the current schema.
 
 # Makes the server image <ref> available on this host, without touching the
 # stack: a plain `docker pull` (so the check's `compose run` neither pulls nor
@@ -1076,22 +917,8 @@ selfhost_fetch_server_image() {
   return 1
 }
 
-# Runs the schema check of the server image <ref> against this deployment's
-# database. Read-only: a one-off container (--no-deps: it starts nothing else,
-# so a stopped database is reported, not started; --rm: it leaves nothing
-# behind) of <ref>, which the exported CODEMAGIC_PATCH_SERVER_IMAGE puts in
-# place of the env file's image for this one run. The caller loads the env
-# file first, so the database settings are the deployment's even when the
-# operator's shell exports others (compose prefers those to --env-file), and
-# has the image on this host already (selfhost_fetch_server_image, or a
-# build). Sets SELFHOST_SCHEMA_UNKNOWN (the applied names the image does not know, space-separated),
-# SELFHOST_SCHEMA_APPLIED_COUNT, SELFHOST_SCHEMA_EXIT and SELFHOST_SCHEMA_ERROR
-# (the check's own message), and returns
-#   0  compatible
-#   3  the database has migrations the image does not know
-#   4  the database could not be reached
-#   5  the image predates the check
-#   1  anything else
+# Use the deployment's database settings without starting dependencies. Return 3 for unknown
+# migrations, 4 for an unreachable database and 5 for an image without schema checks.
 selfhost_schema_compat() {
   local ref="$1" output err_file status=0
   SELFHOST_SCHEMA_UNKNOWN=""
@@ -1161,14 +988,8 @@ selfhost_json_number_field() {
     sed -n "s/.*\"$2\"[[:space:]]*:[[:space:]]*\\([0-9][0-9]*\\).*/\\1/p"
 }
 
-# Resolves the published image for the server tag HEAD is at, into
-# SELFHOST_RESOLVED_SERVER_IMAGE (`image:version@sha256:…`). Which release to
-# run is the CLI's choice (or the operator's `git checkout`); this only
-# validates the one tag HEAD is at, with the CLI's cross-checks: the asset's
-# tag against the version, its revision against the tag's commit, its image
-# against the fixed repository. A prerelease tag is accepted, because the
-# operator checked it out on purpose. Fails (exits) on anything else, with a
-# 404 told apart from not reaching GitHub at all.
+# Verify the asset against the checked-out tag, commit and expected image repository before
+# trusting its digest.
 resolve_server_image_for_head() {
   local tag version url asset http_code curl_status=0 schema image asset_tag digest revision commit
   SELFHOST_RESOLVED_SERVER_IMAGE=""

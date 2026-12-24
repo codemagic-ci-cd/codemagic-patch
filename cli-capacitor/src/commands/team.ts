@@ -1,7 +1,4 @@
-// team list | show — cli/src/commands/team.ts (@codemagic/patch-cli 0.7.0): the teams
-// this account can see, as `GET /v1/teams` and `GET /v1/teams/:teamId` report them, so a
-// user can find the name or id to pass as --team. They only read: teams are created and
-// managed in the dashboard. See cli-capacitor-tech-spec › Provenance.
+// Ported from cli/src/commands/team.ts (0.7.0).
 
 import { authenticatedRequest } from "../authenticatedRequest";
 import {

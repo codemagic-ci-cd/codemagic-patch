@@ -52,7 +52,6 @@ export async function sync(
   try {
     return { status: await runUpdateCycle(options, onProgress), failure: null };
   } catch (error) {
-    // sync() does not throw — returns "error" status (Spec §Error Handling)
     const failure = toSyncFailure(error);
     state.lastSyncStatus = "error";
     state.lastSyncError = failure.message;
@@ -67,7 +66,6 @@ async function runUpdateCycle(
   options?: SyncOptions,
   onProgress?: (progress: DownloadProgress) => void,
 ): Promise<SyncStatus> {
-  // sync() internally calls notifyAppReady() at the start (Spec §notifyAppReady Usage)
   await notifyAppReady();
 
   const updateCheck = await checkForUpdate(options?.deploymentKey);

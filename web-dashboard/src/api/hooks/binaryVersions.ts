@@ -17,7 +17,6 @@ import { binaryVersionKeys, releaseKeys } from "./releases";
 
 export { binaryVersionKeys };
 
-/** `GET /v1/deployments/:deploymentId/binary-versions` (`release.view`). */
 export function useBinaryVersions(deploymentId: string) {
   const query = useQuery({
     queryKey: binaryVersionKeys.list(deploymentId),
@@ -69,7 +68,6 @@ export interface BinaryVersionRemoveVariables {
   previewToken?: string;
 }
 
-/** `DELETE /v1/deployments/:deploymentId/binary-versions/:binaryVersion` (`release.deploy`). */
 export function useRemoveBinaryVersion() {
   const queryClient = useQueryClient();
   return useMutation({

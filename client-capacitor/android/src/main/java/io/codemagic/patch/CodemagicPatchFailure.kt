@@ -1,10 +1,6 @@
 // Adapted from codemagic-ci-cd/codemagic-patch@f22294f7c2599b79979b8620e5cb6db4bf3bdf0a
 // client/android/src/main/java/io/codemagic/patch/CodemagicPatchFailure.kt (Apache-2.0).
-// Phase 3 ported only the crash-loop launch-attempt budget and the ApplicationExitInfo
-// capture; the HTTP-failure detail-code/message plumbing below is added now that
-// fetchManifest()/downloadUpdate() (Phase 4) actually produce HTTP failures to classify.
-// The configurable budget (DEFAULT_MAX_LAUNCH_ATTEMPTS/MAX_LAUNCH_ATTEMPTS_KEY) follows
-// codemagic-ci-cd/codemagic-patch@b41c6f556e13346ff9b666eb82490900672f1dd9 (client v0.5.0).
+// Launch budget from b41c6f556e13346ff9b666eb82490900672f1dd9.
 package io.codemagic.patch
 
 import android.app.ActivityManager
@@ -89,22 +85,8 @@ internal object CodemagicPatchFailure {
     }
 
     /**
-     * The origin's own words for a failed request, relayed rather than invented.
-     *
-     * OTA artifacts and manifests are served by object storage or a CDN, never by the
-     * API server, and those answer a non-2xx with an error document naming what went
-     * wrong — `NoSuchKey` for an artifact that was never uploaded, `AccessDenied` for a
-     * bucket policy, `SignatureDoesNotMatch` for signing. That distinction is the whole
-     * diagnostic value of a 403 or 404, and it is something only the origin can say.
-     *
-     * Only `<Code>` and `<Message>` are taken, because the same document also carries
-     * `<Key>` and `<Resource>`, which embed the deployment key and package hash. Fields
-     * that merely vary per request (`<RequestId>`, `<HostId>`) are excluded only
-     * because nothing reads them — `code` is the aggregation key, so a message unique
-     * per occurrence would cost nothing.
-     *
-     * Returns an empty string when the body yields neither tag — a CDN's HTML error
-     * page, say. The SDK does not compose a stand-in.
+     * Preserve the origin's diagnostic text. Object storage and CDNs can return different
+     * errors for the same status.
      */
     fun storageErrorMessage(body: String?): String {
         if (body.isNullOrBlank()) {
@@ -169,17 +151,7 @@ internal object CodemagicPatchFailure {
     }
 
     /**
-     * Why this app's previous process ended, or null when the platform cannot say
-     * (Android 10 and older, or no record yet).
-     *
-     * `getHistoricalProcessExitReasons` is a fact lookup rather than an inference,
-     * which is what makes it worth carrying on every boot snapshot: it is the only
-     * way to tell a launch that crashed apart from one the OS reclaimed under memory
-     * pressure. Only the most recent record is read — older ones describe launches
-     * the current boot cannot be about.
-     *
-     * Best-effort throughout: the reason is diagnostic context, so any failure to
-     * obtain it degrades to null rather than disturbing boot.
+     * Android exposes the previous exit reason starting with API 30. Records may be missing.
      */
     fun previousProcessExitReason(context: Context): String? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {

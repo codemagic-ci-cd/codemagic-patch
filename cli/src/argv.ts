@@ -1,21 +1,10 @@
-// Reading raw argv, for the few decisions that must be made before the parser
-// runs — which defaults to load, whether a flag is missing, what the user
-// already told us. Both forms the parser accepts are handled here, so a
-// pre-parse decision can never disagree with the parse itself.
-
 export function hasOption(argv: string[], option: string): boolean {
   return argv.some((arg) => arg === option || arg.startsWith(`${option}=`));
 }
 
 /**
- * A boolean flag's presence, honouring the `--flag=false` form the parser
- * accepts (see the boolean branch of `parseFlags`).
- *
- * `hasOption` answers "was this spelled at all", which is the wrong question for
- * a boolean gate: `--yes=false` and `--non-interactive=false` parse to `false`,
- * so treating them as present would make a pre-parse gate disagree with the
- * command it is gating. Any other value is a parse error, so it is left to the
- * parser to report rather than being second-guessed here.
+ * A preflight check must treat `--flag=false` as disabled, just as the parser does. Leave
+ * invalid values to the parser.
  */
 export function hasBooleanOption(argv: string[], option: string): boolean {
   return argv.some(
@@ -73,7 +62,7 @@ export function withoutOption(
 
     if (arg === option) {
       const value = argv[index + 1];
-      // Mirrors readOptionValue: a following `--…` is the next flag, not a value.
+      // A following flag cannot supply a value.
       if (value !== undefined && !value.startsWith("--")) {
         index += 1;
       }
@@ -144,7 +133,7 @@ export function redactSecretFlags(args: readonly string[]): string[] {
 
     redacted.push(arg);
     const value = args[index + 1];
-    // Mirrors readOptionValue: a following `--…` is the next flag, not a value.
+    // A following flag cannot supply a value.
     if (value !== undefined && !value.startsWith("--")) {
       redacted.push(REDACTED_VALUE);
       index += 1;

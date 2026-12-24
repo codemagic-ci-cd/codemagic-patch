@@ -1,14 +1,5 @@
-// The iOS native project as doctor reads it: the `App` target of
-// `<ios>/App/App.xcodeproj` (the layout Capacitor generates, `loadIOSConfig` in
-// @capacitor/cli), the `CodemagicPatch*` Info.plist keys the SDK prefers over
-// capacitor.config, and the app's marketing version. Static: Xcode never runs and an
-// xcconfig is never evaluated, so a value only the build knows is unresolved.
-//
-// Target and version resolution follow `discoverIosTargets` (cli/src/doctor/iosTargets.ts)
-// and `detectIosTargetBinaryVersion` (cli/src/targetBinaryVersion.ts) of
-// @codemagic/patch-cli 0.6.0, narrowed to Capacitor's fixed project: there is no target
-// selector, so the application target named `App` (or the only one) is used, and
-// several Info.plist files across its build configurations leave it unresolved.
+// Capacitor normally targets App. Multiple build-specific property lists make the result
+// ambiguous.
 
 import { lstat } from "node:fs/promises";
 import { join, resolve } from "node:path";

@@ -1,27 +1,12 @@
-// Portal-rendered modal dialog implementing the accessibility contract:
-// a REAL focus trap (Tab/Shift+Tab cycle inside the dialog plus document-level
-// focus recapture), focus moves into the dialog on open and RESTORES to the
-// opener on close, Esc closes unless `disableEscapeClose` (the show-once
-// secret modal), and body scroll is locked while open. There is deliberately
-// no auto-focus on the first control: by default focus lands on the dialog
-// container itself so destructive confirm buttons are never default-focused
-// (ConfirmDialog relies on this); pass `initialFocusRef` where the caller wants
-// a specific control focused (e.g. the show-once modal's copy button).
-// Stacked modals (e.g. the show-once PAT modal opened from the members modal)
-// are supported via a module-level stack: only the top-most dialog handles
-// Esc/Tab/recapture, and the scroll lock is reference-counted.
+// Focus the dialog by default to avoid activating a destructive action. Only the top dialog
+// traps focus.
 
 import { useEffect, useId, useRef } from "react";
 import { createPortal } from "react-dom";
 import type { ReactNode, RefObject } from "react";
 
-/** Tint of the icon tile; ports the legacy .modal__ico modifiers. */
 export type ModalTone = "default" | "danger" | "warn" | "green";
 
-// Icon-tile literals (legacy `.modal__ico`). Dialog headers no longer render
-// the tile (the brand pass dropped icons beside headings); the literals stay
-// for the one screen that draws the tile as page art (CallbackPage's
-// sign-in-failed state).
 export const MODAL_ICON =
   "grid size-[42px] flex-none place-items-center rounded-[12px] [&_svg]:size-[21px]";
 

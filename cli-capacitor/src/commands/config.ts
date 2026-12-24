@@ -1,10 +1,4 @@
-// `config list | set | unset`: the default server of the user config file
-// (../userConfig.ts). It is cli/src/commands/localConfig.ts › executeConfigCommand
-// (@codemagic/patch-cli 0.4.0) narrowed and respelled. Narrowed to `server-url`, the one
-// default this CLI reads — `team` and `team-id` would be stored here and used nowhere —
-// which also leaves `config get` with nothing `list` does not show. Respelled with a
-// flag where `cmpatch` takes `<key> <value>`: no command of this CLI takes positional
-// arguments. See cli-capacitor-tech-spec › R33.
+// Adapted from cli/src/commands/localConfig.ts. Only the server default is shared.
 
 import { assertHttpUrl, SERVER_URL_ENV } from "../api";
 import { CLI_NAME } from "../branding";

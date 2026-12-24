@@ -1,11 +1,5 @@
-// Classic (non-module) script loaded in <head> on purpose, for two jobs that
-// cannot wait for the deferred stats.js module:
-//
-// 1. Restore the visitor's stored theme before the first paint, so a stored
-//    choice does not flash the other theme.
-// 2. Notice when the module never runs at all (a blocked script, a copy opened
-//    from file://, a broken deploy): after ten seconds without the module's
-//    `data-state` stamp, the page says so instead of showing "loading…" forever.
+// Run before first paint to restore the theme and start the watchdog even if the module
+// fails to load.
 (function boot() {
   try {
     var stored = window.localStorage.getItem("patch-stats.theme");

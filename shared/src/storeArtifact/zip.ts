@@ -1,7 +1,5 @@
-// yauzl owns ZIP/ZIP64 decoding and inflation, and with them what counts as a
-// well-formed archive: where the end record sits, multi-disk archives,
-// encrypted entries and compression methods. This adapter adds the store
-// reader's rules: UTF-8 names, duplicate names, entry types, CRC and size limits.
+// Let yauzl validate ZIP structure. Enforce store-specific name, entry type, CRC and size
+// rules here.
 
 import { createHash } from "node:crypto";
 import { once } from "node:events";

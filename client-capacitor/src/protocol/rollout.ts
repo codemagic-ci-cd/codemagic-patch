@@ -106,10 +106,6 @@ function toHex(n: number): string {
   return Array.from({ length: 4 }, (_, i) => ((n >>> (i * 8)) & 0xff).toString(16).padStart(2, '0')).join('');
 }
 
-// ---------------------------------------------------------------------------
-// Rollout hash
-// ---------------------------------------------------------------------------
-
 /**
  * Deterministic rollout hash: md5(deviceId + "-" + releaseLabel) % 100.
  * Same input always produces the same bucket (0-99).

@@ -1,13 +1,5 @@
 import Foundation
 
-/**
- Download-failure reporting shared by the boot-state and download paths.
-
- The HTTP status travels to JS separately from the promise's reject code: the
- reject code is the SDK's public `CodemagicPatchError` value space and must stay
- stable for host apps, while this channel carries the detail that ends up in
- `attributes.payload`. See PROTOCOL.md §Metric Event `Failed` Payload.
- */
 enum CodemagicPatchFailure {
   /**
    Consecutive launches a pending package may boot without `notifyAppReady()`
@@ -93,23 +85,8 @@ enum CodemagicPatchFailure {
   private static let errorBodyMaxBytes = 4096
 
   /**
-   The origin's own words for a failed download, relayed rather than invented.
-
-   OTA artifacts are served by object storage or a CDN, never by the API
-   server, and those answer a non-2xx with an error document naming what went
-   wrong — `NoSuchKey` for an artifact that was never uploaded, `AccessDenied`
-   for a bucket policy, `SignatureDoesNotMatch` for signing. That distinction is
-   the whole diagnostic value of a 403 or 404, and it is something only the
-   origin can say.
-
-   Only `<Code>` and `<Message>` are taken, because the same document also
-   carries `<Key>` and `<Resource>`, which embed the deployment key and package
-   hash. Fields that merely vary per request (`<RequestId>`, `<HostId>`) are
-   excluded only because nothing reads them — `code` is the aggregation key, so
-   a message unique per occurrence would cost nothing.
-
-   Returns an empty string when the body yields neither tag — a CDN's HTML
-   error page, say. The SDK does not compose a stand-in.
+   * Preserve the origin's error text because CDNs and storage providers can return different
+   * errors for the same status.
    */
   static func storageErrorMessage(_ body: String?) -> String {
     guard let body = body, !body.isEmpty else {

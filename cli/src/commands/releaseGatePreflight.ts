@@ -46,18 +46,7 @@ export function extractDeploymentGateSnapshot(
   };
 }
 
-/**
- * Checks deployment release guardrails before expensive local bundling or
- * archiving. The server remains the authoritative gate: if the deployment
- * metadata or caller identity cannot be read (older server, offline dry-run,
- * missing fields), preflight silently lets execution continue.
- *
- * - Live runs (`dryRun: false`): throws the exact 403 `HttpProblemError` the
- *   server would return so the user fails in <1s instead of after bundling.
- * - Dry runs (`dryRun: true`): never blocks local bundle verification; instead
- *   emits an early warning via `onDryRunWarning` and returns `warnings` to be
- *   carried in both table output and `--format json`.
- */
+/** Fail early before bundling when possible. The server still enforces release policy. */
 export async function checkReleaseCreateGatePreflight(input: {
   deployment: DeploymentGateSnapshot | null;
   deploymentId: string;

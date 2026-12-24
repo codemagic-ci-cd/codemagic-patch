@@ -25,13 +25,8 @@ import {
  */
 export type Progress = {
   /**
-   * Replaces the *animating* line of the step in flight without settling it —
-   * the one write that deliberately does not close the current step. Used to
-   * keep a minutes-long remote build visibly alive by showing its last raw
-   * output line, so the run never looks hung between two milestones. The step
-   * still settles into its own `write` label, so the scrollback keeps the
-   * milestone history and not a random build line. A no-op on the plain-line
-   * renderers, where per-line churn would be noise in a log.
+   * Show live build output only on the spinner. Keep the original milestone in scrollback
+   * and plain logs.
    */
   detail: (message: string) => void;
   /**
@@ -58,18 +53,7 @@ export type IntroMode = "at-first-step" | "at-start" | "inherited";
 export type ProgressOptions = {
   /** Completed diagnostic work is not necessarily a successful check. */
   neutralSteps?: boolean;
-  /**
-   * When the step tree's opening bracket is drawn. `"at-first-step"` (the
-   * default) draws it with the first step, so a command that reports no
-   * progress leaves no stray bracket behind. `"at-start"` draws it on
-   * construction, for a command that asks questions before its first step:
-   * the wizard's opening notice and its ssh questions belong inside the tree,
-   * not above a bracket that appears once they are answered. `"inherited"`
-   * never draws one, nor the closing bracket: the caller was handed a tree
-   * another flow opened — `cmpatch init` handing off to the install wizard —
-   * and its steps continue that tree, with `stop` and `fail` landing as a
-   * line on it rather than closing it under the flow that owns it.
-   */
+  /** Defer the opening bracket so commands with no steps leave no empty progress tree. */
   intro?: IntroMode;
   /** Prefixes the plain-line renderer so CI logs stay greppable. */
   label: string;
@@ -84,42 +68,9 @@ export type ProgressOptions = {
 };
 
 /**
- * "The user asked to stop the wait in flight" — the one place that decides
- * what Ctrl+C means while a step is animating.
- *
- * A long wait that says "Ctrl+C to stop waiting" cannot get that from
- * `process.on("SIGINT")` alone. clack's spinner calls `block()` (@clack/core
- * 1.4.3), which puts stdin in raw mode and installs its own keypress handler;
- * in raw mode the tty never generates SIGINT, and that handler answers the
- * cancel keys — Ctrl+C and Escape, per `settings.aliases` — with
- * `process.exit(0)`. So in a real terminal every SIGINT hook the wizard
- * installs is dead code, and the run dies mid-wizard with a success code, no
- * summary and no sign-in.
- *
- * @clack/prompts 1.7.0 exposes no hook for that path: the spinner's `onCancel`
- * and `signal` options only cover SIGINT/SIGTERM/abort, and its `exit`
- * listener runs when the process is already leaving. The exit call itself is
- * the only seam, so while a step is animating *and* someone is listening, this
- * module lends `process.exit` a wrapper that reads clack's cancel exit as the
- * interrupt it stands for and routes it here instead of leaving.
- *
- * The wrapper is installed only for that window. With nobody registered —
- * neither a wait nor a cleanup hook (below) — nothing is intercepted and the
- * cancel key still ends the process exactly as before, which is what a step
- * with nothing to abandon and nothing to say should do.
- *
- * One press is all clack offers: its keypress handler expected to be leaving,
- * so it does not listen again afterwards, and the next step's spinner is what
- * re-arms it. A wait that is told to stop therefore has to actually stop.
- *
- * Delivery is innermost-first and to one handler only. Handlers nest — a run
- * can hold a hook for a whole phase and a second one for the wait inside it —
- * and "stop" means the thing the user is looking at, not everything that
- * happens to be listening. The phase's hook is what the next press finds, once
- * the wait it covered has let go.
- *
- * Returns the disposer; a caller that keeps it registered past its own wait
- * would abandon someone else's.
+ * Clack handles Ctrl+C and Escape in raw mode by calling process.exit(0) without SIGINT.
+ * Intercept that exit only while a spinner has a listener. The innermost wait gets the first
+ * chance to cancel.
  */
 export function onInterrupt(handler: () => void): () => void {
   const listener = () => {
@@ -138,27 +89,9 @@ export function onInterrupt(handler: () => void): () => void {
 }
 
 /**
- * "The user asked to leave; tidy up on the way out" — the other thing an
- * interrupt can mean, for a run with nothing to abandon but something to say
- * or remove before it goes: a remote build whose log has to be closed and
- * named, a staged backup that must not be left in the server's /tmp, a
- * sign-in whose recovery command is the only thing the user has to go on.
- *
- * Node's default disposition ends the process without unwinding the async
- * stack, so a try/finally alone cannot keep a promise like these; and under an
- * animating step there is no signal at all, only clack's exit (see above).
- * Both paths arrive here, and both end the same way: every animating step is
- * settled, the hooks run innermost first — each awaited, a failure in one
- * never stopping the next — and the process exits with the conventional
- * status for the signal, 130 for SIGINT and 143 for SIGTERM.
- *
- * A wait registered with `onInterrupt` takes precedence: while one is live,
- * a press means "stop waiting" and the run continues, hooks untouched. They
- * are what the press finds once no wait is listening.
- *
- * Returns the disposer; a hook is for the duration of the thing it cleans up
- * after, and one left registered would run for an interrupt that has nothing
- * to do with it.
+ * Signals can bypass async finally blocks. When no wait consumes the interrupt, run cleanup
+ * hooks inside out before exiting with the signal's status. Dispose each hook when its
+ * operation ends.
  */
 export function onInterruptCleanup(action: () => Promise<void>): () => void {
   const hook = async () => {
@@ -240,15 +173,8 @@ function leaveAfterCleanup(code: number): void {
 }
 
 /**
- * Keeps one listener per signal for as long as anyone is registered.
- *
- * Kept beside the intercept rather than replaced by it: whenever stdin is not
- * a raw-mode tty — a pipe, a CI runner, an embedder — the signal is real and
- * arrives here. One shared listener rather than one per handler, so a signal
- * and a keypress reach the same handler. SIGTERM is only listened for on
- * behalf of the cleanup hooks: a wait has never claimed it, and a `kill` that
- * finds nothing to clean up after should still end the process the default
- * way.
+ * Outside raw mode real signals still need a listener. Share one per signal across nested
+ * operations.
  */
 function syncSignalListeners(): void {
   sigintListener = syncSignalListener("SIGINT", anyoneListening(), sigintListener);
@@ -346,14 +272,7 @@ export function createProgress({
     writeLine(stderr, `${label}: warning: ${message}`);
 
   if (!isInteractiveWritable(stderr)) {
-    // Plain lines, one per step, for every stream that cannot drive a
-    // spinner: a pipe or a CI log (`isTTY` false), and an injected
-    // interactive-but-not-a-real-stream writer (tests, embedders). Steps are
-    // written on purpose — a minutes-long `local-eval` build or a
-    // `release-react` bundle in a CI log looks hung without them — and only
-    // steps: `detail` repaints a spinner line that does not exist here and
-    // would stream a build's every raw line, so it stays silent. Nothing here
-    // ever touches stdout, which stays the machine-readable result.
+    // Pipes and injected streams may lack the terminal controls required by a spinner.
     const step = (message: string) => {
       writeLine(stderr, `${label}: ${message}`);
     };
@@ -397,12 +316,8 @@ export function createProgress({
 const SPINNER_CHROME_COLUMNS = 3 + 1 + 9 + 2;
 
 /**
- * Trims a spinner line so the whole drawn row — frame, message, timer — fits
- * the terminal's current width. clack (1.7.0) counts the rows a line takes
- * from the bare message, not from what it draws, so a message that fits on
- * its own but wraps once decorated is erased one row short and every frame
- * leaves a copy of itself behind (bombshell-dev/clack#132). Read on each call
- * rather than once: the terminal can be resized during a long wait.
+ * Reserve space for the frame and timer on each redraw. Clack counts only the message, so a
+ * wrapped row can leave stale frames after a resize.
  */
 export function fitSpinnerLine(
   message: string,

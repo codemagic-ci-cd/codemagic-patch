@@ -1,19 +1,3 @@
-// Failure-reason breakdown rows (Update outcomes card, release MetricsPanel).
-// Derivation via model/metrics.ts failureReasonShares — no math re-derived
-// here. Renders nothing when no failures were reported, so callers only gate
-// their own heading/divider chrome.
-//
-// A reason row is a coarse bucket ("Network error, 78"). Clicking one opens
-// FailureDetailDialog, which drills into the `payload.code` breakdown defined
-// by PROTOCOL.md §Metric Event `Failed` Payload. The drill-down lives in a
-// dialog rather than inline because it is two levels deep and pages on scroll:
-// nesting that inside a summary card would push the rest of the card off
-// screen every time a reader glanced at one reason.
-//
-// Only reasons that actually reported detail are clickable. A reason every
-// device reported without a payload has nothing behind it, and a row that
-// opens a dialog saying so is worse than a row that does not invite the click.
-
 import { formatCount } from "../../model/format";
 import { failureReasonShares } from "../../model/metrics";
 import type { ReleaseMetrics } from "../../model/metrics";
@@ -39,7 +23,7 @@ export function FailureReasonList({
   return (
     <div className="flex flex-col gap-3">
       {shares.map((share) => {
-        const clickable = onOpenReason !== undefined && share.hasDetail;
+        const clickable = onOpenReason !== undefined;
 
         const summary = (
           <>

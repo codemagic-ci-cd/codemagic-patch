@@ -1,18 +1,6 @@
-// Ported near-verbatim from codemagic-ci-cd/codemagic-patch@b41c6f556e13346ff9b666eb82490900672f1dd9
-// client/src/version.ts (Apache-2.0). No changes — this module has no React Native or
-// Capacitor dependency and no protocol-error coupling, so it needed none.
-//
-// Binary-version precedence comparison for the store-update hint.
-//
-// `binary_version` tokens are path-safe strings, not required to be semver.
-// To surface a store-update hint *only when a strictly higher binary version
-// exists*, we compare any consistent numeric-dotted
-// scheme (semver, `MAJOR.MINOR`, calver such as `2024.06`) by parsing each
-// dot-separated segment as a number. Genuinely opaque tokens (`latest`,
-// hashes, malformed forms) are incomparable and never trigger a hint.
-//
-// This algorithm must be mirrored on whatever server implementation this client talks
-// to — see PROTOCOL.md § Version Comparison in the upstream repository.
+// Adapted from codemagic-ci-cd/codemagic-patch@b41c6f556e13346ff9b666eb82490900672f1dd9
+// client/src/version.ts (Apache-2.0). Keep precedence consistent with the server. Opaque
+// tokens cannot trigger an update hint.
 
 // A token is comparable iff it is a numeric-dotted release with optional
 // semver-style prerelease and build identifiers. Leading zeros are allowed in
@@ -32,7 +20,7 @@ function parseVersion(value: string): ParsedVersion | null {
     return null;
   }
 
-  // Build metadata never affects precedence (semver §10).
+  // Build metadata does not affect precedence.
   const withoutBuild = value.split('+', 1)[0] ?? '';
 
   // `main` is purely numeric-dotted, so the first `-` unambiguously starts the
@@ -76,10 +64,8 @@ function compareRelease(left: string[], right: string[]): number {
 
 const NUMERIC_IDENTIFIER_PATTERN = /^\d+$/;
 
-// Semver §11 prerelease precedence: a version with a prerelease is lower than
-// one without; identifiers are compared numerically when both are numeric,
-// otherwise lexically; numeric identifiers rank below alphanumeric ones; a
-// longer identifier set wins when all preceding identifiers are equal.
+// Numeric prerelease identifiers rank below nonnumeric ones. A longer list wins only after a
+// matching prefix.
 function comparePrerelease(left: string[], right: string[]): number {
   if (left.length === 0 && right.length === 0) {
     return 0;

@@ -1,8 +1,4 @@
-// Shared deployment overview: in-range totals and the adoption chart, driven
-// by one timeseries query that the page owns (the page-level binary version
-// menu reads its version list). A year is the widest preset the endpoint
-// allows (366-day cap after UTC truncation). Failure stays on this card; the
-// release history table keeps loading.
+// The page needs the timeseries response to populate its version filter.
 
 import { type ReactNode } from "react";
 
@@ -16,11 +12,17 @@ import {
 } from "../../components/ui/TimeseriesRangeSelector";
 import { formatCount, formatSuccessRate } from "../../model/format";
 import { timeseriesUpdatedLabel } from "../../model/timeseries";
+import { MonthlyActiveDevicesCard } from "./MonthlyActiveDevicesCard";
 
 const METRIC_CELL =
   "tip flex h-full min-w-0 flex-col justify-center rounded-lg border border-border py-3 pl-[22px] pr-4";
 const CHART_WELL =
   "flex h-full min-h-[220px] min-w-0 flex-col rounded-lg border border-border px-4 py-3";
+// Counters and the adoption chart stay two columns until the monthly chart
+// mounts. At 1400px and up that chart takes a third column; below that it
+// spans the row underneath, including the single stacked column under 1080px.
+const OVERVIEW_BODY =
+  "grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)] items-stretch gap-5 [display:grid] p-5 max-cols:grid-cols-[1fr] min-[1400px]:has-[[data-monthly-devices]]:grid-cols-[minmax(360px,0.95fr)_minmax(0,1.15fr)_minmax(0,1.1fr)] [&>[data-monthly-devices]]:col-span-full min-[1400px]:has-[[data-monthly-devices]]:[&>[data-monthly-devices]]:col-span-1";
 const METRIC_TOP =
   "flex items-center gap-2 text-[14px] font-semibold text-fg-2";
 const METRIC_ICO = "text-fg-3 [&_svg]:block [&_svg]:size-[17px]";
@@ -28,8 +30,10 @@ const METRIC_VAL =
   "mt-1.5 text-[32px] font-semibold leading-none tracking-[-.03em] tabular-nums [&_small]:text-[16px] [&_small]:font-semibold [&_small]:text-fg-3";
 
 export function OverviewCard({
+  deploymentId,
   range: { rangeDays, setRangeDays, timeseriesQuery },
 }: {
+  deploymentId: string;
   range: ReturnType<typeof useTimeseriesRange>;
 }) {
   // Older servers send no summary: the cells stay "—" rather than zero.
@@ -53,7 +57,7 @@ export function OverviewCard({
           />
         </div>
       </div>
-      <div className="grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)] items-stretch gap-5 [display:grid] p-5 max-cols:grid-cols-[1fr]">
+      <div className={OVERVIEW_BODY}>
         <div
           className={`h-full min-w-0 grid-cols-2 grid-rows-2 gap-3 [display:grid]${rangeStale ? " opacity-60" : ""}`}
           aria-busy={loading || rangeStale || undefined}
@@ -119,6 +123,8 @@ export function OverviewCard({
             </div>
           )}
         </div>
+        {/* Whole deployment: the Binary version menu does not filter this. */}
+        <MonthlyActiveDevicesCard deploymentId={deploymentId} />
       </div>
     </div>
   );

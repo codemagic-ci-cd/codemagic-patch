@@ -1,7 +1,3 @@
-// Direct filesystem reads for the wiring modules, which inspect and edit a
-// project on disk the way doctor discovery does rather than through the
-// injected command deps.
-
 import { readFile, stat } from "node:fs/promises";
 
 import { isRecord } from "../output";

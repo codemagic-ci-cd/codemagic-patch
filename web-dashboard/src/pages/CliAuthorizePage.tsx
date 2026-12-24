@@ -1,15 +1,3 @@
-// CLI loopback approve page (session-gated under RequireAuth, rendered as a
-// bare auth card — no AppShell chrome, matching the login/callback pages: the
-// visitor is mid-flow in a terminal, not navigating the dashboard). The CLI
-// opens `/cli/authorize?port&code_challenge&state`; RequireAuth's returnTo
-// round-trip preserves that query across a sign-in. Approving asks the server
-// for a short-TTL authorization code bound to the CLI's PKCE challenge and
-// loopback port, then redirects the browser to the CLI's 127.0.0.1 listener.
-// Denying redirects with `error=access_denied` so the CLI stops waiting
-// immediately. The redirect target is constructed ONLY from the validated
-// port — never from a caller-supplied URL — so this page cannot be used as an
-// open redirector.
-
 import { useState } from "react";
 import { useSearchParams } from "react-router";
 
@@ -21,7 +9,12 @@ import {
 } from "../api/wire";
 import { useSession } from "../auth/AuthProvider";
 import { PRODUCT_NAME } from "../branding";
-import { AUTH_CARD, AuthBackdrop } from "../components/ui/AuthBackdrop";
+import {
+  AUTH_BUTTON,
+  AUTH_CARD,
+  AuthBackdrop,
+  AuthCtaContent,
+} from "../components/ui/AuthBackdrop";
 import { buttonVariants } from "../components/ui/Button";
 import { CALLOUT, CALLOUT_TONE } from "../components/ui/callout";
 import type { CliAuthorizationBody } from "../api/types";
@@ -147,24 +140,27 @@ export function CliAuthorizePage() {
         <div className="mt-6 flex flex-col gap-3">
           <button
             type="button"
-            className={buttonVariants({ intent: "primary", size: "lg", block: true })}
+            className={`${buttonVariants({ intent: "primary", size: "lg", block: true })} ${AUTH_BUTTON} auth-cta`}
             onClick={() => {
               void handleApprove();
             }}
             disabled={phase !== "idle"}
             aria-busy={phase === "approving"}
           >
-            {phase === "approving" ? (
-              <>
-                <span className="spinner sm" aria-hidden="true" /> Authorizing…
-              </>
-            ) : (
-              <>Approve CLI sign-in</>
-            )}
+            <AuthCtaContent>
+              {phase === "approving" ? (
+                <>
+                  <span className="spinner sm" aria-hidden="true" />{" "}
+                  Authorizing…
+                </>
+              ) : (
+                <>Approve CLI sign-in</>
+              )}
+            </AuthCtaContent>
           </button>
           <button
             type="button"
-            className={buttonVariants({ intent: "ghost", block: true })}
+            className={`${buttonVariants({ intent: "secondary", size: "lg", block: true })} ${AUTH_BUTTON}`}
             onClick={handleDeny}
             disabled={phase !== "idle"}
           >
@@ -182,7 +178,7 @@ export function CliAuthorizePage() {
   return (
     <AuthBackdrop>
       <main className={AUTH_CARD}>
-        <span className="mx-auto mb-5 size-[54px] flex-none place-items-center rounded-[16px] bg-blue [display:grid] [&_svg]:size-[30px]">
+        <span className="mx-auto mb-5 size-[54px] flex-none place-items-center bg-blue [display:grid] [&_svg]:size-[30px]">
           <TerminalIcon />
         </span>
         <h1 className="text-[23px] font-semibold tracking-[-.02em] text-fg">
@@ -191,7 +187,7 @@ export function CliAuthorizePage() {
 
         {body}
 
-        <div className="mt-[22px] inline-flex items-center gap-[7px] rounded-pill border border-border bg-surface-2 px-3 py-[5px] font-mono text-[11.5px] text-fg-2 [&_svg]:size-[13px] [&_svg]:text-green">
+        <div className="mt-[22px] inline-flex items-center gap-[7px] border border-border bg-surface-2 px-3 py-[5px] font-mono text-[11.5px] text-fg-2 [&_svg]:size-[13px] [&_svg]:text-green">
           <CheckIcon /> {window.location.origin}
         </div>
       </main>

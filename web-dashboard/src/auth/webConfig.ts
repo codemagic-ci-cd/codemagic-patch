@@ -1,14 +1,3 @@
-// Web OAuth flow glue: runtime provider config, the provider
-// authorize redirect (PKCE + state via auth/pkce), the /auth/callback code
-// exchange, and best-effort logout. Framework-free — AuthProvider and the
-// login/callback pages consume these helpers and never touch fetch.
-//
-// Web-config 404 contract: an unconfigured server answers
-// `GET /v1/auth/oauth/web-config` with a 404 problem typed `about:blank`.
-// `fetchWebConfig` lets the typed HttpProblemError propagate; the login page
-// classifies it with the `webConfigRequest` flag (`classifyWebConfigError`)
-// so the 404 maps to `configuration-error`, not resource `not-found`.
-
 import { request } from "../api/client";
 import { classifyProblem, HttpProblemError } from "../api/problem";
 import {
@@ -47,11 +36,6 @@ export function isLocalDevMode(config: OAuthWebConfig): boolean {
   return config.mode === LOCAL_DEV_MODE;
 }
 
-/**
- * `GET /v1/auth/oauth/web-config` (public, no bearer). Errors propagate as
- * HttpProblemError for the login page to classify (`classifyWebConfigError`);
- * caching the config for the session is the caller's concern.
- */
 export function fetchWebConfig(): Promise<OAuthWebConfig> {
   return request<OAuthWebConfigWire>({
     method: "GET",
@@ -75,13 +59,7 @@ export interface AuthorizeUrlParams {
   codeChallenge: string;
 }
 
-/**
- * Authorize URL for one provider entry (S256 challenge; client_id/scope from
- * the entry). The entry's `authorizeEndpoint` is used verbatim — an absolute
- * URL for external providers, a same-origin absolute path in local-dev mode —
- * and the per-flow query is appended. The `scope` param is omitted when the
- * entry's `scopes` is empty (Bitbucket: scopes live on the OAuth consumer).
- */
+/** Local providers can supply a same-origin path instead of an absolute URL. */
 export function buildAuthorizeUrl(
   provider: OAuthWebConfigProvider,
   { state, codeChallenge }: AuthorizeUrlParams,
@@ -180,14 +158,7 @@ export interface CallbackExchangeResult {
   returnTo?: string;
 }
 
-/**
- * `POST /v1/auth/oauth/callback` (public): validates `state` against the
- * single-use PKCE stash (consumed even on failure — a verifier is never
- * replayable), exchanges the code, installs the session, and returns the
- * signed-in user plus the stashed `returnTo`. Exchange problems
- * (401/403/409/501/503) propagate as CallbackProblemError (the underlying
- * HttpProblemError plus the flow's provider for provider-aware copy).
- */
+/** Consume the verifier even on failure to prevent replay. */
 export async function exchangeCallback({
   code,
   state,
@@ -251,11 +222,7 @@ export async function logoutSession(): Promise<void> {
   }
 }
 
-/**
- * The callback redirect URI is always `<origin>/auth/callback`. Exported as
- * the single source of the value: the local consent page validates the
- * incoming `redirect_uri` against exactly what `buildAuthorizeUrl` sends.
- */
+/** Local consent must validate the exact redirect URI used for authorization. */
 export function callbackRedirectUri(): string {
   return `${window.location.origin}/auth/callback`;
 }

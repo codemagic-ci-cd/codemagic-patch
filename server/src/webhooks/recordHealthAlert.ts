@@ -3,23 +3,17 @@ import type {
   WebhookDeliveryId,
   WebhookEventId,
 } from "../domain";
-import {
-  parseStoredAutoDisablePolicy,
-  recheckAutoDisableDecision,
-  type StoredAutoDisablePolicy,
-} from "../app/autoDisablePolicy";
 import { withTransaction, type DatabasePool } from "../db";
 import {
   insertWebhookEvent,
   selectWebhookEndpointIdsForEvent,
 } from "../repositories";
 import {
-  autoDisableJudgment,
-  isNewestPublishedRelease,
+  rejudgeRelease,
   type AutoDisableEvaluation,
 } from "../repositories/autoDisable";
 import { findActiveDeploymentJob } from "../repositories/releaseRepository";
-import { mapReleaseRow, type ReleaseRow } from "../repositories/rowMappers";
+import type { ReleaseRow } from "../repositories/rowMappers";
 import { buildHealthAlertPayload } from "./payload";
 
 export interface HealthAlertResult {
@@ -33,10 +27,10 @@ const NOTHING: HealthAlertResult = { inserted: false, marked: false };
 
 /**
  * Records `release.health_alert` once per release. Takes the deployment lock,
- * then the release row lock (the order `patchRelease` uses), and goes on only
- * while `recheckAutoDisableDecision` still says `alert`. The conditional mark
- * and the event insert share the transaction, so two API instances cannot
- * both send it.
+ * then the release row lock (the order `patchRelease` uses), judges the
+ * release again and goes on only if that still gives `alert`. The conditional
+ * mark and the event insert share the transaction, so two API instances
+ * cannot both send it.
  */
 export async function recordAutoDisableHealthAlert(input: {
   createDeliveryId: () => string;
@@ -55,13 +49,12 @@ export async function recordAutoDisableHealthAlert(input: {
     const deployment = await client.query<{
       app_id: string;
       app_name: string;
-      auto_disable: StoredAutoDisablePolicy;
       deployment_name: string;
       team_id: string;
       team_name: string;
     }>(
       `
-        SELECT d.auto_disable, d.name AS deployment_name, d.team_id,
+        SELECT d.name AS deployment_name, d.team_id,
                a.id AS app_id, a.name AS app_name, t.name AS team_name
         FROM deployment d
         JOIN app a ON a.id = d.app_id
@@ -78,7 +71,7 @@ export async function recordAutoDisableHealthAlert(input: {
     const deploymentRow = deployment.rows[0];
     const releaseRow = release.rows[0];
     // A publish in flight may be about to supersede the release; checked
-    // before the newest-release read, as in `patchRelease`.
+    // before the judged-release read, as in `patchRelease`.
     if (
       !deploymentRow ||
       !releaseRow ||
@@ -86,18 +79,13 @@ export async function recordAutoDisableHealthAlert(input: {
     ) {
       return NOTHING;
     }
-    const decision = recheckAutoDisableDecision({
-      isNewestPublished: await isNewestPublishedRelease(
-        client,
-        candidate.deploymentId,
-        candidate.releaseId,
-      ),
-      judged: autoDisableJudgment(candidate),
-      now: new Date(),
-      policy: parseStoredAutoDisablePolicy(deploymentRow.auto_disable),
-      release: mapReleaseRow(releaseRow),
-    });
-    if (!decision.alert) {
+    const decision = await rejudgeRelease(
+      client,
+      candidate.deploymentId,
+      candidate.releaseId,
+      new Date(),
+    );
+    if (!decision?.alert) {
       return NOTHING;
     }
 

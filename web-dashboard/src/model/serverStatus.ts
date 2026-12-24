@@ -1,11 +1,4 @@
-// Logic for the Status page: disk-bar geometry, the API-origin probe, and
-// version copy. The API probe runs in the browser because the API origin is
-// this page's own origin (`connect-src 'self'` allows it) and what the browser
-// sees is the point. The download origin is a different host, so the server
-// probes it and reports the result in `checks.download_url`.
-// A CORS `fetch` cannot tell a MinIO/S3 403 from DNS or TLS failure. `no-cors`
-// resolves when TCP (and TLS, if HTTPS) completed, including 403, and rejects
-// on DNS, certificate, connection refused, mixed-content, or timeout.
+// The browser can probe the same-origin API under the dashboard's CSP.
 
 import type {
   ServerStatusDownloadUrl,
@@ -131,10 +124,6 @@ export function downloadUrlLabel(
   }
   return probe.status === "ok" ? "Reachable" : "Unreachable";
 }
-
-// ---------------------------------------------------------------------------
-// Topology-driven visibility
-// ---------------------------------------------------------------------------
 
 /**
  * The Disk card measures the API container's root disk, which only says

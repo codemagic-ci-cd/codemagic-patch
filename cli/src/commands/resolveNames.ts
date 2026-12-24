@@ -104,6 +104,7 @@ export async function resolveDeploymentTarget(
 ): Promise<{
   deploymentId: string;
   deploymentKey?: string;
+  phasedStart?: number | null;
   gateSnapshot: DeploymentGateSnapshot | null;
 }> {
   const resolved = await resolveDeployment(
@@ -118,6 +119,7 @@ export async function resolveDeploymentTarget(
     ...(resolved.deploymentKey !== undefined
       ? { deploymentKey: resolved.deploymentKey }
       : {}),
+    phasedStart: resolved.phasedStart,
     gateSnapshot: resolved.gateSnapshot,
   };
 }
@@ -134,6 +136,7 @@ export async function resolveDeployment(
   options: ResolveOptions = {},
 ): Promise<{
   deploymentKey?: string;
+  phasedStart?: number | null;
   gateSnapshot: DeploymentGateSnapshot | null;
   id: string;
 }> {
@@ -193,6 +196,7 @@ export async function resolveDeployment(
   );
 
   return {
+    phasedStart: phasedStart(rawMatch),
     gateSnapshot: extractDeploymentGateSnapshot(rawMatch),
     id: resolvedDeployment.id,
     ...(resolvedDeployment.deploymentKey !== undefined
@@ -336,17 +340,7 @@ export function missingDestinationTeamError(serverUrl: string): UsageError {
   );
 }
 
-/**
- * The two ends of an app transfer. An id is taken as is and nothing is listed,
- * so the server is the one to say it is the app's own team. A name is matched
- * against the whole `GET /v1/teams` list resolveTeamId reads, with the same
- * exact-before-case-insensitive precedence, and refused when the match is the
- * app's current team; matching only the other teams would let `Alpha` fall
- * through to a team named `alpha`. Without a selector the other teams (the
- * current one left out) are offered as a choice; a sole other team is taken
- * without asking, as a sole team is everywhere else, since the mutation note
- * shows it before anything moves.
- */
+/** Leave explicit IDs to the server so a transfer does not require listing both teams. */
 export async function resolveDestinationTeam(
   destination: TeamSelector,
   app: { name: string; teamId: string },
@@ -805,4 +799,23 @@ function formatNamedResources(resources: NamedResource[]): string {
   return resources
     .map((resource) => `${resource.name} (${resource.id})`)
     .join(", ");
+}
+
+function phasedStart(deployment: unknown): number | null {
+  const policy = isRecord(deployment) ? deployment.phased_rollout : null;
+  return isRecord(policy) && policy.enabled && Array.isArray(policy.steps) && typeof policy.steps[0] === "number"
+    ? policy.steps[0] : null;
+}
+
+export async function readPhasedStart(
+  deploymentId: string,
+  command: { serverUrl: string; token?: string },
+  deps: CommandDeps,
+): Promise<number | null> {
+  const result = await authenticatedRequest(deps, {
+    init: { method: "GET" },
+    serverUrl: command.serverUrl, token: command.token,
+    url: buildApiUrl(command.serverUrl, "/v1/deployments/" + encodeURIComponent(deploymentId)),
+  });
+  return phasedStart(isRecord(result) ? result.deployment : null);
 }

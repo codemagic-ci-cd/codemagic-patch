@@ -1,15 +1,6 @@
 /**
- * Newer-version notices shared by `cmpatch` and `cmpatch-capacitor`:
- *
- * - CLI update: a command never waits on npm. It prints what an earlier run's
- *   check found, and when that answer is stale it starts the next check as a
- *   detached process whose result the *following* run reads.
- * - Server update: self-hosted servers announce an available release via
- *   lightweight response headers on authenticated `/v1/*` routes; the CLI
- *   observes them during the command and prints a one-line notice at exit.
- *
- * No `node:` imports here: the dashboard bundles this package's index, so the
- * file system and the child process are handed in by each CLI.
+ * Use cached version information so commands never wait on npm. Inject Node dependencies
+ * because the dashboard also bundles this module.
  */
 
 import { isEnabled } from "./envFlags";

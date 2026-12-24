@@ -56,7 +56,7 @@ export async function executeReleasePatch(
     token: command.token,
     url: buildApiUrl(
       command.serverUrl,
-      `/v1/releases/${encodeURIComponent(releaseId)}`,
+      `/v1/releases/${encodeURIComponent(releaseId)}${command.patch.paused === undefined ? "" : "/phased-rollout"}`,
     ),
   });
 }

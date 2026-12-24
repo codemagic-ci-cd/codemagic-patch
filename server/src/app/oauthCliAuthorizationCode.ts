@@ -1,15 +1,8 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 
 /**
- * CLI loopback authorization codes: short-TTL, single-audience, HMAC-signed
- * blobs binding the approving session to the CLI's PKCE challenge and loopback
- * port (same stateless pattern as oauthDevicePollToken.ts). Strict one-time
- * use would need a replay store; PKCE binding + the short TTL is the accepted
- * stateless trade-off.
- *
- * The code names the approving session, not a generation or a deadline: the
- * exchange reads both from that session's row, and refuses the code once the
- * session has ended.
+ * Bind approval to the session and PKCE challenge. Check the session at exchange so signing
+ * out invalidates outstanding codes.
  */
 
 export interface CreateOAuthCliAuthorizationCodeInput {

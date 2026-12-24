@@ -1,14 +1,4 @@
-/**
- * "Latest published server release" lookup against the public GitHub
- * releases feed, built once per runtime so its cache lives with the process
- * rather than the module.
- *
- * Successful lookups are cached for a long window (releases are rare);
- * failures are cached briefly too, so a GitHub outage or an exhausted
- * unauthenticated rate limit (60 requests/hour per IP) costs one failed call
- * per window instead of one per dashboard load. Concurrent callers share a
- * single in-flight request.
- */
+/** Reuse one lookup per runtime so requests share the release cache. */
 
 import { GITHUB_API_VERSION } from "./githubApi";
 import type { ServerStatusLatestReleaseDetails } from "./types";

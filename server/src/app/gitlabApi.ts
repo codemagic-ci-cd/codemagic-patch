@@ -1,21 +1,5 @@
-// GitLab OAuth + REST helpers. Provider-specific contracts (checked
-// against GitLab docs 2026-09-17):
-// - Authorize endpoint is `{base}/oauth/authorize`; the token endpoint is
-//   `{base}/oauth/token` and speaks `application/x-www-form-urlencoded`.
-// - The confidential web code exchange sends `client_id` + `client_secret` in
-//   the form body with `grant_type=authorization_code`, plus `redirect_uri`
-//   and the PKCE `code_verifier`.
-// - Grant failures surface as HTTP 400/401 with an `error` body
-//   (`invalid_grant` for bad/expired codes) — read the body before keying on
-//   status, like the Bitbucket adapter does.
-// - Identity comes from `GET {apiBase}/user` (subject = immutable numeric
-//   `id`). Its `email` is the primary address and its `confirmed_at` is the
-//   account's confirmation time, which is the primary address's confirmation.
-//   `GET {apiBase}/user/emails` lists only *secondary* addresses (the primary
-//   is excluded), each carrying `confirmed_at` (non-null = confirmed).
-// - Minimum scope is `read_user`. Scopes live on the GitLab application;
-//   the token response echoes the granted set as a space-separated `scope`
-//   string when present.
+// Read GitLab's error body before classifying a failed grant. The user endpoint confirms the
+// primary address, while the emails endpoint lists only secondary addresses.
 
 import { providerError, readJsonObject } from "./githubApi";
 

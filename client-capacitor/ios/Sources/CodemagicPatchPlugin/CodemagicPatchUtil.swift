@@ -6,14 +6,7 @@ import Foundation
 import Security
 
 enum CodemagicPatchUtil {
-    /// RS256 (RSASSA-PKCS1-v1_5 with SHA-256) verification of a release signature JWT
-    /// (client/specs/sdk-native/Spec.md § RSA/JWT Signature Verification): split
-    /// `header.payload.signature`, verify the signature against the configured public
-    /// key, then check the payload's `contentHash` claim against the package this
-    /// signature is meant to cover. A validation-result API — returns `false` for
-    /// anything unverifiable (malformed JWT, wrong signature, wrong key, `contentHash`
-    /// mismatch, missing/invalid key material), never throws. The PEM public key never
-    /// crosses the JS bridge — only this native call sees it.
+    /// Verify the release JWT with RS256 against the configured public key.
     static func verifyJwtSignature(jwt: String, expectedHash: String, publicKeyPem: String) -> Bool {
         guard !jwt.isEmpty, !expectedHash.isEmpty, !publicKeyPem.isEmpty else { return false }
 
@@ -56,9 +49,7 @@ enum CodemagicPatchUtil {
         return formatter.string(from: Date())
     }
 
-    /// Mirrors the JS event_id sanitization (src/protocol/events.ts): keep only
-    /// filename-safe characters so an event_id can double as the on-disk queue filename
-    /// (client/specs/metrics/Spec.md § Event Envelope).
+    /// Match the JS sanitizer because event IDs also serve as queue filenames.
     static func sanitizeEventIdComponent(_ value: String) -> String {
         value.replacingOccurrences(of: "[^A-Za-z0-9._-]", with: "_", options: .regularExpression)
     }
@@ -75,17 +66,7 @@ enum CodemagicPatchUtil {
         return "crash-rollback-\(device)-\(hash)-\(failed)"
     }
 
-    /// Split a JWT into its dot-separated segments. Extracted out of
-    /// `verifyJwtSignature` (rather than inlined) so a test can pin its exact shape
-    /// directly — `verifyJwtSignature`'s own boolean result can't distinguish "rejected
-    /// because there weren't 3 parts" from "rejected because a 3rd, valid-shaped part
-    /// failed to decode/verify," since a malformed JWT could never happen to carry a
-    /// signature that verifies either way.
-    ///
-    /// `omittingEmptySubsequences: false` — Swift's default (`true`) silently disagrees
-    /// with Kotlin's `String.split(".")` (which always keeps empty parts) on inputs like
-    /// ".a.b.c" or "a..c": the two platforms would parse a different number of parts,
-    /// contradicting PROTOCOL-CONFORMANCE.md's L4 row, which claims identical behavior.
+    /// Preserve empty segments so malformed tokens fail consistently across platforms.
     static func jwtParts(from jwt: String) -> [String] {
         jwt.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
     }

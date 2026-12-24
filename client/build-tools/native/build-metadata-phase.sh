@@ -1,12 +1,5 @@
 #!/bin/bash
-# Body of the "Codemagic Patch build metadata" Xcode run-script phase
-# (client/specs/build-integration/Spec.md). The phase text in the app project
-# (build-integration.json) handles the opt-out, refuses to run in Xcode's
-# script sandbox, finds this file in the installed SDK and runs
-#   /bin/bash <this file> --integration rn|expo
-# Everything else is here, so it changes with an SDK upgrade: React Native's
-# Node environment, and the run of the SDK writer next to this file, which
-# computes and writes CodemagicPatchBuild.json.
+# Keep the writer in the installed SDK so upgrades do not require editing the Xcode project.
 
 set -e
 

@@ -104,6 +104,14 @@ export interface ReleasePreviewBinaryVersion {
 }
 
 export interface ReleasePreviewDeployment {
+  /** Absent on servers that predate phased rollout previews. */
+  phased_rollout?: {
+    enabled: boolean;
+    steps: number[];
+    soak_minutes: number;
+    min_reports: number;
+    max_crash_rollback_rate: number;
+  };
   app_id: string;
   app_name: string;
   id: string;
@@ -158,6 +166,55 @@ export function isServerCheckPreview(
   serverCheck: ServerCheckResult | undefined,
 ): serverCheck is ReleasePreviewResponse {
   return serverCheck !== undefined && "eligible" in serverCheck;
+}
+
+export type PreviewRollout =
+  | { rolloutPercentage: number; rolloutSource: "explicit" | "deployment" | "artifact" }
+  | { rolloutPercentage?: undefined; rolloutSource: "unknown" };
+
+/** Only for display. An implicit step must still be resolved under the server's upload lock. */
+export function previewRollout(
+  serverCheck: ServerCheckResult | undefined,
+  explicit?: number,
+  artifactDefault?: number,
+): PreviewRollout {
+  if (explicit !== undefined) {
+    return { rolloutPercentage: explicit, rolloutSource: "explicit" };
+  }
+  const policy = isServerCheckPreview(serverCheck)
+    ? serverCheck.deployment.phased_rollout
+    : undefined;
+  if (policy?.enabled === false) {
+    return artifactDefault === undefined
+      ? { rolloutPercentage: 100, rolloutSource: "deployment" }
+      : { rolloutPercentage: artifactDefault, rolloutSource: "artifact" };
+  }
+  const first = policy?.steps?.[0];
+  if (
+    policy?.enabled === true &&
+    first !== undefined &&
+    Number.isInteger(first) &&
+    first >= 1 &&
+    first <= 100
+  ) {
+    return { rolloutPercentage: first, rolloutSource: "deployment" };
+  }
+  return { rolloutSource: "unknown" };
+}
+
+export function formatPreviewRollout(settings: {
+  rolloutPercentage?: number;
+  rolloutSource?: string;
+}): string {
+  const { rolloutPercentage, rolloutSource } = settings;
+  if (rolloutPercentage === undefined) return "deployment default (unknown)";
+  const suffix =
+    rolloutSource === "deployment"
+      ? " (deployment default)"
+      : rolloutSource === "artifact"
+        ? " (artifact default)"
+        : "";
+  return String(rolloutPercentage) + "%" + suffix;
 }
 
 export function findReleasePreviewCheck<

@@ -3,19 +3,7 @@ import { join } from 'node:path';
 
 import type { CapacitorConfig } from '@capacitor/cli';
 
-// Reference app for @codemagic/capacitor-patch. Which Patch server it talks to is not
-// committed: the values come from `patch.config.local.json` next to this file
-// (gitignored — copy `patch.config.example.json` and fill it in, see README.md). A
-// deployment key only means something against the one server that issued it, so a
-// committed default could never work for anyone else anyway.
-//
-// `apiUrl` is also where the metrics write-ahead log is flushed to on foreground entry
-// (`/v1/metrics/events`) — see CodemagicPatchConfigResolver.
-//
-// `publicKey` is optional: set it when the app on the server was created with code
-// signing required, so the SDK's RS256 verification (verifyJwtSignature, both
-// platforms) actually checks releases instead of skipping verification. It is the SPKI
-// public key, not a secret — it is meant to ship in the client.
+// Keep server URLs and deployment keys in the untracked local configuration.
 interface PatchPlatformConfig {
   deploymentKey: string;
   apiUrl: string;

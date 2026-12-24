@@ -1,13 +1,4 @@
-// Resolve an opaque actor user-id (release.createdBy, job triggers, etc.) to a
-// human label. The release/app wire only carries the user id, but the team's
-// role bindings expose `{ id, email, displayName }` for each member — so this
-// reads that query (the Members screen's key, so the two share one fetch) to
-// build an id → label map.
-//
-// Resolution is best-effort: the bindings list needs `iam.manage`, so it is
-// read only for a caller the server grants it, and authors who have since left
-// the team won't be present either. Callers fall back to a shortened id in
-// those cases.
+// Resolve actor IDs only when the caller can read team bindings.
 
 import { useCallback, useMemo } from "react";
 

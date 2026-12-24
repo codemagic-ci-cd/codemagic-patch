@@ -1,11 +1,4 @@
-// Shared 7d / 30d / 90d / 1y presets for deployment timeseries charts.
-// Callers share query keys, so a range loaded on one screen is a cache hit on
-// the other. Only the selected range is fetched: the other presets are not
-// prefetched, because each one is a full scan of the deployment's events for
-// its window (the 90d / 1y windows take tens of seconds on a busy
-// deployment) and together they held the server's whole connection pool for
-// data most visits never looked at. Switching ranges keeps the previous
-// chart on screen (`keepPreviousData`) while the new window loads.
+// Share query keys so switching charts can reuse cached ranges.
 
 import { useState } from "react";
 

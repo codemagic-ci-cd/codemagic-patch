@@ -1,34 +1,7 @@
 #!/usr/bin/env node
 /**
- * Consumer check: does the packed SDK load in a consumer's test runner?
- *
- * Packs this package with `npm pack` (what npm publishes), then for each target
- * creates a minimal throwaway project, installs the target's dependencies at
- * exact versions plus the tarball without a lockfile, copies in the consumer
- * tests under scripts/consumer-check/<runner>/ and runs them.
- *
- * Reproducibility: every dependency a target declares is pinned to an exact
- * version, but there is no lockfile, so their transitive dependencies still
- * resolve to the newest release their own ranges allow. A run can therefore
- * change result without a change here when a transitive release lands. When a
- * target fails, the resolved tree (`npm ls --all --json`) is written to
- * <work dir>/<target>/resolved-tree.json, and the work directory is kept, so
- * such a drift can be told apart from an SDK regression.
- *
- * This checks JS packaging and loading of the test fake (`./jest`,
- * `./jest-setup`, `./vitest`, `./vitest-setup`, `./vitest-plugin`), not native
- * behavior. Before any target runs, it also checks that the tarball carries
- * the build metadata step's files (the `build-step-files` row) and the Swift
- * Package Manager manifest with every path it references (the
- * `swiftpm-manifest` row); both run with `--only` too. The manifest check
- * reads the manifest as text, so it needs no Swift toolchain.
- *
- *   yarn consumer-check                    all targets
- *   yarn consumer-check --only rn-0.73     one target (comma-separated ids)
- *   yarn consumer-check --keep             keep the work directory
- *   yarn consumer-check --work-dir <dir>   use <dir> instead of a temp dir
- *
- * Exits non-zero if any target fails. The work directory is kept on failure.
+ * Test the packed SDK in isolated consumers to catch missing published files and undeclared
+ * dependencies.
  */
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -191,8 +164,6 @@ function pack(workDir) {
   return join(packDir, tarball);
 }
 
-// --- What the tarball must carry -------------------------------------------------
-
 /** The tarball's contents, as a consumer's node_modules gets them. */
 function extract(tarball, workDir) {
   const extracted = join(workDir, "extracted");
@@ -219,8 +190,6 @@ function checkBuildStepFiles(packageRoot) {
   const missing = BUILD_STEP_FILES.filter((file) => !existsSync(join(packageRoot, file)));
   return missing.length === 0 ? null : `missing from the tarball (package.json files): ${missing.join(", ")}`;
 }
-
-// --- Swift Package Manager manifest in the tarball ------------------------------
 
 /** Strips `//` and `/* *\/` comments, leaving string literals intact. */
 function stripSwiftComments(text) {
@@ -303,12 +272,8 @@ function podspecLibsCSources(packageRoot) {
 }
 
 /**
- * Checks the manifest the tarball ships: it exists, every path a `.target(`
- * names (target path, sources, public headers, header search paths) exists in
- * the tarball and stays inside it, the zstd prefix header (built from
- * #filePath, so not a literal) exists, and CodemagicPatchNativeLibs compiles
- * the same C files as the podspec. `.package(path:)` entries point into the
- * app's autolinking tree by design and are not checked.
+ * Check that the packed SwiftPM target paths stay inside the tarball and its C sources match
+ * the podspec. Local package dependencies resolve in the consuming app.
  */
 function checkSwiftPackageManifest(packageRoot) {
   const manifestPath = join(packageRoot, "Package.swift");

@@ -92,13 +92,7 @@ backup_cleanup() {
 
   if [ "$SERVER_WAS_RUNNING" -eq 1 ]; then
     log_selfhost "restarting server after backup"
-    # Start the exact container that was stopped. `compose up` would re-resolve
-    # the server from the env file and compose files as they are now, and
-    # an upgrade moves the checkout to the target release before upgrade.sh
-    # runs this as its pre-upgrade backup — so `up` would bring back a
-    # different server (new image or config) before the backup is confirmed
-    # and outside upgrade.sh's rollback path. upgrade.sh recreates the server
-    # itself once the backup succeeds.
+    # Restart the stopped container by ID. Compose could resolve a different server image.
     local restart_ok=0 wait_container_id=""
     if docker container inspect "$SERVER_CONTAINER_ID" >/dev/null 2>&1; then
       if docker start "$SERVER_CONTAINER_ID" >/dev/null; then
@@ -160,10 +154,7 @@ require_command_selfhost tar
 docker compose version >/dev/null || fail_selfhost "Docker Compose v2 is required"
 load_selfhost_env
 
-# CMP-60: the modes come from the env file (the same authority compose_selfhost
-# uses to assemble the stack). Validate before anything is written — an
-# unrecognized value must never be recorded in a backup manifest, where a later
-# restore would trip over it.
+# Validate the deployment modes before writing a manifest that a later restore would reject.
 DB_MODE="$(selfhost_mode_from_env_file SELFHOST_DATABASE_MODE)"
 DB_MODE="${DB_MODE:-bundled}"
 STORAGE_MODE="$(selfhost_mode_from_env_file SELFHOST_STORAGE_MODE)"
@@ -245,19 +236,16 @@ if [ -f "$SELFHOST_GCS_KEY_FILE" ]; then
   install -m 600 "$SELFHOST_GCS_KEY_FILE" "${backup_dir_abs}/gcs-service-account.json"
 fi
 
-# CMP-60: record the deployment's modes so restore.sh can require exactly the
-# artifacts this backup contains and refuse a cross-mode restore. Plain
-# KEY=VALUE lines, trivially parseable from bash. versions.txt stays untouched:
-# its created_at= line remains the backup's official point-in-time anchor.
+# Record which components to restore. Keep versions.txt as the authoritative backup
+# timestamp.
 {
   printf 'database_mode=%s\n' "$DB_MODE"
   printf 'storage_mode=%s\n' "$STORAGE_MODE"
   printf 's3_internal_bucket=%s\n' "$(selfhost_mode_from_env_file S3_INTERNAL_BUCKET)"
 } >"${backup_dir_abs}/backup-manifest"
 
-# CMP-60: with BOTH components external there is nothing to dump — this is a
-# config-only backup, and stopping the server would quiesce writes that never
-# land in the backup anyway. Leave the server alone.
+# External storage and database need only a configuration backup. Stopping the server would
+# add downtime without protecting any data.
 if [ "$DB_MODE" = "bundled" ] || [ "$STORAGE_MODE" = "bundled" ]; then
   quiesce_server_for_backup
 else
@@ -270,14 +258,8 @@ if [ "$STORAGE_MODE" = "bundled" ]; then
   wait_for_selfhost_service minio
 fi
 
-# created_at is the point-in-time anchor operators restore external components
-# to, so capture it AFTER the server quiesce: writes accepted between the
-# script's start and the quiesce land in the bundled dump, and an anchor taken
-# earlier would tell the operator to roll the external half back to before
-# them, desynchronizing DB<->storage references. The directory name above
-# keeps the start timestamp; only the anchor moves. (With both components
-# external nothing is quiesced and the anchor is simply the config snapshot
-# time.)
+# Capture the restore timestamp after writes stop so external backups can target the same
+# instant.
 created_at="$(date -u +%Y-%m-%dT%H%M%SZ)"
 {
   printf 'created_at=%s\n' "$created_at"
@@ -300,11 +282,7 @@ if [ "$DB_MODE" = "bundled" ]; then
   compose_selfhost exec -T postgres \
     pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc \
     >"${backup_dir_abs}/postgres.dump.partial"
-  # Verify the dump is a readable custom-format archive before promoting it to its
-  # final name — otherwise a half-written dump would sit in the backup looking
-  # complete. pg_restore --list parses the header + table of contents, catching an
-  # empty, truncated-early, or corrupt archive. (It cannot detect truncation within
-  # the trailing data blocks; restore.sh re-verifies the loaded result.)
+  # Verify the dump before publishing it so an unreadable archive cannot appear complete.
   if ! compose_selfhost exec -T postgres pg_restore --list \
     <"${backup_dir_abs}/postgres.dump.partial" >/dev/null 2>&1; then
     fail_selfhost "PostgreSQL dump is empty, truncated, or corrupt (pg_restore could not read its table of contents); aborting"
@@ -317,16 +295,8 @@ fi
 if [ "$STORAGE_MODE" = "bundled" ]; then
   log_selfhost "exporting MinIO bucket codemagic-patch"
   mkdir -p "${backup_dir_abs}/minio-codemagic-patch"
-  # The mc container runs as root, so on a Linux host with rootful Docker every
-  # object directory the mirror creates under the bind mount is root-owned —
-  # and the `rm -rf` below then fails for a non-root operator (the wizard's
-  # default install: a docker-group user such as ubuntu/ec2-user), which under
-  # `set -e` trips the cleanup trap and deletes the finished backup. Hand the
-  # mirror output back to the invoking user inside the same container, where
-  # root can chown; a no-op when the operator is root. (macOS Docker Desktop
-  # maps bind-mount ownership to the host user, so it never shows this.)
-  # `--user` on the mc container is not an option: mc needs a writable config
-  # directory that the image only provides for root.
+  # Rootful Docker leaves mirrored files owned by root. Return ownership to the caller so
+  # cleanup can remove them.
   compose_selfhost run --rm --no-deps \
     -v "${backup_dir_abs}/minio-codemagic-patch:/backup/minio-codemagic-patch" \
     -e "CMPATCH_BACKUP_UID=$(id -u)" \

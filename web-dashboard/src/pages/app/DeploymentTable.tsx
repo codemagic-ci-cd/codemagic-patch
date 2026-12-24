@@ -1,17 +1,4 @@
-// Embedded deployment list for the App detail screen.
-// Rows come from `useDeployments(appId)`; the three lazy cells
-// (Latest release / Applied / Downloads) come from ONE per-row
-// `useDeploymentMetrics(dep.id, { limit: 1 })` query so name/key render fast
-// and a metrics failure degrades to "—" + a small retry without failing the
-// table (per-region skeletons / cell-level failure). Actions follow the
-// permissions the server grants (useTeamRole): create `deployment.manage`,
-// rename/delete `deployment.manage` (plus `app.manage` on a protected row),
-// clear history `release.deploy` (developers CAN clear); denied controls render
-// disabled with a "Requires {role}" tooltip (`.tip[data-tip]`).
-// Lifecycle errors: `409 deployment-conflict` inline on the name field,
-// `409 active-release-job` as the ConfirmDialog blocking error slot with a
-// Retry confirm (no auto-retry — each press is a new mutate() = new
-// Idempotency-Key per the shared hooks convention).
+// Share one metrics request across the release and counter cells in each row.
 
 import { Fragment, useEffect, useId, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
@@ -81,8 +68,6 @@ import {
 import { DropdownPanel } from "../../components/ui/DropdownPanel";
 import { CARD_HEAD, CARD_HEAD_RIGHT } from "../../components/ui/card";
 
-// --- Problem presentation helpers (file-local, shared by the dialogs) ------
-
 function problemBehavior(error: unknown): ProblemBehavior | null {
   return error instanceof HttpProblemError ? classifyProblem(error) : null;
 }
@@ -103,8 +88,6 @@ function BlockingJobNotice() {
     </>
   );
 }
-
-// ---------------------------------------------------------------------------
 
 export interface DeploymentTableProps {
   teamId: string;
@@ -364,8 +347,6 @@ export function DeploymentTable({ teamId, appId }: DeploymentTableProps) {
   );
 }
 
-// --- Rows -------------------------------------------------------------------
-
 interface DeploymentRowProps {
   deployment: Deployment;
   teamId: string;
@@ -565,8 +546,6 @@ function MetricCellRetry({
   );
 }
 
-// --- Row kebab menu ----------------------------------------------------------
-
 interface KebabItem {
   key: string;
   label: string;
@@ -736,8 +715,6 @@ function focusMenuItemEdge(menu: HTMLElement | null, edge: "first" | "last"): vo
   }
   (edge === "first" ? items[0] : items[items.length - 1])?.focus();
 }
-
-// --- Create deployment --------------------------------------------------------
 
 function CreateDeploymentModal({
   open,
@@ -913,8 +890,6 @@ function CreateDeploymentModalContent({
   );
 }
 
-// --- Rename deployment ---------------------------------------------------------
-
 function RenameDeploymentModal({
   deployment,
   onClose,
@@ -1056,8 +1031,6 @@ function RenameDeploymentModalContent({
   );
 }
 
-// --- Icons (lucide-style glyph paths) -----------------------------------------
-
 function SvgIcon({
   children,
   className,
@@ -1110,8 +1083,6 @@ function InfoIcon() {
     </SvgIcon>
   );
 }
-
-// --- Loading skeleton ----------------------------------------------------------
 
 function DeploymentTableSkeleton() {
   return (

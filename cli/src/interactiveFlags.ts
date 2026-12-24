@@ -1,11 +1,4 @@
-// Asking for a required flag instead of failing on it.
-//
-// A command reaches this module only after the normal resolution order has
-// already run: explicit flag, then environment, then stored configuration. So a
-// flag that is still missing here is one the user has never supplied anywhere,
-// and the CLI already knows how to source it — the `defaults` policy on the
-// command says so. That policy is the boundary: this module will never ask for
-// a flag the command did not declare as config-resolvable.
+// Prompt only after explicit flags and configured defaults have been exhausted.
 
 import { teamAppsPath } from "./appFramework";
 import { hasBooleanOption, readOptionValue } from "./argv";
@@ -88,17 +81,7 @@ export function canResolveMissingFlags(
   );
 }
 
-/**
- * Whether the caller has said not to ask.
- *
- * `--non-interactive` says it directly. `--yes` says it too, and skipping it
- * here would be unsafe rather than merely chatty: a resolved selector is only
- * ever shown to the user by the mutation-safety note, and `--yes` is precisely
- * what skips that note. Resolving under it would let `cmpatch app remove --yes`
- * infer a sole app and delete a resource the user never named and never saw.
- * Refusing instead costs one clear "Missing required flag" — and a run that
- * cannot be seen is exactly the run that must not guess.
- */
+/** Treat --yes as non-interactive so automation cannot block on a missing argument. */
 export function declinesInteraction(argv: string[]): boolean {
   return (
     hasBooleanOption(argv, "--non-interactive") ||
@@ -813,16 +796,7 @@ async function askForServerResources(
   return answers;
 }
 
-/**
- * The team a server-side walk scopes to, from the same list and with the same
- * rules wherever it is asked: a configured name that matches wins, a sole team
- * is taken silently even for mutating commands (the team only scopes the walk,
- * it is never itself the mutation target), and several teams are a question.
- * `answer` is set when the pick must be written back — when the parser asked
- * for the team itself, and whenever the pick corrected the configured value —
- * so the replayed flags carry it and execution resolves the same team without
- * asking again.
- */
+/** Keep team selection consistent across name resolution and interactive prompts. */
 async function pickTeam(context: {
   argv: string[];
   current: CommandDefaultFlagValues;
@@ -860,12 +834,8 @@ async function pickTeam(context: {
 }
 
 /**
- * Resolves and preserves the team for name-scoped deployment lookups (release
- * labels, promote's source deployment, `binary remove`, and failure pickers).
- * Left to `resolveDeploymentId`, a multi-team account would prompt inside the
- * lookup and discard the chosen team, causing execution (or a follow-up picker)
- * to ask again and leaving `--team` out of `Using:`. Picking once here records
- * the answer so every picker, execution, and replay stays in the same team.
+ * Save the chosen team so subsequent lookups, execution, and command replay use the same
+ * scope without prompting again.
  */
 async function askForScopedTeam(context: {
   argv: string[];
@@ -908,13 +878,8 @@ async function askForScopedTeam(context: {
 }
 
 /**
- * A release label, from a list where one is reachable and typed where it is
- * not — a typed label is worse than a picked one and far better than a usage
- * error. Promote scopes its source with its own flags, so the walk that
- * produces a deployment never runs there; its list is resolved from those
- * flags instead, and its entries show status and target binary version, since
- * promoting a disabled release or one built for another binary is the mistake
- * the list is there to prevent.
+ * Promote uses its own source flags. Show status and binary version to help users avoid
+ * disabled or incompatible releases.
  */
 async function askForLabel(
   prompt: PromptFn,
@@ -1167,15 +1132,7 @@ async function resolveScopedDeploymentId(
   return resolveDeploymentId(selector, serverUrl, token, deps);
 }
 
-/**
- * Whether a pick must be written back into the answers. Always when the parser
- * asked for the flag itself. Also whenever the walk corrected the caller: a
- * configured name that did not survive the pick — renamed server-side, or
- * overridden by a choice among several — would otherwise ride into the
- * re-parse unchanged, fail resolution after the user already answered, and
- * leave a `Using:` replay line that repeats the same dead invocation. A
- * configured value that matched (by name or by id) is left alone.
- */
+/** Persist corrected selections even when the original flag was supplied. */
 function shouldRecordPick(
   wantedFlag: boolean,
   configuredName: string | undefined,

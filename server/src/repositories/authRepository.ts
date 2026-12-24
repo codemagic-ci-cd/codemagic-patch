@@ -1499,12 +1499,8 @@ async function insertTeamRoleBindingIfMissing(
 }
 
 /**
- * Ends one session: logout, and refresh-token reuse. Rows go in the order
- * `refresh_token`, `oauth_access_token`, `oauth_session`, the same order
- * revoke-all uses for the whole account (`revokeUserCredentials`), so the two
- * wait for each other instead of deadlocking. Reuse in particular arrives
- * holding an already-revoked refresh token, which revoke-all skips, so the
- * shared order is the only thing keeping them from meeting in a cycle.
+ * Lock refresh tokens, access tokens and sessions in that order across logout, token reuse
+ * and revoke-all to avoid deadlocks.
  */
 async function revokeOAuthSessionFamily(
   pool: Queryable,

@@ -1,7 +1,4 @@
-// The dashboard usually talks to the API at its own origin (VITE_API_BASE_URL
-// defaults to ""), but a CLI user may reach the API at another URL (local
-// evaluation: dashboard on :8080, API on :3000), and the CLI keys its stored
-// credentials by that URL.
+// The CLI may reach the API at a different origin from the dashboard.
 
 /**
  * The server URL a CLI user should pass as `--server-url` to reach this API.

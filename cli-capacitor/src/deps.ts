@@ -16,7 +16,6 @@ import type { StartUpdateCheck } from "./updateNotice";
 export interface CliDeps {
   /** Idempotent hook called before confirmations/output to print `Using: …` once. */
   announceResolvedFlags?: () => void;
-  /** See confirm.ts: override together with `stdin`/`stderr` in tests. */
   confirm: ConfirmFn;
   env: Record<string, string | undefined>;
   fetch: typeof globalThis.fetch;

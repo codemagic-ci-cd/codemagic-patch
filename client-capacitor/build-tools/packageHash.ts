@@ -1,9 +1,4 @@
-// Ported from client/build-tools/packageHash.ts at a91334717c3e925095746946c6ce768bf36bb34a.
-//
-// package_hash_v1 (server/specs/codemagic_patch_package_hash.md), the SDK's own
-// Node implementation for the build-metadata writer. It imports nothing from the
-// CLIs, the server or patch-shared: the contract is shared, the code is not.
-// Hashing runs on fixed entries; reading a directory lives in webTree.ts.
+// Adapted from a91334717c3e925095746946c6ce768bf36bb34a client/build-tools/packageHash.ts.
 
 import { createHash } from 'node:crypto';
 

@@ -1,21 +1,38 @@
 ---
 slug: /local-quickstart
-title: 'Self-hosted quickstart: OTA for React Native & Capacitor'
+title: 'Self-hosted OTA quickstart: React Native & Capacitor'
 sidebar_label: Self-hosted quickstart
 pagination_label: Self-hosted quickstart
 description: >-
-  Run Patch on your laptop, connect your own app, or try the optional
-  on-device OTA demo.
+  Run Patch on your own machine before you have a domain, connect your own
+  React Native or Capacitor app, or watch a demo app apply an OTA update.
 llmsDescription: >-
   Self-hosted Patch evaluation via cmpatch selfhost local-eval (or
   scripts/local-eval/up.sh from a clone), with optional cmpatch demo on a
   simulator or emulator, dashboard exploration, and integration with your own app.
+llmsAppendix: |
+  Install the Patch skill before following the commands on this page.
+
+  React Native and Expo:
+
+  ```text
+  Install the patch-react-native-setup skill from codemagic-ci-cd/codemagic-skills
+  ```
+
+  Capacitor and Ionic:
+
+  ```text
+  Install the patch-capacitor-setup skill from codemagic-ci-cd/codemagic-skills
+  ```
 ---
 
 import SdkTabs from '@site/src/components/SdkTabs';
 import TabItem from '@theme/TabItem';
+import LlmsAppendix from '@site/src/components/LlmsAppendix';
 
 # Self-hosted quickstart
+
+<LlmsAppendix />
 
 Evaluate Codemagic Patch on your machine before you have a domain. Step 1 is a choice: the local stack, or the same machine reached through ngrok so a phone can open it. If you want to see an OTA update before integrating your own app, try the optional [on-device demo](https://github.com/codemagic-ci-cd/codemagic-patch/tree/main/examples/on-device-demo).
 

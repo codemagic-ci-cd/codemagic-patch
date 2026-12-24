@@ -1,9 +1,3 @@
-// Where the app will fetch updates from: the deployment key of each
-// platform's linked deployment, the API URL and the download base URL, all
-// read from the connected server on every run. Nothing here is guessed:
-// a value the server does not return is a failure for that platform, not
-// a placeholder written into the app.
-
 import { authenticatedRequest, isAuthenticationFailure } from "../authenticatedRequest";
 import { readSdkDownloadBaseUrl } from "../commands/localConfig";
 import { resolveAppId } from "../commands/resolveNames";

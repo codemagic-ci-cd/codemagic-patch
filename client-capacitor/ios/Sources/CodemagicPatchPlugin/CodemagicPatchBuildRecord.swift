@@ -1,18 +1,10 @@
-// Adapted from client/ios/CodemagicPatchClient/CodemagicPatchBuildRecord.swift
-// (Apache-2.0) at the internal monorepo's commit a91334717c3e925095746946c6ce768bf36bb34a
-// (CMP-176). The head scanner and the validity rule are unchanged. Two changes,
-// documented in specs/UPSTREAM-DIVERGENCE.md: the record is read from the web directory
-// inside the app (`<App>.app/public/CodemagicPatchBuild.json`), where the Capacitor
-// writer puts it, not from the root of the main bundle; and `read(at:)` takes the file's
-// URL, so a test can point it at a file of its own.
+// Adapted from a91334717c3e925095746946c6ce768bf36bb34a
+// client/ios/CodemagicPatchClient/CodemagicPatchBuildRecord.swift (Apache-2.0). Capacitor
+// packages the build record in the public web directory.
 import Foundation
 
-/// `buildTime` from the app's `CodemagicPatchBuild.json` (specs/build-metadata.md),
-/// read at most once per process and only when a caller needs it.
-///
-/// The writer puts `buildTime` second, after `schemaVersion`, so only the head of the
-/// file is read: the embedded file list behind it can be long and is never parsed. A
-/// record whose head does not hold the member reads as unknown.
+/// Read only the record header once per process. The writer places buildTime before the
+/// potentially large embedded file list.
 enum CodemagicPatchBuildRecord {
     static var buildTime: Int64? { cached }
 
@@ -34,9 +26,7 @@ enum CodemagicPatchBuildRecord {
     }
 }
 
-/// `buildTime` from the head of a build record: the top-level members before it must be
-/// scalars, and its value digits only, within the date range (specs/build-metadata.md
-/// §3.1 rule 6). Anything else is unknown.
+/// Only trust an in-range integer buildTime preceded by scalar fields in the record header.
 func codemagicPatchBuildTime(head: [UInt8]) -> Int64? {
     var scanner = CodemagicPatchJsonHeadScanner(bytes: head)
     guard scanner.consume(UInt8(ascii: "{")) else { return nil }

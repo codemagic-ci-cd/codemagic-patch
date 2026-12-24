@@ -1,8 +1,5 @@
-// deployment monthly-active-devices — cli/src/commands/deploymentMonthlyActiveDevices.ts:
-// the estimated active devices per UTC month behind the dashboard's Monthly active
-// devices card, with the same endpoint, rows and coverage notes. Managed hosting only:
-// the public server answers 501, and a server older than the route answers the
-// framework's 404; both get one sentence. See cli-capacitor-tech-spec › Provenance.
+// Adapted from cli/src/commands/deploymentMonthlyActiveDevices.ts. Older and self-hosted
+// servers may lack this endpoint.
 
 import { monthlyActiveDevicesRows } from "@codemagic/patch-shared";
 

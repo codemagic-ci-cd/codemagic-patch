@@ -106,6 +106,7 @@ export async function startServer(
     releaseGateCheckHandler: runtime.releaseGateCheckHandler,
     releaseListHandler: runtime.releaseListHandler,
     releaseMetricsReadHandler: runtime.releaseMetricsReadHandler,
+    rolloutPauseHandler: runtime.rolloutPauseHandler,
     releasePatchHandler: runtime.releasePatchHandler,
     releasePreviewHandler: runtime.releasePreviewHandler,
     releasePromoteHandler: runtime.releasePromoteHandler,

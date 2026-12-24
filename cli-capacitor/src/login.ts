@@ -1,9 +1,4 @@
-// `login` and `logout`, ported from cli/src/commands/auth.ts (@codemagic/patch-cli):
-// the same browser flow (RFC 8252 loopback redirect + PKCE), the same interactive
-// browser-or-token menu and masked token entry, and the same endpoints — but a
-// credential file of this CLI's own, so the two CLIs sign in and out independently.
-// Progress still uses plain lines instead of a spinner.
-// See cli-capacitor-tech-spec › Provenance.
+// Ported from cli/src/commands/auth.ts. Sign-ins are independent across CLIs.
 
 import { observeServerUpdateFetch } from "@codemagic/patch-shared";
 

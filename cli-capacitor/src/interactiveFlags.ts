@@ -366,7 +366,7 @@ export async function resolveMissingFlag(input: {
     }
 
     case "rollout-percentage": {
-      const rollout = await promptRolloutPercentage(deps, prompt, "100");
+      const rollout = await promptRolloutPercentage(deps, prompt, String(error.rolloutDefault ?? 100));
       record("rollout-percentage", String(rollout));
       return answers;
     }

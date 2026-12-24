@@ -61,17 +61,7 @@ public final class CodemagicPatch: NSObject {
     if let pending = state.pending?.packageHash,
        pending != failed,
        let url = resolveBundle(hash: pending, binaryVersion: binaryVersion) {
-      // Charge once per *boot of this package*: `alreadySelected` is true only
-      // while the process is already running this pending hash, so the charge
-      // happens exactly when it switches to it.
-      //
-      // Neither of the simpler units works. Charging per call lets React
-      // Native's repeated bundle requests drain the budget, condemning a
-      // package after fewer launches than it promises. Charging per process
-      // misses the in-process reload an IMMEDIATE install performs — the
-      // selection is already `.embedded` by then — so a freshly installed
-      // package would boot without spending anything and could stay
-      // unconfirmed forever.
+      // Repeated reads of the same pending package must not spend another launch attempt.
       var alreadySelected = false
       if case .pending(let selected) = launchSelection, selected == pending {
         alreadySelected = true
@@ -92,22 +82,8 @@ public final class CodemagicPatch: NSObject {
   }
 
   /**
-   Decides, once per process, whether an unconfirmed pending package has run
-   out of launch attempts and must be rolled back.
-
-   Both entry points into the SDK reach this: the static boot path above and
-   `CodemagicPatchModule`, whichever runs first. The decision lives here so the
-   two cannot drift — a rollback rule that fires on one path and not the other
-   would depend on how the host app is wired, which is exactly the kind of
-   difference nobody reproduces.
-
-   The metric is not written here. Its envelope needs a deployment key and a
-   device id, and the two callers resolve those differently: only the module
-   consults E2E launch arguments. Handing the write back through
-   `onCrashRollback` keeps that difference visible at the call site instead of
-   forking this function. The key of the failed package's `update.json` is read
-   here, so both callers report it and fall back to their native key only when
-   it names none.
+   * Both boot paths must evaluate rollback only once per process. Attribute a rollback to
+   * the failed package's deployment key when available.
    */
   internal static func prepareBootState(
     storage: CodemagicPatchStorage,

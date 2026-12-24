@@ -1,10 +1,3 @@
-// Loading shimmer block.
-// The `.skel` rules ported to utility literals. The shimmer
-// is a pure CSS animation, and base.css globally disables all animations under
-// `prefers-reduced-motion: reduce`, so the block degrades to a static tint.
-// Skeletons are decorative (aria-hidden) — the loading REGION owns the
-// status semantics (e.g. a `role="status"` wrapper on the screen).
-
 import { clsx } from "clsx";
 import type { CSSProperties } from "react";
 

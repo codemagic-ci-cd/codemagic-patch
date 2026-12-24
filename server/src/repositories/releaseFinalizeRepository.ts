@@ -122,6 +122,11 @@ export function createPostgresReleaseFinalizeRepository(
                   WHEN status = 'disabled' AND processing_finished_at IS NULL THEN $2
                   ELSE processing_finished_at
                 END,
+                phased_rollout_step_at = CASE
+                  WHEN $3 = 'release_enabled' THEN NULL
+                  WHEN $4 THEN $2
+                  ELSE phased_rollout_step_at
+                END,
                 -- An enable that lands re-arms auto-disable.
                 auto_disable_alerted_at = CASE
                   WHEN status = 'disabled' AND $3 = 'release_enabled' THEN NULL
@@ -145,7 +150,7 @@ export function createPostgresReleaseFinalizeRepository(
             WHERE id = $1
             RETURNING *
           `,
-          [claim.releaseRow.id, now, claim.jobRow.trigger_type],
+          [claim.releaseRow.id, now, claim.jobRow.trigger_type, !!claim.jobRow.patch_changes?.rollout_percentage],
         );
 
         const jobResult = await client.query<ReleaseJobRow>(

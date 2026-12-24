@@ -1,8 +1,5 @@
-// binary register | list | remove — cli/src/commands/binary.ts: the same endpoints, the
-// same confirmation, preview token and conflict rules, and the server's response as the
-// JSON output. A Capacitor registration is the embedded bundle and no fingerprint, read
-// from the store artifact's build record, so nothing is read from the project.
-// See cli-capacitor-tech-spec › Provenance.
+// Adapted from cli/src/commands/binary.ts. A Capacitor artifact supplies an embedded bundle
+// without a native fingerprint.
 
 import {
   describeChainChange,
@@ -397,10 +394,6 @@ export const binaryCommands: readonly CommandDefinition[] = [
   binaryRemove,
 ];
 
-// ---------------------------------------------------------------------------
-// The artifact
-// ---------------------------------------------------------------------------
-
 const registrationCacheByRun = new WeakMap<CliDeps, Map<string, Registration>>();
 
 async function readCachedRegistration(
@@ -490,10 +483,6 @@ function unrecordedPlatformHint(app: SelectedApp, platform: Registration["platfo
 function describeApp(app: SelectedApp): string {
   return app.name === app.id ? app.id : `"${app.name}" (${app.id})`;
 }
-
-// ---------------------------------------------------------------------------
-// Requests
-// ---------------------------------------------------------------------------
 
 type RegisterRequest = {
   deploymentId: string;
@@ -718,10 +707,6 @@ function reportProgress(
     );
   }
 }
-
-// ---------------------------------------------------------------------------
-// Output
-// ---------------------------------------------------------------------------
 
 function registerOutput(
   result: unknown,

@@ -1,13 +1,3 @@
-/**
- * `cmpatch demo` — watch an OTA update apply on a simulator against the
- * local evaluation stack.
- *
- * Same shape as `selfhost local-eval`: one progress tree from the header to
- * the closing line, a welcome before the first step, long work as steps,
- * questions over a settled step, and a confirm after the app is running
- * whose Ctrl+C means "not now" rather than a failed run.
- */
-
 import { writeFile } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 

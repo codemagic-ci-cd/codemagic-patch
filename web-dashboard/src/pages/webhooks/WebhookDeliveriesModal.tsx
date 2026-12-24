@@ -1,7 +1,3 @@
-// One webhook's delivery history: a row per event, newest first, with the
-// latest attempt's result. A row opens the exact body that was sent, and a
-// delivery that has stopped retrying on its own can be sent again.
-
 import { useState } from "react";
 
 import {

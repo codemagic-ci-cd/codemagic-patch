@@ -1,10 +1,3 @@
-// Appearance preference (light / dark / system). Resolved to a concrete
-// `data-theme` on <html> so CSS token overrides apply. Storage is the same
-// best-effort localStorage wrap as lastTeam / sidebar collapse: blocked
-// storage degrades to System instead of throwing. The inline script in
-// index.html must keep this key and the parse rules in lockstep so the
-// first paint matches the React sync.
-
 export type ThemePreference = "light" | "dark" | "system";
 export type ResolvedTheme = "light" | "dark";
 

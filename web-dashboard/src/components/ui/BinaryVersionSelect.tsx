@@ -1,6 +1,4 @@
-// Binary-version filter menu. Exact versions come from the timeseries
-// response (versions that reported in the range); `1.x` / `1.0.x` group rows
-// are derived from them. "Binary version" is the term the release table uses.
+// Derive version groups from the versions reported within the selected range.
 
 import { useState } from "react";
 

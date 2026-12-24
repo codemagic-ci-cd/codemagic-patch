@@ -128,7 +128,7 @@ Codemagic Patch is configured through **native resources**, not a JS API — the
 
 | Resource | Required | Meaning |
 | --- | --- | --- |
-| `CodemagicPatchDeploymentKey` | yes | Default deployment key for this app and track. To check another deployment for a call, pass `deploymentKey` to `sync()`, `wrap()`, or `checkForUpdate()`. See [Test a release in production with selected users](https://patch.codemagic.io/docs/using-patch/preparing-for-production#test-with-selected-users) |
+| `CodemagicPatchDeploymentKey` | yes | Default deployment key for this app and track. To check another deployment for a call, pass `deploymentKey` to `sync()`, `wrap()`, or `checkForUpdate()`. See [Switching deployments](https://patch.codemagic.io/docs/using-patch/switching-deployments) |
 | `CodemagicPatchApiUrl` | yes | API server origin (the server's `SERVER_URL`), e.g. `https://updates.example.com`. The SDK appends `/v1/...` |
 | `CodemagicPatchDownloadBaseUrl` | yes | Artifact origin (the server's `PUBLIC_BASE_URL`), e.g. `https://storage.example.com/codemagic-patch`. May include a bucket/path prefix; the SDK appends manifest/artifact paths |
 | `CodemagicPatchPublicKey` | no | PEM public key; required only when enforcing client-side signature verification |
@@ -288,7 +288,7 @@ import {
 } from "@codemagic/react-native-patch";
 ```
 
-`restartApp`, `allowRestart` / `disallowRestart`, and `hydrate` are also exported for controlling reload timing, `getRunningBundleUpdateMetadata()` reports the running OTA release (`{ label, packageHash, releaseNotes }`, or `null` on the embedded bundle), and `isNextVersionReady()` reports whether a newer package is installed and waiting for the next reload. See the [type definitions](https://github.com/codemagic-ci-cd/codemagic-patch/tree/main/client/src/types.ts) for the full API surface.
+`restartApp`, `allowRestart` / `disallowRestart`, and `hydrate` are also exported for controlling reload timing, `getRunningBundleUpdateMetadata()` reports the running OTA release (`{ label, packageHash, releaseNotes, deploymentKey }`, or `null` on the embedded bundle), and `isNextVersionReady()` reports whether a newer package is installed and waiting for the next reload. See the [type definitions](https://github.com/codemagic-ci-cd/codemagic-patch/tree/main/client/src/types.ts) for the full API surface.
 
 ## Testing
 
@@ -354,7 +354,7 @@ export default defineConfig({
 });
 ```
 
-Not covered yet: code signing (the fake reports no signing key), download progress, rollout percentages, per-deployment server responses (`server.release` returns the same release for every `deploymentKey`), and inspecting the metric events the SDK sends.
+Not covered yet: code signing (the fake reports no signing key), download progress, rollout percentages, and inspecting the metric events the SDK sends.
 
 ## Documentation
 

@@ -1,7 +1,4 @@
-// TanStack Query binding for the instance status endpoint.
-// `GET /v1/server/status` is `instance.read` (every signed-in account today).
-// A deployment without a status handler answers 501, and that single answer
-// both hides the sidebar entry and keeps the page off.
+// A 501 means this deployment has no status handler.
 
 import { useQuery } from "@tanstack/react-query";
 
@@ -19,12 +16,6 @@ export function isServerStatusUnavailable(error: unknown): boolean {
   return error instanceof HttpProblemError && error.status === 501;
 }
 
-/**
- * `GET /v1/server/status`. The sidebar and the page share this query, so a
- * page visit right after boot reuses the sidebar's answer; `staleTime` is
- * per caller (the sidebar only needs the 501-or-not answer, the page wants
- * fresh probes).
- */
 export function useServerStatus(options: { staleTime?: number } = {}) {
   return useQuery({
     queryKey: serverStatusKeys.detail(),

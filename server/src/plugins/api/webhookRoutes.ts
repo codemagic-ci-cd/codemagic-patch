@@ -43,13 +43,8 @@ interface WebhookDeliveryParams extends WebhookParams {
 }
 
 /**
- * `server/specs/webhooks-tech-spec.md`, Management API. Every route needs
- * `webhook.manage` on the endpoint's team, reads included.
- *
- * Create, update and rotate-secret stay session-only: they decide where
- * release data goes and hand out a secret. Delete only shrinks what is sent,
- * and test and redeliver send to a URL a session already approved, so those
- * three take an API token too.
+ * All operations require webhook.manage. Only a session can change destinations or issue
+ * secrets.
  */
 export function registerWebhookRoutes(
   controlPlane: FastifyInstance,

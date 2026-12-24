@@ -1,12 +1,6 @@
-// Capacitor counterpart of upstream codemagic-ci-cd/codemagic-patch@b41c6f556e13346ff9b666eb82490900672f1dd9
-// client/src/wrap.ts (Apache-2.0, client v0.5.0). `Patch.wrap(App)` is a React
-// higher-order component; Capacitor apps have no single component framework to wrap,
-// so this is the same behaviour as a plain function — see
-// specs/adr/0013-native-app-state-events.md:
-// 1. A `sync()` when called, where `wrap()` syncs when the root mounts.
-// 2. With `CheckFrequency.ON_APP_RESUME`, another `sync()` on every background- or
-//    inactive-to-active transition, from the native `CodemagicPatchAppStateChange`
-//    event instead of React Native's `AppState`.
+// Adapted from codemagic-ci-cd/codemagic-patch@b41c6f556e13346ff9b666eb82490900672f1dd9
+// client/src/wrap.ts (Apache-2.0). Call start after rendering because Capacitor has no React
+// root component to wrap. See specs/adr/0013-native-app-state-events.md.
 
 import CodemagicPatch from '../nativeCodemagicPatch';
 

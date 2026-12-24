@@ -146,15 +146,8 @@ async function advanceFoldWatermark(
 }
 
 /**
- * Moves the raw rows of `[$1, $2)`, one UTC day, into the aggregate tables.
- *
- * One statement, aggregating exactly the rows its DELETE returned, so the
- * rows counted and the rows removed cannot differ. An `Applied` deleting the
- * same day's `Failed` at the same moment (failure supersession) decides only
- * whether that failure is counted, never whether it is counted twice.
- * PostgreSQL runs each data-modifying CTE to completion exactly once even
- * though the final SELECT reads only the deleted rows. What is aggregated and
- * how is in `metricDayAggregationSql.ts`.
+ * Aggregate exactly the rows returned by DELETE so concurrent changes cannot cause a missed
+ * or double-counted event.
  */
 const FOLD_DAY_SQL = `
   WITH ${METRIC_DAY_SOURCE} AS (

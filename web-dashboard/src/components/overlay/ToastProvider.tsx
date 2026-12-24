@@ -1,14 +1,5 @@
-// Toast context + stacked auto-dismiss toasts.
-// `useToast()` exposes toast.success/error/info(message, opts?) plus
-// dismiss(id). Announcements follow an aria-live split: success/info
-// land in a polite region, errors in an assertive one — both regions are
-// portal-mounted ONCE and stay in the DOM (live regions must pre-exist for
-// screen readers to announce insertions). Every toast has a manual dismiss
-// button; hover or keyboard focus pauses the auto-dismiss timer (opt-out per
-// toast). Entry animation is the shared `rise` keyframes (app.css @theme),
-// which base.css suppresses under prefers-reduced-motion; removal is instant
-// (no JS-driven exit animation), so reduced-motion users see no movement at
-// all.
+// Reserve assertive announcements for errors so routine updates do not interrupt screen
+// readers.
 
 import {
   createContext,
@@ -146,10 +137,6 @@ export function useToast(): ToastApi {
   return api;
 }
 
-// Kind tint applied to BOTH svgs (status glyph and dismiss ×): the legacy
-// `.toast.ok svg { color: … }` hit every descendant svg directly, so the
-// dismiss icon was tinted too (and stayed tinted on hover — a direct color
-// always beats the button's inherited hover color). Ported verbatim.
 const KIND_TINT: Record<ToastKind, string> = {
   success: "text-green",
   error: "text-[#ff6b8a]",

@@ -1,13 +1,4 @@
-/**
- * The self-describing descriptor embedded as `cmpatch.json` inside a `.cmpatch`
- * release artifact.
- *
- * It carries everything intrinsic to a build (so the web/CLI can upload without
- * the React Native project checked out) plus advisory display data. The
- * deployment target and upload policy are intentionally NOT part of it — those
- * are supplied at upload time, which is what lets one artifact be dragged onto
- * any deployment or promoted across deployments.
- */
+/** The descriptor contains only information intrinsic to the bundle. */
 
 export const CMPATCH_SCHEMA_VERSION = 1;
 export const CMPATCH_KIND = "codemagic-patch-release";

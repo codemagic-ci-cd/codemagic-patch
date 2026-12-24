@@ -2,22 +2,9 @@ import type { ApiTokenId, OAuthSessionId, UserId } from "../domain";
 import type { ApiTokenRow, OAuthSessionRow } from "./rowMappers";
 
 /**
- * Credential generations (see migration 0021 and the server spec's
- * "Credential lifecycle" section).
- *
- * A credential is live only while its row's generation equals its owner's
- * `user_account.credential_generation`. Revoke-all and identity linking
- * advance the owner's generation; every lookup filters on
- * `ON_CURRENT_GENERATION`, so a credential written on an earlier generation
- * resolves as not found even where the revocation's row updates missed it.
- *
- * Every insert takes the owner's generation inside the statement, holding
- * `FOR SHARE OF u` on the owner's row. Revoke-all and identity linking update
- * that row, so an issue overlapping one waits for it and re-evaluates against
- * the new generation; concurrent issues for one user do not wait on each
- * other. Nothing else locks the row exclusively. Anything that ever needs to
- * must use `FOR NO KEY UPDATE`: `FOR UPDATE` would also block the `KEY SHARE`
- * locks that foreign-key inserts referencing `user_account` take.
+ * Read the owner's current generation under FOR SHARE when issuing credentials. This
+ * serializes issuance with revocation while allowing concurrent issues. Writers need FOR NO
+ * KEY UPDATE to avoid blocking foreign-key checks.
  */
 
 interface Queryable {
@@ -232,14 +219,8 @@ export interface RevokedCredentialCounts {
 }
 
 /**
- * Marks every session of the user revoked and deletes its API tokens. Run in
- * the transaction that advanced the user's generation, after that update.
- *
- * Row order matters: `refresh_token`, then `oauth_access_token`, then
- * `oauth_session`, the order `revokeOAuthSessionFamily` (logout, refresh-token
- * reuse) uses for one session. Logout holds the live refresh token, so it is
- * met at the first statement; reuse holds an already-revoked one that this
- * skips, so only the shared order keeps the two from waiting on each other.
+ * Lock refresh tokens, access tokens and sessions in that order across logout, token reuse
+ * and revoke-all to avoid deadlocks.
  */
 export async function revokeUserCredentials(
   client: Queryable,

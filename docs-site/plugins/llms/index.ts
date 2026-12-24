@@ -18,19 +18,8 @@ import {markdownTwinPath} from '../../src/utils/markdownTwin';
 import {LLMS_SECTIONS, LLMS_START_HERE} from './sections';
 
 /**
- * Agent-facing outputs, following llmstxt.org as subpath-hosted docs sites
- * use it:
- *
- * - every docs page gets a markdown twin at its URL plus `.md`
- *   (see `markdownTwinPath`);
- * - optional front matter `llmsAppendix` is injected into the twin where the
- *   page has `<LlmsAppendix />` (or appended if that marker is missing);
- * - `<baseUrl>llms.txt` lists the twins by absolute URL, grouped like the
- *   sidebar.
- *
- * `llms-full.txt` still comes from docusaurus-plugin-llms. In `docusaurus
- * start` the same files are served from `.docusaurus/llms/`, so the Send to
- * AI menu works without a build.
+ * Publish markdown at the same URLs in development and production so the Send to AI menu
+ * works before a build.
  */
 
 type Options = {title: string; description: string};
@@ -49,6 +38,57 @@ function sourcePath(siteDir: string, doc: DocMetadata): string {
 function frontMatterString(doc: DocMetadata, key: string): string {
   const value = (doc.frontMatter as Record<string, unknown>)[key];
   return typeof value === 'string' ? value.trim() : '';
+}
+
+const SKIP_SECTION_INDEX = /^(releases\/|roadmap$)/;
+
+// Labels that do not name a question. A heading stays when someone might
+// search for those words ("Dry runs and inspection", "Per-pull-request deployments").
+const SKIP_HEADINGS = new Set([
+  'next steps',
+  'related',
+  'see also',
+  'where to go next',
+  'summary',
+  'best practices',
+  'prerequisites',
+  'what you need',
+  'before you start',
+  'checklist',
+  'help and support',
+  'navigation',
+  'not covered yet',
+  'version control',
+  'ways to publish',
+  'why it matters',
+  'concept mapping',
+  'common features',
+  'key differences',
+  'what most ota tools share',
+  'what goes into it',
+  'how it helps',
+  'example production workflow',
+  'example rollout monitoring workflow',
+]);
+
+/** H2s for the llms.txt index. Release notes are dated headings, so they are omitted. */
+function sectionHeadings(markdown: string): string[] {
+  const body = markdown.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, '');
+  const headings: string[] = [];
+  let inFence = false;
+  for (const line of body.split('\n')) {
+    if (line.startsWith('```')) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    const match = /^##\s+(.+?)\s*(?:\{#[^}]+\})?\s*$/.exec(line);
+    if (!match) continue;
+    const text = match[1].replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').trim();
+    if (SKIP_HEADINGS.has(text.toLowerCase())) continue;
+    headings.push(text);
+  }
+  return headings;
 }
 
 async function renderTwin(
@@ -114,6 +154,7 @@ function renderLlmsTxt(
   options: Options,
   docsById: Map<string, DocMetadata>,
   absoluteUrl: (urlPath: string) => string,
+  headingsById: Map<string, string[]>,
 ): string {
   const twinUrl = (docId: string): string => {
     const doc = docsById.get(docId);
@@ -130,7 +171,7 @@ function renderLlmsTxt(
     '',
     `> ${options.description}`,
     '',
-    'Codemagic Patch is self-hosted over-the-air (OTA) updates for React Native and Capacitor (server, `cmpatch` and `cmpatch-capacitor` CLIs, and `@codemagic/react-native-patch` / `@codemagic/capacitor-patch` SDKs). Codemagic can also host Patch on request.',
+    'Codemagic Patch is over-the-air (OTA) updates for React Native and Capacitor. The usual path is Codemagic-hosted Patch: install the patch-react-native-setup skill from codemagic-ci-cd/codemagic-skills for React Native and Expo, or install the patch-capacitor-setup skill from codemagic-ci-cd/codemagic-skills for Capacitor and Ionic.',
     '',
     '**Where to start**',
     ...LLMS_START_HERE.map(({label, docId}) => `- [${label}](${twinUrl(docId)})`),
@@ -145,14 +186,18 @@ function renderLlmsTxt(
       const url = twinUrl(docId);
       const doc = docsById.get(docId)!;
       assigned.add(docId);
-      const description =
+      const description = (
         frontMatterString(doc, 'llmsDescription') ||
-        frontMatterString(doc, 'description');
+        frontMatterString(doc, 'description')
+      ).replace(/\s+/g, ' ').trim();
       lines.push(
         description
           ? `- [${doc.title}](${url}): ${description}`
           : `- [${doc.title}](${url})`,
       );
+      for (const heading of headingsById.get(docId) ?? []) {
+        lines.push(`  - ${heading}`);
+      }
     }
   }
 
@@ -176,7 +221,6 @@ export default function llmsPlugin(
   const absoluteUrl = (urlPath: string) => `${siteConfig.url}${urlPath}`;
   const llmsTxtPath = `${baseUrl}llms.txt`;
 
-  // URL path (with baseUrl) → file contents.
   let files = new Map<string, string>();
 
   async function writeFiles(rootDir: string): Promise<void> {
@@ -195,6 +239,14 @@ export default function llmsPlugin(
         ?.default as DocsLoadedContent | undefined;
       const docs = docsContent?.loadedVersions.flatMap((v) => v.docs) ?? [];
       const docsById = new Map(docs.map((doc) => [doc.id, doc]));
+      const headingsById = new Map<string, string[]>();
+      await Promise.all(
+        docs.map(async (doc) => {
+          if (SKIP_SECTION_INDEX.test(doc.id)) return;
+          const markdown = await fs.readFile(sourcePath(siteDir, doc), 'utf8');
+          headingsById.set(doc.id, sectionHeadings(markdown));
+        }),
+      );
 
       const banner = [
         '> ## Documentation Index',
@@ -203,7 +255,10 @@ export default function llmsPlugin(
       ].join('\n');
 
       const next = new Map<string, string>();
-      next.set(llmsTxtPath, renderLlmsTxt(options, docsById, absoluteUrl));
+      next.set(
+        llmsTxtPath,
+        renderLlmsTxt(options, docsById, absoluteUrl, headingsById),
+      );
       for (const doc of docs) {
         next.set(
           markdownTwinPath(doc.permalink),
@@ -220,7 +275,6 @@ export default function llmsPlugin(
       if (isServer) {
         return {};
       }
-      // Merged into the `docusaurus start` dev server config; ignored by builds.
       return {
         devServer: {
           static: [{publicPath: baseUrl, directory: devDir, watch: false}],

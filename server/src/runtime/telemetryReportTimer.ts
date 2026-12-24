@@ -31,17 +31,7 @@ const MIN_INITIAL_DELAY_MS = 5 * 60 * 1000;
 const MAX_INITIAL_DELAY_MS = 15 * 60 * 1000;
 const DEFAULT_TICK_MS = 60 * 60 * 1000;
 
-/**
- * Sends the daily usage report once per UTC day: a first attempt 5–15
- * minutes after start, then one attempt per hourly tick while the day has
- * not been reported and no `Retry-After` wait is pending.
- *
- * The random initial delay keeps a fleet restarted together from reporting
- * together. State lives in memory only, so a restart may report a day twice;
- * the collector answers the repeat with 429, which is treated as a wait, not
- * an error. Both timers are `unref()`ed: a usage report never holds the
- * process open.
- */
+/** Stagger the first attempt so servers that restart together do not all report at once. */
 export function createTelemetryReportTimer(
   options: TelemetryReportTimerOptions,
 ): TelemetryReportTimer {

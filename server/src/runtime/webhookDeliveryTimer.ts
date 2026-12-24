@@ -16,13 +16,8 @@ export interface WebhookDeliveryTimer {
 }
 
 /**
- * Drives webhook delivery (`server/specs/webhooks-tech-spec.md`, Delivery →
- * The delivery loop): a run on start, one every `intervalMs`, and one on
- * `poke()`. A run drains the queue batch by batch. A tick that arrives while a
- * run is still going is dropped; a poke is not: the run goes round once more,
- * since the poke may announce a delivery it had already looked past. The
- * retention sweep rides on the same loop, at most once an hour.
- * `intervalMs <= 0` disables the timer.
+ * A notification during a run may refer to a delivery already passed. Run again even though
+ * overlapping timer ticks are skipped.
  */
 export function createWebhookDeliveryTimer(options: {
   deleteExpiredEvents(before: Date): Promise<number>;

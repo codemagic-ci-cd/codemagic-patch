@@ -61,15 +61,8 @@ fi
 [[ "$SMOKE_TIMEOUT_SECONDS" =~ ^[0-9]+$ ]] && [ "$SMOKE_TIMEOUT_SECONDS" -gt 0 ] ||
   fail_selfhost "--smoke-timeout must be a positive integer"
 
-# The PUBLIC_BASE_URL negative checks in the node script verify the DELIVERY
-# path hides internal keys, but in the external storage modes they cannot see
-# the real policy surface: in gcs mode `_internal/*` lives in the separate
-# internal bucket (never reachable through PUBLIC_BASE_URL), and behind a CDN
-# the listing probe can degrade into a plain object GET. Probe the bucket
-# endpoints directly (R2 uses its public-domain management API instead),
-# requiring an explicit anonymous-access DENIAL (401/403) for S3/GCS:
-# a 404 would mean "not found in a bucket anonymous readers CAN see" — the
-# public-read misconfiguration these checks exist to catch.
+# Probe the delivery origin anonymously so storage credentials cannot mask a public access
+# policy error.
 SMOKE_STORAGE_MODE="$(selfhost_mode_from_env_file SELFHOST_STORAGE_MODE)"
 EXT_INTERNAL_PROBE_URL=""
 EXT_LIST_PROBE_URLS=""

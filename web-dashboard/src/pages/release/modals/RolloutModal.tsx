@@ -1,17 +1,4 @@
-// Increase-rollout modal for a rollout-only patch.
-// Current % is read-only; the slider and number input stay in sync —
-// the `data-rollout` group implemented as controlled state,
-// with the slider clamped to ≥ current (`min` attribute
-// instead of a JS clamp). Client validation: integer 1–100 and STRICTLY
-// greater than current ("Rollout can only increase. Set to 100 to
-// complete."). Sends `{ rollout_percentage }` ALONE via
-// usePatchReleaseMetadata (never combined with `status`); the hook's
-// invalidation refetches the release detail + its deployment history, so
-// success here is toast + close. NOT optimistic (the worker job is async,
-// optimistic vs async). `409 active-release-job` renders the
-// blocking notice with a manual Retry — each press is a new mutate(), no
-// auto-retry. Mounted only while a target release is set, so state and
-// mutation errors reset on every open.
+// Rollout can only increase. Keep the current value as the lower bound.
 
 import { useId, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
@@ -47,25 +34,28 @@ import {
 } from "../../../components/ui/summary";
 
 export interface RolloutModalProps {
+  initialPercentage?: number;
   /** Target release; null keeps the modal unmounted (closed). */
   release: Release | null;
   onClose: () => void;
 }
 
-export function RolloutModal({ release, onClose }: RolloutModalProps) {
+export function RolloutModal({ release, onClose, initialPercentage }: RolloutModalProps) {
   // Unmounted while closed: form + mutation state reset for free on reopen,
   // and no hooks run when the modal is idle.
   if (release === null) {
     return null;
   }
-  return <RolloutModalContent release={release} onClose={onClose} />;
+  return <RolloutModalContent initialPercentage={initialPercentage} release={release} onClose={onClose} />;
 }
 
 function RolloutModalContent({
+  initialPercentage,
   release,
   onClose,
 }: {
   release: Release;
+  initialPercentage?: number;
   onClose: () => void;
 }) {
   const patchMutation = usePatchReleaseMetadata();
@@ -75,7 +65,7 @@ function RolloutModalContent({
   const current = release.rolloutPercentage;
   // Single source of truth for both controls: the number input's raw text.
   // The slider renders/parses through it, so the two can never diverge.
-  const [text, setText] = useState(String(current));
+  const [text, setText] = useState(String(initialPercentage ?? current));
 
   const busy = patchMutation.isPending;
   const parsed = parseWholePercent(text);
@@ -254,8 +244,6 @@ function parseWholePercent(text: string): number | null {
   const value = Number.parseInt(trimmed, 10);
   return value >= 1 && value <= 100 ? value : null;
 }
-
-// --- Problem presentation helpers (file-local per house convention) ---------
 
 function problemBehavior(error: unknown): ProblemBehavior | null {
   return error instanceof HttpProblemError ? classifyProblem(error) : null;

@@ -47,7 +47,6 @@ export {
 } from "./binaryVersionRepository";
 export {
   evaluateAutoDisableDeployments,
-  autoDisableJudgment,
   listAutoDisableCandidates,
   type AutoDisableCandidate,
   type AutoDisableEvaluation,

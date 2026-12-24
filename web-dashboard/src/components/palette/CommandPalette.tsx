@@ -1,22 +1,3 @@
-// ⌘K / Ctrl+K command palette: one overlay that jumps anywhere in the
-// dashboard, so navigation never requires the mouse. `./commands` owns the data
-// model and the ranking; this file owns the hotkey, the dialog and the catalog.
-//
-// Every row is a navigation. The Actions rows land on a page with its dialog
-// already open (`?new=1`), which is why this component needs no toast, no
-// clipboard and no app-shell state of its own.
-//
-// The hotkey listener is CAPTURE phase so the browser's own Ctrl/⌘+K
-// (address-bar search) is preempted, and it stands down whenever another
-// `aria-modal` dialog is mounted: Modal and MobileNavDrawer recapture focus at
-// the document level while they are up, so a palette stacked over one would
-// lose its input.
-//
-// The dialog repeats Modal's overlay contract rather than reusing Modal, which
-// is built around a titled header: focus moves in on open and RESTORES to the
-// opener on close, body scroll is locked, Esc and backdrop click close, and a
-// document-level focusin listener pulls stray focus back into the input.
-
 import {
   useCallback,
   useEffect,
@@ -125,8 +106,6 @@ export function CommandPalette({
     <TeamPalette teamId={teamId} onClose={close} />
   );
 }
-
-// --- Catalog ---------------------------------------------------------------
 
 interface CommandContext {
   go: (to: string) => void;
@@ -509,9 +488,7 @@ function buildCommands(
   return commands;
 }
 
-// --- Data branches ---------------------------------------------------------
-// Split so the team hooks stay unconditional and `useApps` is never called with
-// a team-less id; both branches render the same frame.
+// Keep team queries out of routes without a team.
 
 interface BranchProps {
   onClose: () => void;
@@ -613,8 +590,6 @@ function TeamPalette({ teamId, onClose }: BranchProps & { teamId: string }) {
   );
 }
 
-// --- Dialog ----------------------------------------------------------------
-
 const OVERLAY =
   "fixed inset-0 z-[110] flex animate-fade items-start justify-center overflow-auto bg-overlay-soft p-4 pt-[12vh] max-shell:pt-[8vh]";
 
@@ -624,8 +599,6 @@ const PANEL =
 const OPTION =
   "flex w-full items-center gap-[11px] rounded-sm border-0 px-[11px] py-2.5 text-left text-[15px] font-medium [transition:.12s]";
 
-// Idle and active swap wholesale (both set background and color) per the
-// no-merge contract in Button.tsx.
 const OPTION_IDLE = "bg-transparent text-fg";
 const OPTION_ACTIVE = "bg-blue-tint text-fg";
 
@@ -771,12 +744,7 @@ function PaletteFrame({
   );
 
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    // While an IME is composing (Japanese/Chinese/Korean candidate selection)
-    // the arrows walk the candidate list and Enter confirms a candidate, so
-    // those keystrokes belong to the input method, not to the palette —
-    // otherwise confirming a candidate would run the highlighted command.
-    // `keyCode === 229` is the Safari fallback: it ends composition before the
-    // keydown, leaving `isComposing` already false on the confirming Enter.
+    // Leave arrows and Enter to the input method during composition.
     if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) {
       return;
     }

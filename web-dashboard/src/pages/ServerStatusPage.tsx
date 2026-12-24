@@ -1,9 +1,4 @@
-// Host-level install status (health, disk, object storage, Patch releases).
-// Every server probe arrives in the same `{ status, ... }` envelope; `skipped`
-// rows are omitted rather than shown as failures, except Download URL, which
-// stays visible as "Not checked" (the server skips loopback origins). Running
-// version is `server/package.json` `version`. `topology` decides which cards
-// apply: Disk only with a bundled Postgres/Silo, Version only on self-host.
+// A skipped check may be inapplicable to this installation.
 
 import { useQuery } from "@tanstack/react-query";
 

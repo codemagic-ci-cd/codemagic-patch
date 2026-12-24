@@ -4,5 +4,7 @@ export type {
   PatchFakeMethod,
   PatchFakeSeed,
   PatchFakeServer,
+  PatchInstalledPackageSeed,
   PatchPackageSeed,
+  PatchReleaseSeed,
 } from "./types";

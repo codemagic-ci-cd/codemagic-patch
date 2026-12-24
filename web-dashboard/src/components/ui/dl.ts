@@ -1,11 +1,3 @@
-// Definition-list literals (legacy `.dl dt` / `.dl dd`), shared by the metadata
-// panels on ReleaseDetail / Metrics / Profile. The last row of each type drops
-// its divider (legacy `:last-of-type` border-bottom:0). Apply `DL` to the <dl>
-// itself; DL_DT / DL_DD to the <dt> / <dd>.
-//
-// DL_DD carries `min-w-0 [overflow-wrap:anywhere]` so a single long unbreakable
-// value (e.g. a long account email) wraps within its row instead of forcing the
-// 1fr track — and the whole grid — past the min-w-0 content area on narrow phones.
 export const DL = "grid-cols-[auto_1fr] [display:grid]";
 
 export const DL_DT =

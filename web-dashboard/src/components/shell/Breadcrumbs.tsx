@@ -1,20 +1,3 @@
-// Route-derived breadcrumbs for app hierarchy screens ("Apps › App ›
-// Deployment › Release; IDs resolve to names (skeleton text while resolving)").
-// In single-team OSS mode team-level leaf routes (overview, apps list,
-// members) omit breadcrumbs — the page <h1> already carries the title. In
-// multi-team mode every team-scoped trail is prefixed with the team-name
-// crumb (link to the team overview) since it disambiguates, and team-level
-// leaves keep a static label after it. Entity ids come
-// from the route params (teamId/appId/depId/releaseId) and resolve through
-// the existing query hooks, cache-first — a navigation from a list that
-// already populated the cache paints names instantly, otherwise a small inline
-// Skeleton shows. Deployment names come from the app's deployment list
-// (`useDeployments`) because no single-deployment GET exists
-// (api/hooks/deployments.ts). Account routes keep a short trail
-// (Account › Profile / API tokens). DOM/classes follow the `.crumbs` nav
-// structure (`›` separators, `.cur` leaf); each name component falls back to
-// the raw id when resolution fails so the trail never blanks.
-
 import { Fragment } from "react";
 import { Link, useLocation, useParams } from "react-router";
 import type { ReactNode } from "react";
@@ -175,8 +158,7 @@ function buildCrumbs(
   return [];
 }
 
-// --- Id → name resolvers (hooks isolated per crumb so they only run when
-// --- their param exists; pending → inline skeleton, failure → raw id) ------
+// Each breadcrumb fetches a name only when its route parameter exists.
 
 function TeamName({ teamId }: { teamId: string }) {
   const query = useTeam(teamId);

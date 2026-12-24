@@ -1,12 +1,6 @@
 // Adapted from codemagic-ci-cd/codemagic-patch@f22294f7c2599b79979b8620e5cb6db4bf3bdf0a
-// client/ios/CodemagicPatchFailure.swift (Apache-2.0). Phase 3 ported only the
-// crash-loop launch-attempt budget; the HTTP-failure detail-code/message plumbing below
-// is added now that fetchManifest()/downloadUpdate() (Phase 4) actually produce HTTP
-// failures to classify. There is no iOS equivalent of Android's ApplicationExitInfo
-// capture — BootState.androidPreviousProcessExit is always null on iOS
-// (src/definitions.ts). The configurable budget (`defaultMaxLaunchAttempts`/
-// `maxLaunchAttemptsKey`) follows
-// codemagic-ci-cd/codemagic-patch@b41c6f556e13346ff9b666eb82490900672f1dd9 (client v0.5.0).
+// client/ios/CodemagicPatchFailure.swift (Apache-2.0). Launch budget from
+// b41c6f556e13346ff9b666eb82490900672f1dd9.
 import Foundation
 
 /// The domain `httpStatusCode(_:)` recognizes — distinct from whatever domain a
@@ -71,18 +65,8 @@ enum CodemagicPatchFailure {
         return String(nsError.code)
     }
 
-    /// The origin's own words for a failed request, relayed rather than invented.
-    ///
-    /// OTA artifacts and manifests are served by object storage or a CDN, never by the
-    /// API server, and those answer a non-2xx with an error document naming what went
-    /// wrong — `NoSuchKey` for an artifact that was never uploaded, `AccessDenied` for a
-    /// bucket policy, `SignatureDoesNotMatch` for signing. That distinction is the whole
-    /// diagnostic value of a 403 or 404, and it is something only the origin can say.
-    ///
-    /// Only `<Code>` and `<Message>` are taken, because the same document also carries
-    /// `<Key>` and `<Resource>`, which embed the deployment key and package hash.
-    /// Returns an empty string when the body yields neither tag — a CDN's HTML error
-    /// page, say. The SDK does not compose a stand-in.
+    /// Preserve the origin's diagnostic text. Object storage and CDNs can return different
+    /// errors for the same status.
     static func storageErrorMessage(_ body: String?) -> String {
         guard let body = body, !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return ""

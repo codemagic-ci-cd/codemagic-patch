@@ -6,12 +6,7 @@ import com.getcapacitor.Logger
 import com.getcapacitor.PluginConfig
 import org.json.JSONObject
 
-/**
- * Resolved plugin configuration — see specs/adr/0003-configuration-via-capacitor-config.md.
- *
- * `publicKey` is the only optional field (`PROTOCOL.md`'s signature enforcement is
- * itself optional); `deploymentKey`, `apiUrl` and `downloadBaseUrl` are required.
- */
+/** Only signature verification is optional. */
 internal data class CodemagicPatchConfig(
     val deploymentKey: String,
     val apiUrl: String,
@@ -28,18 +23,7 @@ internal class CodemagicPatchConfigError(
     message: String,
 ) : Exception(message)
 
-/**
- * Reads `deploymentKey`/`apiUrl`/`downloadBaseUrl`/`publicKey`, preferring a native
- * resource override (`res/values/strings.xml`) over the Capacitor plugin config
- * (`capacitor.config.ts`'s `plugins.CodemagicPatch.android.*`) — the precedence ADR-0003
- * specifies for CI-injected, per-environment secrets that shouldn't require rewriting
- * `capacitor.config.ts`. The resource *names* (`CodemagicPatchDeploymentKey`, etc.) are
- * unprefixed and unchanged from upstream's own native-resource keys (see
- * specs/adr/0003-configuration-via-capacitor-config.md's Context section) — Android's own
- * `strings.xml` is already platform-specific, so no `android.` prefix is needed there;
- * the prefix only matters for the single shared `capacitor.config.ts`, where both
- * platforms' blocks coexist.
- */
+/** Native overrides take precedence over Capacitor settings. */
 internal object CodemagicPatchConfigResolver {
     private const val PLATFORM = "android"
 
@@ -94,16 +78,7 @@ internal object CodemagicPatchConfigResolver {
     }
 
     /**
-     * The crash-rollback launch-attempt budget: the `CodemagicPatchMaxLaunchAttempts`
-     * string resource, else `plugins.CodemagicPatch.android.maxLaunchAttempts`, else
-     * [CodemagicPatchFailure.DEFAULT_MAX_LAUNCH_ATTEMPTS].
-     *
-     * Kept apart from [resolve] because boot selection needs it even when the required
-     * network config is missing. It never throws: like upstream, a value that is present
-     * but not a positive integer up to `Int.MAX_VALUE` logs a warning and falls back to
-     * the default, because a typo in app config must not take OTA boot down with it.
-     * An invalid higher-precedence value does not fall through to the lower one, since
-     * it was set precisely to override it.
+     * The launch budget must be a positive integer. Native configuration takes precedence.
      */
     fun resolveMaxLaunchAttempts(
         context: Context,
@@ -177,15 +152,5 @@ internal fun parseMaxLaunchAttempts(raw: Any): Int? {
     return value?.takeIf { it in 1..Int.MAX_VALUE.toLong() }?.toInt()
 }
 
-/**
- * Trims and treats an all-whitespace value the same as absent. A code-review finding
- * noted iOS already did this for both its config sources (`CodemagicPatchConfig.swift`)
- * while Android only checked `isNotBlank()` and kept the raw, untrimmed value — the
- * exact same CI-injected `deploymentKey` (e.g. one that picked up a trailing newline
- * from a shell heredoc writing `strings.xml`) produced a working manifest URL on iOS
- * and a broken one on Android. A top-level function, not private to the resolver, so a
- * plain JVM unit test can exercise it directly — the resolver's own tests use the
- * closure-based overload above, whose lookup closures already return pre-resolved
- * values and never exercise this normalization at all.
- */
+/** Treat whitespace-only overrides as absent on both platforms. */
 internal fun cleanConfigValue(raw: String?): String? = raw?.trim()?.takeIf { it.isNotEmpty() }

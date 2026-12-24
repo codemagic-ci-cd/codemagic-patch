@@ -1,10 +1,8 @@
 import type { ControlPlaneAction, RoleDefinitionId } from "../domain";
 
 /**
- * App-scoped role bindings (`role_binding.scope_type = 'app'`). A role granted
- * on one app carries only the role's actions on that app's own resources (the
- * app, its deployments and releases); team-level actions stay with team
- * bindings. Background: wiki/discussions/app-scoped-access.md.
+ * App-scoped grants apply only to that app and its resources. Team actions require a team
+ * binding.
  */
 
 /** The actions an app binding grants on its app, sorted. */

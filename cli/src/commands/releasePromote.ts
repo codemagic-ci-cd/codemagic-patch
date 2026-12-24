@@ -45,7 +45,7 @@ export async function executeReleasePromote(
     body.release_notes = command.releaseNotes;
   }
 
-  body.rollout_percentage = command.rolloutPercentage;
+  if (command.rolloutPercentage !== undefined) body.rollout_percentage = command.rolloutPercentage;
 
   if (command.targetBinaryVersion !== undefined) {
     body.target_binary_version = command.targetBinaryVersion;
@@ -59,7 +59,7 @@ export async function executeReleasePromote(
       ["sourceReleaseLabel", command.sourceRelease.releaseLabel],
       ["destinationDeploymentId", destinationDeploymentId],
       ["targetBinaryVersion", command.targetBinaryVersion],
-      ["rollout", String(command.rolloutPercentage)],
+      ["rollout", String(command.rolloutPercentage ?? "deployment default")],
       ["mandatory", command.isMandatory === undefined ? undefined : String(command.isMandatory)],
       ["disabled", String(command.disabled)],
       // Only a clear is worth a line: it replaces the inherited notes with none.

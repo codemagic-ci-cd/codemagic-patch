@@ -1,3 +1,5 @@
+import type { PhasedRolloutDecision } from "../../app/phasedRolloutPolicy";
+import { type phasedRolloutPolicyToJson } from "../../app/phasedRolloutPolicy";
 import type {
   App,
   AppPlatform,
@@ -62,6 +64,7 @@ export interface AutoDisablePolicyWire {
 
 export interface DeploymentWire {
   app_id: Deployment["appId"];
+  phased_rollout: ReturnType<typeof phasedRolloutPolicyToJson>;
   auto_disable: AutoDisablePolicyWire;
   created_at: Date;
   deployment_key: string;
@@ -75,6 +78,7 @@ export interface DeploymentWire {
 }
 
 export interface ReleaseWire {
+  phased_rollout?: PhasedRolloutDecision | null;
   app_id: Release["appId"];
   auto_disabled_at: Release["autoDisabledAt"];
   auto_disabled_reports: Release["autoDisabledReports"];
@@ -540,6 +544,7 @@ export interface MonthlyActiveDevicesWire {
 }
 
 export interface ReleasePreviewDeploymentWire {
+  phased_rollout: DeploymentWire["phased_rollout"];
   app_id: string;
   app_name: string;
   id: string;

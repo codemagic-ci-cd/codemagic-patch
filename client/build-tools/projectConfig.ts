@@ -1,11 +1,5 @@
-// Guards against a fingerprint.config file that exists but that the engine
-// would silently not apply. The pinned engine's loader (`build/Config.js`)
-// requires `fingerprint.config.js` or `fingerprint.config.cjs`, treats a
-// config that throws as `{}`, keeps only named members (so an ES module's
-// `export default { ... }` contributes nothing), and never looks at other file
-// names. Each of those would yield a digest for a configuration the project did
-// not ask for (its `preset`, `fileHookTransform`, `ignorePaths`, `sourceSkips`
-// dropped without a word), so the calculator fails instead.
+// The engine silently ignores some invalid configs. Reject them before computing a digest
+// with unintended defaults.
 
 import { statSync } from "node:fs";
 import { createRequire } from "node:module";

@@ -1,10 +1,3 @@
-// The credential store as the rest of this CLI uses it: credentialStore.ts with one
-// thing added around it. An unreadable store surfaces there as a bare SyntaxError, or as
-// "Invalid credential store file", and stops every command that would authenticate with
-// it. So every failure to read it is turned into a message that names the file and says
-// what to do. Nothing is ever deleted or overwritten on the user's behalf: a store this
-// version cannot read may be one a newer cmpatch-capacitor reads perfectly well.
-
 import { CLI_NAME } from "./branding";
 import {
   loadStoredCredential as loadRaw,

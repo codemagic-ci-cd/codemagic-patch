@@ -1,8 +1,4 @@
-/**
- * `cmpatch selfhost install --fly` (wiki/discussions/fly-setup-wizard.md).
- * Secrets ride on `fly secrets import` stdin, never on an argv, in fly.toml or
- * in a notice.
- */
+/** Pass secrets on stdin so they stay out of command arguments, logs and fly.toml. */
 
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -844,13 +840,8 @@ async function createBuckets(
 const KEY_CHECK_BODY = "cmpatch install check\n";
 
 /**
- * A disposable PUT, GET and DELETE on both buckets with the minted key, and an
- * anonymous GET of each object while it exists: the public one must serve it,
- * the private one must refuse it. That is how a reused bucket's visibility is
- * checked, so nothing reads it from flyctl. `--admin` reaches every
- * bucket in the Tigris login's active organization, so a key minted in another
- * organization than the Fly one the buckets were created in fails here instead
- * of on the first upload, which `/health/ready` would never notice.
+ * Test both credential access and anonymous reads to catch accidentally public private
+ * buckets.
  */
 async function proveTigrisKey(
   deps: CommandDeps,

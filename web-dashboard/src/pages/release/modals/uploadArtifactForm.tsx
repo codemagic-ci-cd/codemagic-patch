@@ -64,6 +64,7 @@ import {
 const CODE_SIGNING_DOCS_URL = `${PATCH_DOCS_SITE_URL}/using-patch/security?sdk=react-native#code-signing-update-integrity`;
 
 export interface UseUploadArtifactFormOptions {
+  phasedStart?: number;
   deploymentId: string;
   deploymentName: string;
   /** The app's platform; an artifact for the other one is not submitted. */
@@ -72,6 +73,7 @@ export interface UseUploadArtifactFormOptions {
 }
 
 export function useUploadArtifactForm({
+  phasedStart,
   deploymentId,
   deploymentName,
   appPlatform,
@@ -99,7 +101,7 @@ export function useUploadArtifactForm({
       const parsed = await readArtifactFile(file);
       setArtifact(parsed);
       setFileName(file.name);
-      setForm(seedPolicyForm(parsed.descriptor.defaults));
+      setForm(seedPolicyForm(parsed.descriptor.defaults, phasedStart));
       setPublicationFlow((previous) =>
         transitionReleasePublicationFlow(previous, { type: "artifactChanged" }),
       );
@@ -371,7 +373,7 @@ export function useUploadArtifactForm({
                   </span>
                 ) : (
                   <span id={rolloutHintId} className={FIELD_HINT}>
-                    Share of devices that receive this release.
+                    {phasedStart && rolloutValue < 100 ? "Phased rollout increases this percentage automatically while healthy." : "Share of devices that receive this release."}
                   </span>
                 )}
               </div>

@@ -182,7 +182,7 @@ Fallback — device with no known hash, or primary 404:
 - If rollout excludes the latest target and `previous_package_info` exists, the client may use `previous_package_info` as the fallback candidate.
 - `previous_package_info` mirrors the root manifest descriptor so the client can use it without making an extra request.
 - `is_mandatory` is already resolved by the server. The server may convert an optional target to mandatory if any intermediate release in the upgrade chain is mandatory.
-- `patch_size` is informational in MVP and must not be treated as an install blocker.
+- `patch_size` is informational and must not be treated as an install blocker.
 
 ### Releases Older Than the Binary
 
@@ -358,9 +358,9 @@ offset 263):
   the absolute application container and package directories. Both limits are
   enforced at bundle ingest and again in the archive writer.
 
-  **Compatibility:** client SDKs earlier than `0.1.4` reject `'L'` records, so
+  **Compatibility:** `@codemagic/react-native-patch` earlier than `0.1.4` rejects `'L'` records, so
   a release whose payload contains an unsplittable path installs only on
-  devices running SDK ≥ 0.1.4; the CLI warns at publish time when a bundle
+  devices running `@codemagic/react-native-patch` ≥ `0.1.4` (or `@codemagic/capacitor-patch`, which supports `'L'` from `0.1.0`); the CLI warns at publish time when a bundle
   needs long-name encoding.
 - **Standard checksum.** Header checksum is the unsigned sum of all 512 header
   bytes with the checksum field taken as eight spaces, written at offset 148 as
@@ -687,11 +687,11 @@ The payload is best-effort observability and must never cost the server a
 ## Protocol Rules Not Well Represented by Swagger
 
 - The update-check protocol is static-delivery-first. OpenAPI cannot adequately express that the client builds deterministic download paths and resolves update availability by hash comparison.
-- `404` on `manifest.json` means "no manifest exists for this current hash". It is a no-op and is not equivalent to `target_package_hash = null`.
+- A `404` on the **primary** manifest path (`/{deployment_key}/{binary_version}/{current_package_hash}/manifest.json`) — and a `403` at the embedded hash only — means "no pre-generated manifest for this specific hash" and triggers a single retry against the **fallback** path (`/{deployment_key}/{binary_version}/manifest.json`), per [Path Rule](#path-rule). A `404` on the **fallback** path is a no-op and is not equivalent to `target_package_hash = null`.
 - `target_package_hash = null` is an explicit binary-fallback instruction, not an absence of manifest.
-- The client must never construct an alternative manifest path after a manifest fetch failure.
-- Rollout stickiness uses `md5(installation_id + "-" + release_label) % 100 < rollout_percentage`. The `% 100` operand is computed by a fixed digest→integer reduction that every implementation must match: take the lowercase hex MD5 digest, read its first 8 hex characters (the first 4 digest bytes, big-endian) as an unsigned 32-bit integer, then apply `% 100` to obtain a bucket in `[0, 99]`. A device is eligible when its bucket is `< rollout_percentage`. A naive reading that takes the full 128-bit digest modulo 100 produces a different bucket and must not be used.
-- The client does not perform a second rollout evaluation on `previous_package_info` in MVP.
+- Beyond the single primary → fallback retry defined in [Path Rule](#path-rule), the client must never construct any other alternative manifest path after a fetch failure.
+- Rollout stickiness uses `md5(device_id + "-" + release_label) % 100 < rollout_percentage`. The `% 100` operand is computed by a fixed digest→integer reduction that every implementation must match: take the lowercase hex MD5 digest, read its first 8 hex characters (the first 4 digest bytes, big-endian) as an unsigned 32-bit integer, then apply `% 100` to obtain a bucket in `[0, 99]`. A device is eligible when its bucket is `< rollout_percentage`. A naive reading that takes the full 128-bit digest modulo 100 produces a different bucket and must not be used.
+- The client does not perform a second rollout evaluation on `previous_package_info`.
 - `meta.json` is fire-and-forget and must not block or retry-gate the manifest path.
 
 ## Metric Lifecycle Names

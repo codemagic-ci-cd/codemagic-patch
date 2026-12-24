@@ -1,9 +1,4 @@
-// The "Codemagic Patch build metadata" step (client/specs/build-integration/Spec.md):
-// an Xcode run-script phase and a Gradle line whose text the installed SDK
-// defines in build-tools/native/build-integration.json. Wire never carries its
-// own copy.
-// Both files are edited as text, so every byte outside the step stays as it
-// was; the parsed project is only used to find where the step goes.
+// Use the installed SDK's integration text so wiring follows the project's version.
 
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -27,7 +22,7 @@ export type BuildIntegration = {
   android: { groovy: string; kotlin: string };
 };
 
-/** The build step name of build-metadata §1, for messages written before any definition is loaded. */
+/** Fallback name for errors raised before the build step definition loads. */
 export const BUILD_STEP_NAME = "Codemagic Patch build metadata";
 /** The bundle phase the step runs after and the target type it goes into, for the same use. */
 export const BUNDLE_PHASE_NAME = "Bundle React Native code and images";
@@ -105,8 +100,6 @@ export type BuildStepFinding =
   | { kind: "current" }
   | { kind: "outdated"; contents: string; targets?: string[] }
   | { kind: "conflict"; reason: string; manual: string[] };
-
-// --- Xcode ------------------------------------------------------------------
 
 /** The bundle phase's script tells which integration's environment the phase must apply. */
 function bundleIntegration(script: string): "expo" | "rn" | undefined {
@@ -471,8 +464,6 @@ export function inspectBuildStep(
     ? inspectXcodeBuildStep(text, definition.ios)
     : inspectGradleBuildStep(text, where.file.endsWith(".kts") ? "kotlin" : "groovy", definition.android);
 }
-
-// --- Gradle -----------------------------------------------------------------
 
 /** Comments and string contents blanked out, line structure kept. */
 function maskGradle(text: string): string {

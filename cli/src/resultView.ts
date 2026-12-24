@@ -1,14 +1,3 @@
-// How a command's result is shown to a person.
-//
-// Results come in three shapes and only one of them is a table. A list of
-// things is tabular; a single record is a set of labelled fields; and an action
-// is neither — the user changed something and wants to read what changed, not
-// to be handed its serialised form. Rendering all three as a KEY/VALUE table
-// gave every command the presentation of the one shape that fit worst.
-//
-// Machine-readable output does not come through here: `--format json` and piped
-// stdout are handled before any of this.
-
 import { isRecord, type Palette } from "./output";
 
 /**

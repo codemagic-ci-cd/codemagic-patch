@@ -89,7 +89,6 @@
   --search-local-modal-background: #ffffff;
   --search-local-hit-background: #ffffff;
   --search-local-hit-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
-  /* Plugin uses this for selected-row background */
   --search-local-highlight-color: #eef1f4;
   --search-local-hit-active-color: var(--ifm-font-color-base);
 }
@@ -103,7 +102,6 @@
   --search-local-modal-background: #1b1b1d;
   --search-local-hit-background: #242526;
   --search-local-hit-shadow: none;
-  /* Slightly lifted tint on dark background */
   --search-local-highlight-color: #3a3d41;
   --search-local-hit-active-color: var(--ifm-font-color-base);
 }

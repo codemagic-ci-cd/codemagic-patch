@@ -1,7 +1,5 @@
-// The React Native build-metadata writer (specs/build-metadata.md §5.1, §5.2).
-// It computes the record for one build and owns CodemagicPatchBuild.json at
-// the path the build integration passes. That one file is the only thing it
-// writes, replaces or removes; the bundle files it reads are never changed.
+// The writer owns only CodemagicPatchBuild.json. Never modify the embedded assets it
+// describes.
 
 import { randomBytes } from "node:crypto";
 import { lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -50,7 +48,6 @@ export type WriteResult = {
   leftovers: string[];
 };
 
-/** Only the exact value `1` opts out (§5.1 rule 5). */
 export function isBuildMetadataOptedOut(env: Readonly<Record<string, string | undefined>>): boolean {
   return env[SKIP_BUILD_FINGERPRINT_ENV] === "1";
 }
@@ -134,8 +131,8 @@ function existingBuildTime(bytes: Buffer): number | null {
 }
 
 /**
- * Writes the record unless the file already holds it with a valid `buildTime`,
- * which is then kept (§5.1 rules 2 and 3). Returns whether it wrote.
+ * Preserve a valid buildTime when the record is unchanged. Return whether the file was
+ * written.
  */
 function writeRecordIfChanged(
   file: string,
@@ -190,7 +187,7 @@ export function removeBuildMetadata(file: string): boolean {
  */
 export async function writeBuildMetadata(input: WriteInput): Promise<WriteResult> {
   const { platform } = input;
-  // Checked in both modes: an unsupported name is never "no bundle" (§5.2 rule 6).
+  // Reject an unsupported bundle name even when a missing bundle would be allowed.
   assertSupportedBundleName(platform, input.bundleName);
 
   let embedded: EmbeddedPair | null = null;

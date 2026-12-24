@@ -1,9 +1,3 @@
-/**
- * Short local commands whose output is read rather than shown — `docker
- * info`, `git status`, `lsof`. The same `runProcess` the ssh layer uses, so
- * every probe here runs in tests without a process being spawned.
- */
-
 import type { CommandDeps } from "../shared";
 
 export type CaptureResult = {

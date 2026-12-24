@@ -1,8 +1,3 @@
-/**
- * The Cloudflare branch: collecting the token and zone (on a first install and
- * as the repair unit), and turning the proxy on once the server is up.
- */
-
 import { PRODUCT_NAME } from "../../branding";
 import {
   buildTokenTemplateUrl,
@@ -141,10 +136,6 @@ export async function collectCloudflare(
   }
 }
 
-// ---------------------------------------------------------------------------
-// The wizard: turning Cloudflare on, once the server is up
-// ---------------------------------------------------------------------------
-
 /**
  * How Cloudflare is reached for the proof-of-proxy request: the same MinIO
  * readiness path the CloudFront probes use, aliased rather than respelled so
@@ -161,17 +152,7 @@ type FinishInput = {
 const NOT_THROUGH_CLOUDFLARE_YET = "Downloads are not going through Cloudflare yet:";
 
 /**
- * Returns whatever is left for the user to do, for the closing summary.
- *
- * Nothing in here can fail the command: the server is installed and healthy by
- * this point, and downloads work from it directly. What this step buys is
- * knowing whether the CDN is *actually* in front of them — without it the
- * install would report a working CDN while Cloudflare serves nothing.
- *
- * When this run wrote the storage record through the Cloudflare API, the same
- * setup token finishes the job — cache rule, SSL/TLS check, proxy switch —
- * and any step it cannot do falls back to the printed walkthrough for that
- * step alone. Otherwise the walkthrough is the whole step.
+ * Cloudflare is optional after installation. Report unfinished steps in the closing summary.
  */
 export async function finishCloudflare(
   deps: CommandDeps,
@@ -505,13 +486,8 @@ async function confirmProxyByHand(
 }
 
 /**
- * The plan's shape, in two stages: an authoritative poll until the record
- * enters Cloudflare's edge ranges, then the `cf-ray` request. The stages
- * split one ambiguous state into two named ones — "the toggle was never
- * flipped (or the wrong record was)" can only be told apart from "this
- * machine's resolver is stale" by asking the zone's own nameservers, and
- * without the first stage the old check asserted the record was right
- * while never having looked at it.
+ * Query authoritative DNS before checking cf-ray to distinguish an unproxied record from a
+ * stale local resolver.
  */
 type ProxiedDomainCheck =
   | ReturnType<typeof classifyProxiedResponse>
@@ -530,12 +506,8 @@ async function checkProxiedDomain(
   session: SelfhostSession,
   storageDomain: string,
 ): Promise<ProxiedDomainCheck> {
-  // Stage one: the record itself, from the zone's own nameservers — the half
-  // the request below cannot see. `expected` is the server's address so the
-  // narration can say "still points straight at this server" while the
-  // toggle is off; readiness is the answer entering the edge ranges. When the
-  // address cannot be worked out, the empty `expected` is safe: it can never
-  // match, and no line of the narration or the diagnosis renders it.
+  // The origin IP is only for diagnostics. An address in Cloudflare's edge ranges signals
+  // readiness.
   const stepLabel = renderProxySwitchWaitStep();
   session.progress.write(stepLabel);
   let lastSeen: RecordDiagnosis = { kind: "missing" };

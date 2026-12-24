@@ -1,23 +1,8 @@
 import { type ConfigPlugin, withMainApplication } from 'expo/config-plugins';
 
 /**
- * Rewrites the host MainApplication so React Native boots the OTA bundle picked
- * by `CodemagicPatch.getJSBundleFile(applicationContext)`, falling back to the
- * embedded bundle when it returns null.
- *
- * Two host shapes are handled:
- *  - RN <= 0.81 (Expo SDK <= 54): the `DefaultReactNativeHost` object exposes
- *    `getJSBundleFile()`, so we insert an override. Expo wraps the host in
- *    `ReactNativeHostWrapper`, which delegates `getJSBundleFile()` to the wrapped
- *    host, so the override still fires. The override is anchored on the
- *    `isHermesEnabled` member when present (Expo SDK <= 53), falling back to the
- *    `isNewArchEnabled` member (Expo SDK 54 dropped the `isHermesEnabled`
- *    override from its MainApplication template).
- *  - RN >= 0.82: the host exposes only `reactHost` via `getDefaultReactHost(...)`,
- *    which takes a `jsBundleFilePath` argument.
- *
- * Mirrors the seam the bare-RN fixtures wire by hand; see
- * `client/android/src/main/java/com/codemagic-patch/sdk/CodemagicPatch.kt` `getJSBundleFile`.
+ * Older hosts override getJSBundleFile. React Native 0.82 and later take the OTA path
+ * through getDefaultReactHost.
  */
 
 const IMPORT_LINE = 'import io.codemagic.patch.CodemagicPatch';

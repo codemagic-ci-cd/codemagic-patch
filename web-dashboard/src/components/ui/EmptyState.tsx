@@ -1,9 +1,3 @@
-// Empty-state region (mandatory screen state). Visual contract: the `.empty`
-// markup (`.empty > .empty__ico + h3 + p + .btn`), ported to utility literals.
-// The icon and action are slots so each screen supplies its own glyph and CTA.
-// ErrorState renders through this shell with the danger icon tone (legacy
-// `.empty__ico.danger`).
-
 import { clsx } from "clsx";
 import type { AriaRole, ReactNode } from "react";
 

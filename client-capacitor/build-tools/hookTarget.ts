@@ -1,7 +1,5 @@
-// Where the Capacitor CLI put one platform's web assets, from the environment it
-// gives a hook (specs/build-metadata.md §5.3 rule 2). The paths follow the CLI's
-// own `loadAndroidConfig` and `loadIOSConfig`, so the writer reads the directory
-// the copy step filled.
+// Match the Capacitor CLI's platform paths so the writer reads the assets that were just
+// copied.
 
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -21,7 +19,6 @@ export type HookTarget = {
   usesDevServer: boolean;
   /** Android only: `<android>/app/src`, whose other source sets the writer inspects. */
   androidSourceSetsDirectory: string | undefined;
-  /** Where the writer keeps a copy of this platform's last record (§5.3 rule 8). */
   lastRecordFile: string | undefined;
 };
 

@@ -1,3 +1,4 @@
+import { requireDisable, requireStep } from "../repositories/autoDisable";
 import { randomUUID } from "node:crypto";
 
 import { S3Client } from "@aws-sdk/client-s3";
@@ -40,7 +41,6 @@ import type {
   UserId,
 } from "../domain";
 import {
-  autoDisableJudgment,
   createPostgresAuditRepository,
   createPostgresBinaryVersionRepository,
   createPostgresIamInvitationRepository,
@@ -127,6 +127,7 @@ import type {
   ServerStatusRouteHandler,
   ServerUpdateProvider,
   ReleaseGateCheckRouteHandler,
+  RolloutPauseHandler,
   ReleasePatchRouteHandler,
   ReleasePreviewRouteHandler,
   ReleasePromoteRouteHandler,
@@ -200,7 +201,7 @@ import { createTelemetryReporter } from "../app/telemetryReport";
 import { getServerVersion, readServerVersion } from "../version";
 import type { RuntimeConfig } from "./config";
 import { createNoopLogger, type RuntimeLogger } from "./logger";
-import { AUTO_DISABLE_INTERVAL_MS, createAutoDisableTimer } from "./autoDisableTimer";
+import { RELEASE_HEALTH_INTERVAL_MS, createReleaseHealthTimer } from "./releaseHealthTimer";
 import { createMetricFoldTimer } from "./metricFoldTimer";
 import { createMetricProvisionalTimer } from "./metricProvisionalTimer";
 import { createMetricIngestStatsTimer } from "./metricIngestStatsTimer";
@@ -273,6 +274,7 @@ export interface ServerRuntime {
   releaseFailureEventsHandler?: FailureEventsRouteHandler;
   releaseListHandler?: ReleaseListRouteHandler;
   releaseMetricsReadHandler?: ReleaseMetricsReadRouteHandler;
+  rolloutPauseHandler?: RolloutPauseHandler;
   releasePatchHandler?: ReleasePatchRouteHandler;
   releasePreviewHandler?: ReleasePreviewRouteHandler;
   releasePromoteHandler?: ReleasePromoteRouteHandler;
@@ -351,11 +353,11 @@ export interface ServerRuntimeOptions {
    */
   metricProvisionalIntervalMs?: number;
   /**
-   * Interval for judging the newest release of deployments with auto-disable
-   * on, in modes `all` and `api`. The first run starts right after start.
+   * Interval for judging the delivered releases of deployments with
+   * auto-disable on, in modes `all` and `api`. The first run starts right after start.
    * Default 5 minutes; 0 disables it.
    */
-  autoDisableIntervalMs?: number;
+  releaseHealthIntervalMs?: number;
   /**
    * Statement timeout of the metric read pool, also the limit of a whole
    * timeseries read. Default 30 seconds.
@@ -378,12 +380,8 @@ export interface ServerRuntimeOptions {
    */
   oauthWebConfig?: OAuthWebConfig;
   /**
-   * Daily usage report to the public collector (`app/telemetryReport.ts`),
-   * sent by the modes that serve metrics (`all`, `api`). Absent means this
-   * process never reports and never mints an instance id: the entrypoints
-   * pass `resolveTelemetryConfig()` here, so an opt-out or an embedder that
-   * leaves it out is silent. `token` is the managed population's bearer
-   * token; `fetchImpl`, `initialDelayMs` and `tickMs` exist for tests.
+   * Omitting telemetry disables reporting and instance ID creation. Only the API and
+   * combined modes serve metrics.
    */
   telemetry?: {
     endpoint: string;
@@ -456,7 +454,7 @@ export async function createServerRuntime(
       }
     }
 
-    const releaseRepository = createPostgresReleaseRepository(pool);
+    const releaseRepository = createPostgresReleaseRepository(pool, metricReadPool);
     const auditRepository = createPostgresAuditRepository(pool);
     const idempotencyRepository = createPostgresIdempotencyRepository(pool);
     const metricsRepository = createPostgresMetricsRepository(
@@ -935,10 +933,37 @@ export async function createServerRuntime(
 
     const auditEventWriteHandler = createAuditEventWriteHandler(auditRepository);
 
-    const autoDisableTimer =
+    const releaseHealthTimer =
       config.mode === "all" || config.mode === "api"
-        ? createAutoDisableTimer({
+        ? createReleaseHealthTimer({
             actions: {
+              async advanceRelease({ candidate }, percentage) {
+                const patch = await releaseRepository.patchRelease({
+                  createdAt: new Date(),
+                  createdBy: null,
+                  jobId: createReleaseJobId() as ReleaseJobId,
+                  releaseId: candidate.releaseId,
+                  precondition: requireStep(percentage),
+                  rolloutPercentage: percentage,
+                });
+                if (patch.outcome !== "updated") return false;
+                await queue?.enqueue(patch.job.id);
+                await auditEventWriteHandler({
+                  action: "release.phased_rollout_advanced",
+                  actorId: null,
+                  actorType: "system",
+                  afterState: { rollout_percentage: percentage },
+                  beforeState: { rollout_percentage: candidate.release.rolloutPercentage },
+                  ip: null,
+                  requestId: null,
+                  resourceId: patch.release.id,
+                  resourceType: "release",
+                  result: "success",
+                  teamId: patch.release.teamId,
+                  userAgent: null,
+                });
+                return true;
+              },
               async disableRelease({ candidate, decision }) {
                 if (!decision.disable) {
                   return false;
@@ -954,7 +979,7 @@ export async function createServerRuntime(
                   createdBy: null,
                   jobId: createReleaseJobId() as ReleaseJobId,
                   releaseId: candidate.releaseId,
-                  requireAutoDisable: autoDisableJudgment(candidate),
+                  precondition: requireDisable,
                   status: "disabled",
                 });
                 if (patch.outcome !== "updated") {
@@ -990,7 +1015,7 @@ export async function createServerRuntime(
                 return inserted;
               },
             },
-            intervalMs: options.autoDisableIntervalMs ?? AUTO_DISABLE_INTERVAL_MS,
+            intervalMs: options.releaseHealthIntervalMs ?? RELEASE_HEALTH_INTERVAL_MS,
             logger,
             readPool: metricReadPool,
           })
@@ -1174,6 +1199,9 @@ export async function createServerRuntime(
         config.mode === "all" || config.mode === "api"
           ? createReleaseMetricsReadHandler(releaseRepository, metricsRepository)
           : undefined,
+      rolloutPauseHandler: config.mode === "all"
+        ? (id, paused) => releaseRepository.setRolloutPaused(id as ReleaseId, paused)
+        : undefined,
       releasePatchHandler:
         config.mode === "all"
           ? createReleasePatchHandler(releaseRepository, queue)
@@ -1217,7 +1245,7 @@ export async function createServerRuntime(
         await telemetryReportTimer?.stop();
         await metricFoldTimer?.stop();
         await metricProvisionalTimer?.stop();
-        await autoDisableTimer?.stop();
+        await releaseHealthTimer?.stop();
         await webhookDeliveryTimer?.stop();
         await queue?.stop();
         await executor?.waitForIdle();
@@ -1235,7 +1263,7 @@ export async function createServerRuntime(
         // take a while, and serving traffic does not depend on it.
         metricFoldTimer?.start();
         metricProvisionalTimer?.start();
-        autoDisableTimer?.start();
+        releaseHealthTimer?.start();
         metricIngestStatsTimer?.start();
         telemetryReportTimer?.start();
         webhookDeliveryTimer?.start();
@@ -1992,6 +2020,7 @@ function createManagementHandlers(
     async deploymentUpdateHandler(input) {
       return repository.updateDeployment(input.deploymentId as DeploymentId, {
         allowProtected: input.allowProtected,
+        phasedRollout: input.phasedRollout,
         ...(input.autoDisable === undefined
           ? {}
           : { autoDisable: input.autoDisable }),
@@ -2619,13 +2648,8 @@ function toIamInvitationRouteModel(input: {
  * from a concurrent boot is resolved by re-reading the team list.
  */
 /**
- * The auto bootstrap is only safe on a database provisioned by this
- * single-team assembly. Role bindings outside the team/app scope model are
- * created only by multi-tenant assemblies (via extended migration bands and
- * their own entrypoints); booting the single-team assembly against such a
- * database — e.g. a lost compose override reverting a deployment's server
- * command — would create a stray bootstrap team and silently drop that
- * assembly's gating, so refuse loudly instead of proceeding.
+ * Refuse single-team bootstrap on a managed database to prevent silently bypassing its
+ * access controls.
  */
 async function assertSingleTeamScopeModel(pool: DatabasePool): Promise<void> {
   let rows: Array<{ scope_type: string }>;
@@ -3057,16 +3081,8 @@ function createReleaseMetricsReadHandler(
 }
 
 /**
- * Resolves a failure drill-down's scope.
- *
- * Every one of these endpoints answers the same two questions first: does the
- * resource exist (an unknown one must 404 rather than return an empty result),
- * and which `target_package_hash` values does it cover. Deployment scope
- * covers every hash, so it passes null; release scope covers exactly its own.
- * A release still being processed has no hash yet (the worker sets it once it
- * has computed the package hash from the uploaded bundle), so nothing can be
- * attributed to it and it reports an empty scope rather than the
- * deployment's.
+ * An unfinished release without a hash has no attributable events. Never expand it to
+ * deployment scope.
  */
 type FailureScopeResolution =
   | {

@@ -1,12 +1,3 @@
-// Command-palette data model and ranking. Pure by design — no React, no DOM,
-// no router — so the rules that decide what a keystroke surfaces are testable
-// without rendering anything.
-//
-// Ranking is term-based: EVERY whitespace-separated term must match, so
-// "app cr" narrows instead of widening. Scores sum across terms and ties keep
-// the declared catalog order (Array#sort is stable), which is what lets
-// buildCommands express the default view as plain source order.
-
 import type { ReactNode } from "react";
 
 export type CommandGroup =
@@ -56,11 +47,8 @@ export interface CommandSection {
 export const MAX_RESULTS = 50;
 
 /**
- * Caps for the empty-query view only, so a large team cannot push the fixed
- * sections off screen; typing reaches everything. The unit is a CLUSTER, not a
- * row: flat sections cap at rows, while the per-deployment sections cap at
- * apps. Counting rows there truncated mid-app, which reads as "this app has no
- * deployments" rather than "the list is capped".
+ * Cap groups only in the empty view so fixed sections stay visible and search still reaches
+ * every item.
  */
 export const DEFAULT_SECTION_LIMITS: Partial<Record<CommandGroup, number>> = {
   Apps: 6,

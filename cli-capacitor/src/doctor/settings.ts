@@ -1,11 +1,5 @@
-// The SDK settings doctor resolves per platform, and how one value is judged.
-//
-// Names and precedence are the SDK's (client-capacitor ADR-0003, CodemagicPatchConfig.kt
-// and CodemagicPatchConfig.swift): `plugins.CodemagicPatch.<platform>.<setting>` in the
-// Capacitor config, overridden by the `CodemagicPatch*` string resource (Android) or
-// Info.plist key (iOS). The judgement of a URL or deployment key is `settings` in
-// cli/src/doctor/discovery.ts (@codemagic/patch-cli 0.6.0); `publicKey` and
-// `maxLaunchAttempts` are this SDK's own and follow what its native readers accept.
+// Follow native setting precedence. The URL and key checks come from
+// cli/src/doctor/discovery.ts (0.6.0).
 
 import { createPublicKey } from "node:crypto";
 

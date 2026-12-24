@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { Link } from "react-router";
 
 import {
@@ -15,7 +15,7 @@ import { ConfirmDialog } from "../../components/overlay/ConfirmDialog";
 import { useToast } from "../../components/overlay/ToastProvider";
 import { buttonVariants } from "../../components/ui/Button";
 import { CALLOUT, CALLOUT_TONE } from "../../components/ui/callout";
-import { CARD, CARD_HEAD, CARD_HEAD_RIGHT } from "../../components/ui/card";
+import { CARD, CARD_HEAD } from "../../components/ui/card";
 import { CELL_MAIN, CELL_SUB } from "../../components/ui/cell";
 import { CHIP, CHIP_TONE } from "../../components/ui/chip";
 import {
@@ -31,7 +31,6 @@ import {
   useCopyState,
 } from "../../components/ui/Copyable";
 import { ErrorState } from "../../components/ui/ErrorState";
-import { ICON_BTN } from "../../components/ui/iconButton";
 import { INPUT, INPUT_STATE } from "../../components/ui/form";
 import { Skeleton } from "../../components/ui/Skeleton";
 import {
@@ -45,6 +44,7 @@ import {
 } from "../../components/ui/table";
 import {
   BINARY_VERSION_PLATFORM_LABEL,
+  binaryVersionListSummary,
   binaryVersionSourceLabel,
   describeBinaryVersionRemoval,
   formatPreviewLines,
@@ -60,6 +60,9 @@ import {
   binaryVersionGuideUrl,
   type KnownFramework,
 } from "../../model/framework";
+
+const CARD_HEAD_CLOSED =
+  "flex items-center gap-3 px-[22px] py-[18px] [&_h3]:text-[15px] [&_h3]:font-semibold [&_h3]:text-fg";
 
 export interface BinaryVersionsCardProps {
   canDeploy: boolean;
@@ -87,6 +90,11 @@ export function BinaryVersionsCard({
 
   const [removeTarget, setRemoveTarget] =
     useState<BinaryVersionListEntry | null>(null);
+  // null until the user opens or closes the card. The list starts collapsed.
+  // An error starts open so the retry is visible.
+  const [userExpanded, setUserExpanded] = useState<boolean | null>(null);
+  const headingId = useId();
+  const panelId = useId();
   const [previewAttempt, setPreviewAttempt] = useState(0);
   const [staleNotice, setStaleNotice] = useState<string | null>(null);
   const [previewState, setPreviewState] = useState<
@@ -205,66 +213,73 @@ export function BinaryVersionsCard({
   // Next to a fingerprint the bundle is the secondary column on a narrow screen.
   const bundleCell = (base: string) =>
     showsFingerprint ? `${base} ${TBL_NARROW_HIDE}` : base;
+  const expanded = userExpanded ?? binaryVersionsQuery.isError;
 
   return (
-    <div className={`${CARD} mt-[22px]`}>
-      <div className={CARD_HEAD}>
-        <div className="min-w-0 flex-1">
-          <h3>Binary versions</h3>
-          <p className="mt-1 mb-0 text-[12.5px] leading-snug text-fg-3">
-            {framework === "capacitor"
-              ? "Registering a store build lets devices on that build get their first update as a patch. A version shown as not registered was only named by releases."
-              : "Registering a store build records the native fingerprint from the binary itself and lets devices on that build get their first update as a patch. A version marked inferred took its fingerprint from the first release that targeted it; registering its store build replaces it."}{" "}
-            <a
-              className="font-semibold text-blue hover:underline"
-              href={binaryVersionGuideUrl(framework)}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              Learn more
-            </a>
-          </p>
-        </div>
-        <div className={CARD_HEAD_RIGHT}>
-          {binaryVersionsQuery.isSuccess ? (
-            <span className="text-[12.5px] text-fg-3">
-              {entries.length}{" "}
-              {entries.length === 1 ? "version" : "versions"}
-            </span>
-          ) : null}
+    <section
+      className={`${CARD} mb-[18px]`}
+      aria-labelledby={headingId}
+      aria-busy={binaryVersionsQuery.isPending || undefined}
+    >
+      <div className={expanded ? CARD_HEAD : CARD_HEAD_CLOSED}>
+        <h3 id={headingId} className="m-0 min-w-0 flex-1">
           <button
             type="button"
-            className={`${ICON_BTN} tip size-8 rounded-control [&_svg]:size-[18px]`}
-            data-tip="Refresh"
-            aria-label="Refresh binary versions"
-            disabled={binaryVersionsQuery.isFetching}
-            aria-busy={binaryVersionsQuery.isFetching || undefined}
-            onClick={() => {
-              void binaryVersionsQuery.refetch();
-            }}
+            className="flex w-full appearance-none items-center gap-3 border-0 bg-transparent p-0 text-left"
+            aria-expanded={expanded}
+            aria-controls={expanded ? panelId : undefined}
+            onClick={() => setUserExpanded(!expanded)}
           >
-            <RefreshIcon />
+            <span className="inline-flex items-center gap-1.5">
+              <span className="text-[15px] font-semibold text-fg">
+                Binary versions
+              </span>
+              <DisclosureChevron open={expanded} />
+            </span>
+            {binaryVersionsQuery.isPending ? (
+              <Skeleton className="ml-auto" width={120} variant="text" />
+            ) : entries.length > 0 ? (
+              <span className="ml-auto truncate text-[12.5px] font-normal text-fg-3">
+                {binaryVersionListSummary(entries)}
+              </span>
+            ) : null}
           </button>
-        </div>
+        </h3>
       </div>
 
-      {binaryVersionsQuery.isPending ? (
-        <div className="p-5">
-          <Skeleton className="h-24 w-full" />
-        </div>
-      ) : binaryVersionsQuery.isError ? (
-        <ErrorState
-          error={binaryVersionsQuery.error}
-          onRetry={() => {
-            void binaryVersionsQuery.refetch();
-          }}
-        />
-      ) : entries.length === 0 ? (
-        <div className="px-[22px] py-5 text-[13.5px] text-fg-2">
-          No binary versions recorded yet. Register each store build with the CLI
-          below.
-        </div>
-      ) : (
+      {expanded ? (
+        <div id={panelId}>
+          {binaryVersionsQuery.isSuccess ? (
+            <p className="mb-0 px-[22px] pt-4 text-[12.5px] leading-snug text-fg-3">
+              Registering a store build lets devices on that build get their
+              first update as a patch.{" "}
+              <a
+                className="font-semibold text-blue hover:underline"
+                href={binaryVersionGuideUrl(framework)}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                Learn more
+              </a>
+            </p>
+          ) : null}
+          {binaryVersionsQuery.isPending ? (
+            <div className="p-5">
+              <Skeleton className="h-24 w-full" />
+            </div>
+          ) : binaryVersionsQuery.isError ? (
+            <ErrorState
+              error={binaryVersionsQuery.error}
+              onRetry={() => {
+                void binaryVersionsQuery.refetch();
+              }}
+            />
+          ) : entries.length === 0 ? (
+            <div className="px-[22px] py-5 text-[13.5px] text-fg-2">
+              No binary versions recorded yet. Register each store build with
+              the CLI below.
+            </div>
+          ) : (
         <div className={TBL_WRAP}>
           <table className={TBL}>
             <thead>
@@ -418,13 +433,15 @@ export function BinaryVersionsCard({
         </div>
       )}
 
-      <div className="border-t border-border px-[22px] py-4">
-        <RegisterBinaryCommandBuilder
-          deploymentId={deploymentId}
-          framework={framework}
-          serverUrl={serverUrl}
-        />
-      </div>
+          <div className="border-t border-border px-[22px] py-4">
+            <RegisterBinaryCommandBuilder
+              deploymentId={deploymentId}
+              framework={framework}
+              serverUrl={serverUrl}
+            />
+          </div>
+        </div>
+      ) : null}
 
       <ConfirmDialog
         open={removeTarget !== null}
@@ -522,7 +539,7 @@ export function BinaryVersionsCard({
           </div>
         </div>
       </ConfirmDialog>
-    </div>
+    </section>
   );
 }
 
@@ -606,7 +623,7 @@ function RegisterBinaryCommandBuilder({
   );
 }
 
-function RefreshIcon() {
+function DisclosureChevron({ open }: { open: boolean }) {
   return (
     <svg
       viewBox="0 0 24 24"
@@ -616,9 +633,9 @@ function RefreshIcon() {
       strokeLinecap="round"
       strokeLinejoin="round"
       aria-hidden="true"
+      className={`size-4 shrink-0 text-fg-3 transition-transform ${open ? "rotate-180" : ""}`}
     >
-      <polyline points="23 4 23 10 17 10" />
-      <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
+      <polyline points="6 9 12 15 18 9" />
     </svg>
   );
 }

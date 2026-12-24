@@ -1,13 +1,3 @@
-/* ============================================================================
-   Codemagic Patch public stats page.
-
-   Tokens are copied from web-dashboard/src/styles/brand.css so the page reads
-   as the same product. Light is the default; dark is selected per token (not
-   flipped) and applies either through the OS preference or the toggle, which
-   stamps data-theme on <html>. Charts take every colour from these variables,
-   so switching theme needs no JavaScript.
-   ============================================================================ */
-
 @font-face {
   font-family: "Metropolis";
   src: url("fonts/Metropolis-Medium.woff2") format("woff2");

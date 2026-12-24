@@ -1,8 +1,5 @@
-// Static reading of an Xcode project: copied from cli/src/xcodeProject.ts
-// (@codemagic/patch-cli 0.6.0). The one change is how the pbxproj parser is loaded: a
-// static import esbuild can bundle, where cmpatch resolves it at run time from its
-// installed `xcode` dependency (this CLI ships with `fflate` as its only dependency).
-// Nothing here runs Xcode or evaluates an xcconfig file.
+// Ported from cli/src/xcodeProject.ts (0.6.0). Import the parser statically so esbuild can
+// bundle it.
 
 import { parse as parsePbxproj } from "xcode/lib/parser/pbxproj";
 

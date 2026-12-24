@@ -1,16 +1,3 @@
-// Public stats page for patch.codemagic.io/stats/.
-//
-// One dependency-free ES module. The first half is pure logic (formatting,
-// time, validation, source selection, chart geometry) and is exported so
-// `node --test stats-site/test` can exercise it without a DOM; the second half
-// renders into index.html and runs only when a `document` exists. New logic
-// belongs in the first half.
-//
-// The build script substitutes the three `__…__` string constants below (live
-// source URL, fixtures flag, analytics flag). An unsubstituted copy (the raw
-// public/ directory served locally) behaves as a dev build: no live source,
-// fixtures enabled, analytics off.
-
 export const STATS_SOURCE_URL = "__PATCH_STATS_SOURCE_URL__";
 const FIXTURES_FLAG = "__PATCH_STATS_FIXTURES__";
 const PLAUSIBLE_FLAG = "__PATCH_STATS_PLAUSIBLE__";
@@ -385,13 +372,8 @@ export function isFresh(doc, nowMs) {
 }
 
 /**
- * Picks what to render. `live` is the fetch outcome for the collector
- * (`{kind: "ok", doc}`, `{kind: "http", status}`, `{kind: "error"}`, or null
- * when no live source is configured); `cached` is a document or null. A 404
- * is the collector saying the public stats are paused, so it wins over the
- * cache. Otherwise a fresh, valid live document is used as is; failing that,
- * the newest valid copy among live and cache is shown behind a banner; with
- * none, the page says so instead of inventing numbers.
+ * A 404 pauses publication and overrides the cache. Otherwise prefer fresh live data, then
+ * the newest valid copy.
  */
 export function resolveStatsSource({ cached = null, live = null }, nowMs) {
   if (live !== null && live.kind === "http" && live.status === 404) {
@@ -446,13 +428,6 @@ export function describeSourceProblem(reason) {
         : "";
   }
 }
-
-/* ----------------------------------------------------------------------------
-   Chart geometry. Every chart is an inline SVG on a 720×220 view box (360×200
-   on phones, 1080×260 on a full-width card); the helpers below are pure so
-   the tests can cover their logic (gaps, view choice), while the
-   drawn result is checked by eye on the fixtures.
-   ------------------------------------------------------------------------- */
 
 export const VIEW = Object.freeze({
   height: 220,

@@ -1,14 +1,3 @@
-/**
- * The ngrok half of `cmpatch selfhost install --ngrok`: which authtoken to
- * use, and the address it gives this account.
- *
- * The token comes from, in order: `NGROK_AUTHTOKEN`; the one an earlier run
- * of this command was handed; the ngrok agent's own config file, offered by
- * name; and a password prompt. The address is never chosen here — a free
- * account has exactly one, and `scripts/selfhost/ngrok-address.sh` asks
- * ngrok for it.
- */
-
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -40,10 +29,6 @@ export type NgrokTokenSource =
   | { kind: "prompt" };
 
 export type NgrokToken = { source: NgrokTokenSource; value: string };
-
-// ---------------------------------------------------------------------------
-// Where the token comes from
-// ---------------------------------------------------------------------------
 
 /**
  * The first token available without asking — `NGROK_AUTHTOKEN`, then the one
@@ -148,10 +133,6 @@ export function describeTokenSource(
   }
 }
 
-// ---------------------------------------------------------------------------
-// A reserved domain instead of the account's own address
-// ---------------------------------------------------------------------------
-
 /**
  * A reserved domain as someone may give it — bare, or pasted from the ngrok
  * dashboard as an https:// address — reduced to the hostname.
@@ -187,10 +168,6 @@ export async function askNgrokDomain(deps: CommandDeps): Promise<string> {
 export function isNgrokDevDomain(host: string): boolean {
   return /\.ngrok-free\.(?:app|dev)$/u.test(host);
 }
-
-// ---------------------------------------------------------------------------
-// The ngrok agent's own config file
-// ---------------------------------------------------------------------------
 
 /**
  * Where an installed ngrok agent keeps its config, current layout first: the
@@ -279,10 +256,6 @@ export function readNgrokConfigToken(text: string): string | null {
   return null;
 }
 
-// ---------------------------------------------------------------------------
-// The token an earlier run was handed
-// ---------------------------------------------------------------------------
-
 /**
  * Kept beside the CLI's config and credentials, readable by this account
  * alone, so a run that stops before the server's settings file is written —
@@ -324,10 +297,6 @@ export async function forgetNgrokToken(
 ): Promise<void> {
   await rm(savedNgrokTokenPath(env), { force: true });
 }
-
-// ---------------------------------------------------------------------------
-// The address
-// ---------------------------------------------------------------------------
 
 export type NgrokAddressFailure =
   | "already-online"
@@ -475,8 +444,6 @@ export function renderAddressFailure(
       );
   }
 }
-
-// ---------------------------------------------------------------------------
 
 function displayPath(deps: CommandDeps, path: string): string {
   const home = nonEmpty(deps.env.HOME);

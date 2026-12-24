@@ -1,14 +1,3 @@
-/**
- * Host-level status for the dashboard (`GET /v1/server/status`).
- *
- * Probes are injected by name so this module stays free of Docker, cloud and
- * database APIs: the runtime supplies one collector per key of
- * `ServerStatusChecks`, and `collectServerStatus` runs them concurrently,
- * each under its own timeout, folding every outcome into the shared probe
- * envelope so one slow or failing probe never hides the rest. Adding a probe
- * is one new key in `ServerStatusChecks` plus one collector — nothing else.
- */
-
 import { statfs } from "node:fs/promises";
 
 import { PATCH_SERVER_RELEASE_TAG_PREFIX } from "./latestServerRelease";
@@ -109,10 +98,6 @@ export async function collectServerStatus(
   };
 }
 
-// ---------------------------------------------------------------------------
-// Topology
-// ---------------------------------------------------------------------------
-
 /** Compose service names the bundled overlays pin into the server's env. */
 const BUNDLED_DATABASE_HOST = "postgres";
 const BUNDLED_STORAGE_HOST = "minio";
@@ -188,10 +173,6 @@ async function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
     clearTimeout(timer);
   }
 }
-
-// ---------------------------------------------------------------------------
-// Built-in collectors
-// ---------------------------------------------------------------------------
 
 /**
  * Folds the readiness check into a probe: `ok` when every readiness check
@@ -271,10 +252,6 @@ export async function readProcessDisk(
     total_bytes: Number(stats.blocks) * blockSize,
   };
 }
-
-// ---------------------------------------------------------------------------
-// Version comparison
-// ---------------------------------------------------------------------------
 
 // Strict SemVer 2.0.0: rejects leading zeroes on numeric identifiers, parses
 // prerelease identifiers for precedence, and ignores build metadata (+...).

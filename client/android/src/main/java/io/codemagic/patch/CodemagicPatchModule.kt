@@ -72,9 +72,8 @@ class CodemagicPatchModule(private val reactContext: ReactApplicationContext) :
           null
         }
     runOnNetwork(promise, "NETWORK_ERROR") {
-      // Capture boot/config context on the io executor so it cannot interleave
-      // with lifecycle mutations (Spec §Thread Safety). Only the subsequent
-      // network I/O runs on this network executor.
+      // Serialize the boot snapshot with lifecycle changes so it cannot capture a partial
+      // update.
       val captured = captureOnIo {
         val deploymentKey = requestedKey ?: deploymentKey()
         val binaryVersion = binaryVersionOrNull()
@@ -339,10 +338,14 @@ class CodemagicPatchModule(private val reactContext: ReactApplicationContext) :
       require(storage.isSafePackageHash(hash)) { "unsafe packageHash" }
       val deploymentKey = request.getString("deploymentKey")?.takeIf { it.isNotBlank() }
         ?: error("deploymentKey is required")
+      val label = request.takeIf { it.hasKey("label") && !it.isNull("label") }?.getString("label")
+        ?: error("label is required")
+      val releaseNotes = request.takeIf { it.hasKey("releaseNotes") && !it.isNull("releaseNotes") }
+        ?.getString("releaseNotes")
       val metadata = storage.packageMetadata(hash)
         ?.takeIf { it.optString("package_hash") == hash }
         ?: error("package metadata missing")
-      codemagicPatchRestampPackageMetadata(metadata, deploymentKey)
+      codemagicPatchRestampPackageMetadata(metadata, deploymentKey, label, releaseNotes)
       storage.writeJson("packages/$hash/update.json", metadata)
       null
     }
@@ -433,12 +436,8 @@ class CodemagicPatchModule(private val reactContext: ReactApplicationContext) :
         return@runOnUiQueueThread
       }
 
-      // Expo wraps the host in `expo.modules.ReactNativeHostWrapper` and caches its
-      // ReactHost there — not in RN's `DefaultReactHost` singleton. On a new-arch
-      // Expo host (running on the ReactHost, so the legacy bridge has no instance),
-      // `resetDefaultReactHostSingleton()` + `activity.recreate()` would rebuild from
-      // the wrapper's stale cache and boot the pre-install bundle. Swap the live
-      // ReactHost's bundle loader in place instead, like the RN 0.82+ reactHost path.
+      // Expo caches ReactHost outside the default singleton. Recreating the activity alone
+      // can reload the old bundle.
       if (reactHost != null && !legacyHost.hasInstance() && isWrappedReactNativeHost(legacyHost)) {
         promise.resolve(null)
         reloadReactHostInProcess(reactHost)
@@ -519,24 +518,8 @@ class CodemagicPatchModule(private val reactContext: ReactApplicationContext) :
       host.javaClass.name.startsWith("expo.modules.")
 
   /**
-   * Reload a host that runs on a [ReactHost] (RN 0.82+ `reactHost by lazy { ... }`,
-   * or a new-arch Expo host) so it boots the freshly selected CodemagicPatch bundle.
-   *
-   * Two delegate shapes need different handling, both covered by
-   * [swapReactHostBundleLoader] (which replaces the loader via `@UnstableReactNativeAPI`
-   * internals before `reload()`):
-   *  • Bare RN (`DefaultReactHostDelegate`): `jsBundleLoader` is a constructor `val`
-   *    fixed at host construction, so `reload()` alone reuses the old bundle; the swap
-   *    replaces the `jsBundleLoader` field.
-   *  • Expo (`ExpoReactHostFactory$ExpoReactHostDelegate`): `jsBundleLoader` is a
-   *    getter-only computed `val` whose settable backing field is `_jsBundleLoader`
-   *    (Expo keeps it so DevLauncher can replace the loader; the getter returns it when
-   *    non-null). Expo SDK <= 54 re-derived the loader from `getJSBundleFile()` on every
-   *    access, so a plain `reload()` sufficed; Expo SDK 55 captures `jsBundleFilePath` at
-   *    host construction and no longer re-reads it, so the freshly installed bundle must
-   *    be injected via `_jsBundleLoader`.
-   * The swap is best-effort; if neither field is present the `reload()` below still
-   * carries any host whose loader is recomputed dynamically.
+   * Expo SDK 55 captures the bundle path at host construction. Update the live loader before
+   * reload.
    */
   private fun reloadReactHostInProcess(reactHost: ReactHost) {
     try {
@@ -561,18 +544,8 @@ class CodemagicPatchModule(private val reactContext: ReactApplicationContext) :
    * bundle. Returns true when a loader field was located and replaced.
    */
   private fun swapReactHostBundleLoader(reactHost: Any, loader: JSBundleLoader): Boolean {
-    // `ReactHostImpl` holds its `ReactHostDelegate` in a field RN renamed when it
-    // ported the class from Java to Kotlin (confirmed from RN source):
-    //   • RN <= 0.76 (ReactHostImpl.java):  `mReactHostDelegate`
-    //   • RN >= 0.82 (ReactHostImpl.kt):    `reactHostDelegate`
-    // The delegate exposes the loader under a field name that differs by host:
-    //   • Bare RN `DefaultReactHostDelegate`: `override val jsBundleLoader` is a real
-    //     backing field (same name on 0.76 / 0.82 / 0.85) — setting it is sufficient.
-    //   • Expo `ExpoReactHostFactory$ExpoReactHostDelegate`: `jsBundleLoader` is a
-    //     getter-only computed `val`; its settable backing field is `_jsBundleLoader`,
-    //     which the getter returns when non-null (Expo SDK 55 no longer re-derives the
-    //     loader from getJSBundleFile() per access, so this injection is required).
-    // Each host carries only one of these fields; try both and succeed if either is set.
+    // ReactHost renamed mReactHostDelegate to reactHostDelegate during the Kotlin port. Bare
+    // hosts store jsBundleLoader directly, while Expo backs the getter with _jsBundleLoader.
     val delegate =
         readFieldWalkingHierarchy(reactHost, "reactHostDelegate")
             ?: readFieldWalkingHierarchy(reactHost, "mReactHostDelegate")
@@ -687,9 +660,8 @@ class CodemagicPatchModule(private val reactContext: ReactApplicationContext) :
   }
 
   /**
-   * Runs [work] on the serial io executor and blocks the caller until it
-   * completes, so storage/boot-state reads stay serialized with all other io
-   * work (Spec §Thread Safety) even when invoked from the network executor.
+   * Serialize storage and boot-state reads with writes even when called from the network
+   * executor.
    */
   private fun <T> captureOnIo(work: () -> T): T =
     try {
@@ -787,14 +759,8 @@ class CodemagicPatchModule(private val reactContext: ReactApplicationContext) :
   }
 
   /**
-   * Runs on the metrics executor while io-executor work keeps writing to the
-   * same queue. No lock is needed: see the queue invariants in the metrics
-   * Spec §Thread Safety.
-   *
-   * Never take a lock that io work also takes for the duration of the
-   * request. The static boot path waits on the io executor from the main
-   * thread, so a stalled upload holding such a lock surfaced as an ANR in
-   * `getJSBundleFile()`.
+   * Never hold a lock needed by storage while uploading. The main thread waits for storage
+   * during boot, so a stalled request could block bundle selection.
    */
   private fun flushMetricEvents() {
     if (isMetricFlushDeferred()) return

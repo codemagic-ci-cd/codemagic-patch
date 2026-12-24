@@ -3,6 +3,7 @@ import type { Config } from "@docusaurus/types";
 import type * as Preset from "@docusaurus/preset-classic";
 
 import llmsPlugin from "./plugins/llms";
+import removeContentTitle from "./plugins/removeContentTitle";
 
 const siteUrl = process.env.PATCH_DOCS_SITE_URL ?? "http://localhost:3002";
 const baseUrl = process.env.PATCH_DOCS_BASE_URL ?? "/docs/";
@@ -60,9 +61,14 @@ const config: Config = {
           sidebarCollapsed: false,
           breadcrumbs: false,
           routeBasePath: "/",
+          remarkPlugins: [removeContentTitle],
         },
         blog: false,
         pages: false,
+        sitemap: {
+          // The search page has no content of its own to index.
+          ignorePatterns: [`${baseUrl}search`],
+        },
         theme: {
           customCss: "./src/css/custom.css",
         },
@@ -86,7 +92,6 @@ const config: Config = {
         ],
       },
     ],
-    // llms.txt and per-page markdown twins; see plugins/llms/index.ts.
     (context) => llmsPlugin(context, llmsIndex),
     // llms-full.txt only: its llms.txt and markdown files use doc-id paths
     // that do not match page URLs.
@@ -127,6 +132,9 @@ const config: Config = {
   ],
 
   themeConfig: {
+    // Link previews: the same picture and type as the Patch homepage.
+    image: "https://codemagic.io/media/socials/codemagic-facebook.png",
+    metadata: [{ property: "og:type", content: "website" }],
     colorMode: {
       respectPrefersColorScheme: true,
     },

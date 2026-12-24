@@ -107,7 +107,6 @@ export type CommandDeps = {
   platform?: typeof process.platform;
   /** Loopback redirect listener for the browser login; injected for tests. */
   startLoopbackLoginServer?: StartLoopbackLoginServer;
-  /** See the note on `confirm`: override together with `stdin` in tests. */
   prompt?: PromptFn;
   readFile: (path: string) => Promise<Buffer>;
   readDirectory: (path: string) => Promise<DirectoryEntryLike[]>;
@@ -233,13 +232,8 @@ export async function withUnavailableFeatureMessage<T>(
 }
 
 /**
- * The request, with a route the server does not have answered by
- * `unsupportedMessage`. A server older than the command answers its route with
- * 404 and the framework's own body, not a problem record; that is reported as a
- * ServerFeatureUnavailableError, so text output prints the one sentence and
- * JSON output carries it as the `error` (`reason: "route_not_found"`). A 404
- * that is a problem record is the route's own answer and passes through, as
- * does every other outcome.
+ * Older servers return a framework 404 for unknown routes. Preserve structured 404s because
+ * those come from the route itself.
  */
 export async function withRequiredServerRoute<T>(
   request: Promise<T>,
@@ -271,12 +265,8 @@ export async function withRequiredServerRoute<T>(
 }
 
 /**
- * Validates a server URL and returns it trimmed. Used both at input time
- * (config set / init / login, to reject before a bad value is stored) and as
- * the last-line defense inside buildApiUrl / buildApiUrlWithQuery, so EVERY path
- * that reaches the API — the `--server-url` flag on any command, the
- * `CODEMAGIC_PATCH_SERVER_URL` env var, a stale stored config — fails with this
- * clear message instead of a bare `Invalid URL` thrown deep inside a request.
+ * Validate at entry and again before requests so overrides and stale configuration get the
+ * same diagnostic.
  */
 export function assertHttpUrl(value: string, label = "Server URL"): string {
   const trimmed = value.trim();

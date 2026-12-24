@@ -1,15 +1,4 @@
-/**
- * S3StorageAdapter — S3-compatible implementation of StorageAdapter.
- *
- * Works against AWS S3 directly and S3-compatible backends (MinIO,
- * Cloudflare R2, etc.) via endpoint override + path-style addressing.
- *
- * Streaming: all uploads go through `@aws-sdk/lib-storage` `Upload`,
- * which transparently splits large bodies into multipart parts.
- *
- * Metadata: S3 lowercases user-metadata keys at storage time. Callers
- * round-tripping metadata should treat keys as lowercase on read.
- */
+/** Keep internal objects private even when the delivery bucket allows anonymous reads. */
 
 import { Readable } from "node:stream";
 

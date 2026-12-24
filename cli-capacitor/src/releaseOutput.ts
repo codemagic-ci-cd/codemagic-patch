@@ -1,3 +1,4 @@
+import { CLI_NAME } from "./branding";
 // What every command that creates or changes a release answers with: one sentence
 // about the release it produced, then its status, its processing job, whatever the
 // command wants to add, and the server's warnings.
@@ -11,6 +12,7 @@ export function releaseActionOutput(
   result: unknown,
   summary: (release: ReleaseIdentity) => string,
   extraDetails: (release: ReleaseIdentity) => readonly string[] = () => [],
+  usedDefault = false,
 ): CommandOutput {
   const release = isRecord(result) && isRecord(result.release) ? result.release : {};
   const job = isRecord(result) && isRecord(result.job) ? result.job : null;
@@ -27,6 +29,10 @@ export function releaseActionOutput(
       ...(job === null
         ? []
         : [`job:          ${String(job.id ?? "-")} (${String(job.status ?? "-")})`]),
+      ...(typeof release.rollout_percentage === "number" ? ["rollout:      " + release.rollout_percentage + "%"] : []),
+      ...(release.phased_rollout && Number(release.rollout_percentage) < 100
+        ? [(usedDefault ? "Started at the first phased rollout step." : "Phased rollout.") + " Release to all devices with " + CLI_NAME + " release patch --release-id " + identity.id + " --rollout-percentage 100"]
+        : []),
       ...extraDetails(identity),
       ...warnings.map((warning) => `warning:      ${describeWarning(warning)}`),
     ],

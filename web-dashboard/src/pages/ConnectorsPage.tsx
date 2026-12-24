@@ -1,12 +1,4 @@
-// Team connectors screen: chat bots (CLI setup) and HTTP webhooks
-// (server/specs/webhooks-tech-spec.md). Nav needs `webhook.manage` or
-// `slack.manage`. Chat bots are always shown; the Slack connection is read only
-// with `slack.manage`, and the webhooks section stays permissioned, so a
-// deep-linked non-admin sees the Slack CLI tip without a request. A failed
-// access read shows the error with a retry in the webhooks section.
-// Create and rotate-secret end in the show-once secret dialog. Disable and
-// enable are tier-1 confirms (reversible); delete and rotate-secret are tier-2
-// type-to-confirm (the history, or the old secret, is gone for good).
+// Gate Slack and webhook reads independently because each requires its own permission.
 
 import { useState } from "react";
 import type { ReactNode } from "react";

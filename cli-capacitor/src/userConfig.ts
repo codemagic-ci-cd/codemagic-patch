@@ -1,14 +1,5 @@
-// The user config file — config.json under ~/.codemagic-patch, or $CODEMAGIC_PATCH_HOME
-// — and the one value of it this CLI has a use for: the default server URL. The file is
-// shared with `cmpatch`, whose `config set`, self-host install and local evaluation
-// write it in the format of cli/src/configStore.ts (@codemagic/patch-cli 0.4.0). Both
-// CLIs talk to the same servers, so a machine one of them was pointed at needs no
-// --server-url for the other (decided 2026-09-21).
-//
-// Sharing a file is what R18 undid for the credential stores, so this module keeps its
-// hands off everything but `serverUrl`: nothing else is read or validated, and a write
-// carries the rest of the document through as it found it — the team defaults and the
-// self-host pairings are not this CLI's to drop. See cli-capacitor-tech-spec › R32, R33.
+// Share serverUrl with cli/src/configStore.ts (0.4.0). Preserve team defaults and SSH
+// pairings when writing the shared file.
 
 import { readFileSync } from "node:fs";
 import { mkdir, rename, rm, writeFile } from "node:fs/promises";

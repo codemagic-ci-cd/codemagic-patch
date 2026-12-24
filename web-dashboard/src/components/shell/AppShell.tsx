@@ -1,21 +1,3 @@
-// App shell layout frame: collapsible team-scoped Sidebar + TopBar + the
-// routed page, in the ported `.app / .main / .content` grid — rebuilt as
-// React components (no global DB, no injected DOM, no `.html` hrefs). The
-// active team comes from the route params (`/teams/:teamId/...`, react-router
-// merges descendant params into the layout's useParams); team-less routes
-// (/teams, /account/*) fall back to the persisted last team so the
-// sidebar/switcher stay populated, preserving an always-on team context. A
-// team route visit is synced into localStorage lastTeamId (./lastTeam) only
-// once the teamId is confirmed in GET /v1/teams, so the `/` redirect tracks
-// deep links without ever remembering a stale or foreign team; an unvisitable
-// teamId is cleared and self-heals to `/` (see teamResolution).
-// Sidebar collapse persists in localStorage; the `data-collapsed` attribute
-// lives on the `group/app` wrapper so children react via group-data-collapsed/
-// app: variants (the Tailwind port of the legacy `.app.collapsed` cascade).
-// The chrome renders immediately — only data-dependent labels skeleton
-// (inside Breadcrumbs). `.content stagger` is the load-in
-// animation; base.css disables it under prefers-reduced-motion.
-
 import { useCallback, useEffect, useState } from "react";
 import { Navigate, Outlet, useParams } from "react-router";
 
@@ -76,11 +58,8 @@ export function AppShell() {
   // Session-derived (whoami is already fetched for RBAC) — no extra request.
   const localDevMode = useIsLocalDevSession();
 
-  // Remember only a team the caller is confirmed to belong to. Persisting an
-  // unvalidated teamId is what let a stale id (self-host DB reset → new
-  // default-team id, revoked membership, foreign deep link) become the
-  // remembered team and make `/` redirect back into a dead team forever; an
-  // "unknown" team also drops any stale memory so the next `/` re-resolves.
+  // Persist only confirmed memberships so a stale link cannot trap the user on an
+  // inaccessible team.
   useEffect(() => {
     if (teamRouteStatus === "known" && teamId !== undefined) {
       writeLastTeamId(teamId);

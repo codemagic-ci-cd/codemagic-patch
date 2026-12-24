@@ -1,20 +1,7 @@
 import type { DebugCommand } from "../commandTypes";
 import { type CommandDeps, UsageError } from "./shared";
 
-/**
- * Markers the SDK actually writes to the device log. Nothing else is matched
- * on purpose: a broad clause such as `OTA` also hits "Rotation", "quota" or
- * "notation" and floods the stream with unrelated system output.
- *
- * Both filters match message text only. `adb logcat -e` never looks at the
- * tag, so native Android lines identified solely by their `CodemagicPatchModule`
- * tag (e.g. `reloadBundle: ...`) are not included.
- *
- * - `CodemagicPatch` — the module / error-domain name that React Native prints
- *   in the message when the native module rejects or fails to register.
- * - `[codemagic-patch]` — the JS SDK's console prefix (`sync failed: ...`),
- *   which React Native forwards to logcat / the unified log.
- */
+/** Match SDK markers only. Short fragments such as OTA also match unrelated log messages. */
 const CODEMAGIC_PATCH_LOG_MARKERS = ["CodemagicPatch", "[codemagic-patch]"] as const;
 
 /** `adb logcat -e` regex over the two markers (brackets escaped). */

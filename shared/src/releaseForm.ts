@@ -20,7 +20,7 @@ export type ReleaseNotesInput = string | null | undefined;
  * from the uploaded metadata, which the server stores as no notes.
  */
 export interface UploadPolicy {
-  rolloutPercentage: number;
+  rolloutPercentage?: number;
   isMandatory: boolean;
   disabled: boolean;
   noDuplicateReleaseError: boolean;
@@ -29,7 +29,7 @@ export interface UploadPolicy {
 
 /** Release fields that affect the published release after it is accepted. */
 export interface ReleaseUploadSettings {
-  rolloutPercentage: number;
+  rolloutPercentage?: number;
   isMandatory: boolean;
   disabled: boolean;
   /** `null`: cleared by the caller; sent as no notes. */

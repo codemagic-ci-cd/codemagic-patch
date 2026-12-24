@@ -1,17 +1,4 @@
-// Team overview screen (route `/teams/:teamId`) — header + the "This team"
-// composition. The overview is composed CLIENT-SIDE (no
-// aggregate endpoint): count tiles from useApps / useRoleBindings /
-// useInvitations(teamId, "pending"). Members and invitations are
-// `iam.manage`-gated server-side, so those tiles and the members quick link
-// mount only when the server grants it (useTeamRole) and their lists are not
-// requested otherwise; a 403 from a grant that has since gone still hides a
-// tile instead of erroring the page. Other tile failures
-// degrade to "—" + Retry without failing the page (the metric-cell
-// convention). Header shows the team name via useTeam; a disabled team
-// surfaces as plain text next to the title. Quick links → apps/members.
-// Mandatory states: per-region skeletons, page-level ErrorState (useTeam
-// failure → retry; not-found/forbidden copy comes from the shared
-// classifier). Breadcrumbs are omitted on this screen (see Breadcrumbs.tsx).
+// The server has no team summary endpoint. Fetch only the counts the caller may read.
 
 import { Link, useParams } from "react-router";
 import type { ReactNode } from "react";
@@ -121,8 +108,6 @@ function TeamOverview({ teamId }: { teamId: string }) {
     </>
   );
 }
-
-// --- Count tiles (client-composed) -------------------------------------------
 
 /** Apps count (`useApps`); failures degrade to "—" + Retry, never the page. */
 function AppsTile({ teamId }: { teamId: string }) {
@@ -236,8 +221,6 @@ function CountTile({
   );
 }
 
-// --- Quick links ("This team" rows) -------------------------------------------
-
 function QuickLink({
   to,
   icon,
@@ -268,15 +251,11 @@ function QuickLink({
   );
 }
 
-// --- Shared -------------------------------------------------------------------
-
 function isForbiddenError(error: unknown): boolean {
   return (
     error instanceof HttpProblemError && classifyProblem(error) === "forbidden"
   );
 }
-
-// --- Icons (lucide-style glyph paths) -----------------------------------------
 
 function PageIcon({ children }: { children: ReactNode }) {
   return (

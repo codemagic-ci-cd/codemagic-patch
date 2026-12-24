@@ -1,7 +1,7 @@
 ---
-title: 'React Native OTA comparison: Expo, CodePush, Hot Updater'
-description: 'Compare self-hosted Patch with Expo Updates, CodePush forks, and Hot Updater: hosting, licensing, and trade-offs for React Native OTA updates.'
-llmsDescription: 'Patch vs CodePush forks, Expo Updates, Hot Updater — hosting, licensing, trade-offs.'
+title: 'React Native OTA tools: Expo, CodePush, Hot Updater'
+description: 'Compare hosted or self-hosted Patch with Expo Updates, CodePush forks, and Hot Updater: hosting, licensing, and trade-offs for React Native OTA updates.'
+llmsDescription: 'Patch vs CodePush forks, Expo Updates, and Hot Updater. Hosted Patch or self-host, licensing, install behavior, which to choose.'
 sidebar_label: How Patch compares
 pagination_label: Comparison
 sidebar_custom_props:
@@ -37,25 +37,26 @@ The headline difference is build vs buy.
 
 | | Expo Updates | Codemagic Patch |
 | --- | --- | --- |
-| Hosting | Hosted-only (EAS) | Self-hosted by default; Codemagic can host on request |
-| Pricing | Free tier, then usage-based pricing | Free to self-host under 1 million MAU, [commercial pricing](/docs/introduction/pricing) at scale; [hosted rates](/docs/introduction/pricing#hosted-by-codemagic) separately |
+| Hosting | Hosted-only (EAS) | Hosted or self-hosted |
+| Pricing | 1,000 MAU free, then tiered pricing | 100,000 MAU free, then flat pricing |
 | Bare React Native | Works, but needs Expo modules in bare projects | Bare RN and Expo (prebuild plugin) |
-| Fingerprinting | Yes | Yes |
-| Binary diffs | Yes | Yes (including first OTA from a registered store build) |
-| Channels | EAS channels and branches | Staging and Production deployments (plus per-call runtime `deploymentKey`) |
-| Rollout and rollback | Yes | Yes, plus opt-in crash-rollback auto-disable |
-| Notifications | Webhooks | Signed webhooks (Standard Webhooks) and Slack `/patch` digests |
+| Fingerprinting | Yes, but can't also target binary versions | Yes, in combination with version targeting |
+| Binary diffs | Yes | Yes, including after a store release |
+| Channels | EAS channels and branches | Unlimited deployments, such as Staging and Production |
+| Rollout and rollback | Yes | Yes |
+| Release rules | Not built into EAS Update | [Per deployment](/docs/using-patch/release-gates): require promotion, and/or a CI service account |
+| Webhooks | Not for Updates | Yes, for specified events |
+| Slack | Not built into EAS Update | Slack `/patch` metric summaries |
 | Dashboard | Expo / EAS web UI | Patch web dashboard |
-| Metrics | Release history, installs, failures | Release history, installs, failures (with reason/subtype drill-down) |
+| Diagnostics | Basic metrics | Detailed metrics with failure reason, subtype, code, and messages |
 | Team access | EAS org roles | RBAC via dashboard and CLI |
-| Local evaluation | Against EAS | Full stack on localhost |
-| Source | Client SDK open source; update server is proprietary | SDK, CLI, and server are source-available |
+| Open-source | Only the CLI and SDK, not the server | SDK, CLI, and server are source-available |
 
 Expo Updates is a strong default if you already use EAS Build and EAS Update together; channel wiring is largely handled inside that ecosystem with minimal setup.
 
-Costs can climb quickly past free limits if you ship often or have a large install base. That is the main trade-off against running Patch yourself, or asking Codemagic to host it.
+Costs can climb quickly past free limits if you ship often or have a large install base. That is the main trade-off against Codemagic-hosted Patch, which is free to start, or running Patch yourself.
 
-Patch does not require EAS. Most teams self-host (Docker Compose, Fly.io via `cmpatch selfhost install --fly`, or your own deployment), use `cmpatch` from CI or locally, and point the SDK at their API and storage domains. Setup is more involved than EAS Update, but you control hosting, scaling, and data. If you want the same product without running the stack, Codemagic can host Patch; see [Pricing](/docs/introduction/pricing#hosted-by-codemagic).
+Patch does not require EAS. Anyone can sign up for Codemagic-hosted Patch and start for free. See [Hosted quickstart](/docs/hosted-quickstart). Self-hosting (Docker Compose, Fly.io via `cmpatch selfhost install --fly`, or your own deployment) is available when you want to run the server and point the SDK at your own API and storage domains.
 
 Both offer a team-facing UI for managing releases, not only CLI workflows.
 
@@ -63,25 +64,27 @@ Migrating? See [Migrating from Expo Updates](/docs/migration/migrating-from-expo
 
 ---
 
-## vs CodePush forks
+## vs hosted CodePush forks
 
-After App Center CodePush, a family of compatible forks and hosted successors remains ([Codemagic CodePush](https://docs.codemagic.io/rn-codepush/), Revopush, `@code-push-next`, and self-hosted CodePush servers). They share a familiar mental model with Patch (apps per platform, Staging / Production, `release-react`-style CLI, `sync()` install modes), but delivery and operations differ.
+Hosted CodePush forks keep the familiar apps, deployments, and `sync()` install modes. They cover the basic release loop. Patch adds the release-safety controls those services leave to you.
 
-| | CodePush forks | Codemagic Patch |
+| | Hosted CodePush forks | Codemagic Patch |
 | --- | --- | --- |
-| Hosting | Hosted SaaS or a self-hosted CodePush-compatible server | Self-hosted Compose stack (Postgres, Silo, API, dashboard), or Codemagic-hosted on request |
-| Architecture | CodePush-compatible control plane (often access-key based) | Integrated server product you deploy anywhere Docker runs |
-| Local dev | Varies by fork; many assume a remote server | Full stack can run locally |
-| Update check | Typically server API checks | Static manifest on storage or CDN |
-| Bundle download | Storage behind the service or your configured CDN | Storage or CDN URLs from the manifest |
-| Web console | Varies (hosted dashboard or limited tooling) | Dashboard with release management, metrics, and IAM |
-| Team access | Access keys / org settings on the fork | RBAC managed in the dashboard and CLI |
-| Audit trail | Varies | CLI identity tied to your OAuth provider (GitHub, Bitbucket Cloud, or GitLab) |
-| Backups and DR | Build your own if self-hosting; hosted forks handle theirs | Built-in `cmpatch selfhost backup`, `restore`, and `upgrade` (plus server scripts) |
-| Stewardship | Community forks or third-party hosts | Built and maintained by [Codemagic](https://codemagic.io) |
-| License / terms | Varies by fork | [Codemagic Server License](/docs/introduction/pricing) |
+| Fingerprinting | Not built in | Yes, in combination with version targeting |
+| Auto-disable | Manual | Yes, opt-in per deployment |
+| Binary diffs | Yes | Yes, including after a store release |
+| Channels | Staging and Production | Unlimited deployments, such as Staging and Production |
+| Rollout and rollback | Yes | Yes |
+| Release rules | Not built in | [Per deployment](/docs/using-patch/release-gates): require promotion, and/or a CI service account |
+| Webhooks | Varies | Yes, for specified events |
+| Slack | Not built in | Slack `/patch` metric summaries |
+| Dashboard | Included | Patch web dashboard |
+| Diagnostics | Download, install, and rollback counts | Detailed metrics with failure reason, subtype, code, and messages |
+| Hosting | Hosted | Hosted or self-hosted |
+| Team access | Dashboard and access keys | RBAC via dashboard and CLI |
+| Open-source | SDK and CLI, not the server | SDK, CLI, and server are source-available |
 
-Choose a CodePush fork when you want drop-in CodePush compatibility. Choose Patch when you want an integrated stack with dashboard, metrics, and CDN-oriented delivery, without staying on the CodePush wire protocol. Self-host that stack yourself, or ask Codemagic to host it.
+Choose a hosted CodePush fork when you want drop-in CodePush compatibility. Choose Patch when you want fingerprinting, auto-disable, and the other release controls above. Anyone can sign up for hosted Patch and start for free, or self-host.
 
 Migrating? See [Migrating from CodePush](/docs/migration/migrating-from-codepush).
 
@@ -93,19 +96,23 @@ Migrating? See [Migrating from CodePush](/docs/migration/migrating-from-codepush
 
 | | Hot Updater | Codemagic Patch |
 | --- | --- | --- |
-| Hosting | Provider plugins (Supabase, Cloudflare, and others) | Self-hosted Compose stack (Postgres, Silo, API, dashboard), or Codemagic-hosted on request |
-| Architecture | Bring-your-own backend | Integrated server product you deploy anywhere Docker runs |
-| Local dev | Unsupported | Full stack can run locally |
+| Hosting | Provider plugins, such as Supabase or Cloudflare | Hosted or self-hosted |
+| Architecture | Bring-your-own backend | Integrated server |
+| Local dev | Unsupported | Full stack on localhost |
 | Update check | Server polling database | Static manifest on storage or CDN |
-| Bundle download | Your storage (often CDN-backed) | Storage or CDN URLs from manifest |
-| Web console | Local console for editing releases | Cloud dashboard with release management, metrics and IAM |
-| Adoption metrics | Not built in | Dashboard and CLI (downloads, ready, applied / failure) |
-| Team access | Share backend credentials | RBAC managed in the dashboard and CLI |
-| Audit trail | No built in audit logging | CLI identity is tied to your OAuth provider (GitHub, Bitbucket Cloud, or GitLab) |
-| Backups and DR | Build your own backup/restore process | Built-in `cmpatch selfhost backup`, `restore`, and `upgrade` (plus server scripts) |
+| Bundle download | Your storage, often CDN-backed | Storage or CDN URLs from the manifest |
+| Dashboard | Console for releases and Insights | Patch web dashboard |
+| Diagnostics | Insights: adoption, crashes, and failure stage/reason | Detailed metrics with failure reason, subtype, code, and messages |
+| Release rules | Not built in | [Per deployment](/docs/using-patch/release-gates): require promotion, and/or a CI service account |
+| Auto-disable | Manual | Yes, opt-in per deployment |
+| Webhooks | Not built in | Yes, for specified events |
+| Slack | Not built in | Slack `/patch` metric summaries |
+| Team access | Share backend credentials | RBAC via dashboard and CLI |
+| Audit trail | Not built in | CLI identity tied to your OAuth provider |
+| Backups and DR | Build your own | Built-in backup, restore, and upgrade |
 | Migrations | Required for new major features | Only for management changes |
-| Stewardship | Community open source | Built and maintained by [Codemagic](https://codemagic.io) |
-| License | MIT | [Codemagic Server License](/docs/introduction/pricing) |
+| Stewardship | Community open source | Built and maintained by Codemagic |
+| Open-source | MIT | SDK, CLI, and server are source-available |
 
 Hot Updater is a good fit if you want MIT licensing and are comfortable assembling storage and hosting yourself. Patch targets teams that want an integrated server with dashboard and metrics, whether they self-host or use Codemagic-hosted Patch, plus optional vendor support for licensed deployments.
 
@@ -137,4 +144,4 @@ Those details are worth comparing during integration, not at the hosting layer. 
 | Want Patch without running infrastructure | Codemagic Patch ([hosted](/docs/introduction/pricing#hosted-by-codemagic)) |
 | Want MIT and BYO storage via plugins | Hot Updater |
 
-To try Patch locally, start with the [Local quickstart](/docs/local-quickstart) or [Install](/docs/install). For Codemagic-hosted Patch, email [sales@codemagic.io](mailto:sales@codemagic.io).
+To try Patch locally, start with the [Local quickstart](/docs/local-quickstart) or [Install](/docs/install). For Codemagic-hosted Patch, start with the [Hosted quickstart](/docs/hosted-quickstart).

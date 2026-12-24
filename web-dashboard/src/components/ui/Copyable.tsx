@@ -1,17 +1,3 @@
-// Copy-to-clipboard pill.
-// Visual contract: the `.copyable` markup ported to utility literals —
-// masked middle-ellipsis (`fp_a17c…<b>e93f</b>`), full values
-// (`<b>value</b>`), optional leading label (`Deployment key <b>…</b>`).
-// The copied skin swaps wholesale (ternary, never appended) — see Button.tsx
-// for the no-merge contract. The `<b>` keeps the legacy 600 weight (UA bold
-// is 700).
-//
-// Clipboard strategy (Browser capability fallbacks):
-// `navigator.clipboard.writeText` first; when unavailable or rejected, the
-// FULL value is revealed in an auto-selected readonly input so the user can
-// copy manually ("selectable text field fallback"). The fallback state is
-// sticky — re-clicking the copy button re-selects the field.
-
 import { useCallback, useEffect, useRef, useState } from "react";
 
 export type CopyState = "idle" | "copied" | "fallback";

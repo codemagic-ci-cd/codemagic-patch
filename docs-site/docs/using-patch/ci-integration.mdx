@@ -3,8 +3,8 @@ title: 'Publish React Native & Capacitor OTA updates from CI'
 sidebar_label: CI integration
 pagination_label: CI integration
 description: >-
-  Publish OTA updates automatically from GitHub Actions, GitLab CI, Codemagic,
-  or other CI systems.
+  Publish React Native and Capacitor OTA updates automatically from GitHub
+  Actions, GitLab CI, Codemagic, or another CI system.
 llmsDescription: 'Automate cmpatch release-react (React Native) or cmpatch-capacitor release create (Capacitor) in GitHub Actions, GitLab CI, Codemagic, other CI.'
 ---
 
@@ -143,14 +143,14 @@ With `@codemagic/react-native-patch` 0.8.0 or later, `release-react` computes th
 
 A committed dotenv file also works: `release-react` bundles with `--dev false`, so Expo's bundler loads `.env.production.local`, `.env.local`, `.env.production`, and `.env` (highest priority first), and variables already set in the shell win over file values. Remote EAS Build only sees dotenv files that are committed and not gitignored.
 
-Anything that changes the native binary itself (the default deployment key, native config) still needs a new store build. See [Build for different deployments](/docs/setup/native-setup#build-for-different-deployments). To check another deployment at runtime from an installed binary, see [Test a release in production with selected users](/docs/using-patch/preparing-for-production#test-with-selected-users). When EAS Build makes the store build, download the `.ipa` or `.aab` it produced from EAS and pass it to [`cmpatch binary register --artifact`](#register-store-builds-in-ci). The Expo config plugin adds the [build metadata step](/docs/setup/native-setup#build-metadata-step) during prebuild, so the remote build carries the build record.
+Anything that changes the native binary itself (the default deployment key, native config) still needs a new store build. See [Build for different deployments](/docs/setup/native-setup#build-for-different-deployments). To check another deployment at runtime from an installed binary, see [Switching deployments](/docs/using-patch/switching-deployments). When EAS Build makes the store build, download the `.ipa` or `.aab` it produced from EAS and pass it to [`cmpatch binary register --artifact`](#register-store-builds-in-ci). The Expo config plugin adds the [build metadata step](/docs/setup/native-setup#build-metadata-step) during prebuild, so the remote build carries the build record.
 
   </TabItem>
   <TabItem value="capacitor" label="Capacitor">
 
 Build-time values, such as Vite `VITE_*` variables or Angular environment files, are compiled into the web assets when CI builds `webDir`. Build OTA bundles with the same environment and configuration as the web assets in the store binary. Otherwise the update ships different values than the binary.
 
-Changes to the native binary (the default deployment key, native config, plugins) require a new store build. See [Build for different deployments](/docs/setup/native-setup-capacitor#build-for-different-deployments). To check another deployment at runtime from an installed binary, see [Test a release in production with selected users](/docs/using-patch/preparing-for-production#test-with-selected-users).
+Changes to the native binary (the default deployment key, native config, plugins) require a new store build. See [Build for different deployments](/docs/setup/native-setup-capacitor#build-for-different-deployments). To check another deployment at runtime from an installed binary, see [Switching deployments](/docs/using-patch/switching-deployments).
 
   </TabItem>
 </SdkTabs>
@@ -581,6 +581,8 @@ cmpatch deployment remove --app MyApp-iOS --deployment pr-123 --yes
 This needs the developer role on the whole team: an account limited to one app with `--app` can release to the app's deployments but not create or remove them.
 
 Protected deployments stay out of reach of that token: renaming or deleting one needs a team admin or owner, and the CLI answers `403 deployment-protected`. Staging and Production are protected when an app is created, as are deployments created with `--protected` and those that existed before your server supported protection. An admin unprotects one with `cmpatch deployment setting --deployment <name> --protected=false`.
+
+To open that deployment on a phone that already has the app, put its key in a QR code. See [Deployment previews with QR codes](/docs/using-patch/switching-deployments#from-a-qr-code).
 
 ## Release strategies
 

@@ -1,7 +1,4 @@
-// Binary-version filter shared by the deployment adoption card, release
-// history, and the metrics adoption chart. A group (`1.x`, `1.0.x`) matches
-// the prefix token itself and every version below it, the same textual rule
-// the server applies to `binary_version_prefix`.
+// A version group matches the prefix itself and its descendants.
 
 export type BinaryVersionFilter =
   | { kind: "version"; version: string }

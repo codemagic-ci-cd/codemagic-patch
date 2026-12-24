@@ -1,11 +1,11 @@
 ---
-title: 'Self-hosted OTA web dashboard: releases, metrics & IAM'
+title: 'Self-hosted OTA dashboard: releases, metrics & IAM'
 sidebar_label: Web dashboard
 pagination_label: Web dashboard
 description: >-
-  Use the Patch web dashboard to manage releases, metrics, and teams,
-  and to check host health.
-llmsDescription: 'Web UI — releases, metrics, team IAM, bundle uploads, host status.'
+  Use the Patch web dashboard to publish and manage OTA releases, read
+  metrics, manage teams and API tokens, and check the health of your server.
+llmsDescription: 'Dashboard on hosted and self-hosted Patch: publish a release, rollout and rollback, metrics, team members, API tokens, bundle upload, host status.'
 ---
 
 import SdkTabs from '@site/src/components/SdkTabs';
@@ -139,7 +139,7 @@ Do not change the target binary version of a release published with `cmpatch-cap
 
 ## Binary versions
 
-The **Binary versions** card on a deployment detail page lists each binary version the deployment knows, with its platform, build number, build time, who registered it and when, and the release devices on it currently get. To register a store build, enter the path of the built `.ipa`, `.aab`, `.apk` or `.xcarchive` in the card's command builder, copy the command, and run it where the file is. The card refreshes when you come back to the browser tab. **Remove** shows what changes for devices before you confirm.
+The **Binary versions** card sits above **Release history** on a deployment detail page and starts collapsed. The row shows how many versions there are, and how many are not registered. Opened, it lists each binary version the deployment knows, with its platform, build number, build time, who registered it and when, and the release devices on it currently get. To register a store build, enter the path of the built `.ipa`, `.aab`, `.apk` or `.xcarchive` in the card's command builder, copy the command, and run it where the file is. The card refreshes when you come back to the browser tab. **Remove** shows what changes for devices before you confirm.
 
 <SdkTabs>
   <TabItem value="react-native" label="React Native">

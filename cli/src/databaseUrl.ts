@@ -1,30 +1,6 @@
 /**
- * A Postgres URL the install can store and check.
- *
- * Providers show either one connection string or the same facts on separate
- * lines. Both are reduced to the same six fields, and the stored string is
- * built back from those fields: nothing the user pasted reaches the env file
- * as written, so a fragment, a stray `?&`, or an odd spelling of the scheme
- * cannot make the server read a different connection from the one the probe
- * checked.
- *
- * `sslmode=verify-full` and `sslrootcert` are refused: those strings point at
- * a certificate file on the laptop, and the server has no such file.
- * `sslmode=require` is what DigitalOcean, RDS, and Cloud SQL mean by "encrypt",
- * and it is the only mode accepted: with `prefer`, psql (the probe) falls back
- * to plaintext on a database without TLS while pg does not, so the probe would
- * pass a connection the server then fails.
- *
- * The user and password are read and written the way pg reads them
- * (`decodeURIComponent`); the database name the way pg reads it (`decodeURI`,
- * which leaves `; / ? : @ & = + $ , #` escapes alone). Each pair is an
- * inverse, so the probe and the server name the same database.
- *
- * The stored string adds `uselibpqcompat=true`. pg 8 otherwise reads `require`
- * as `verify-full`, which rejects the certificates managed providers use; the
- * switch gives it the libpq meaning the probe (psql) already applies. Only the
- * string this wizard writes carries it, so a hand-written DATABASE_URL keeps
- * the server's default behavior.
+ * Normalize provider connection strings and separate fields to the same URL for validation
+ * and storage.
  */
 
 export type DatabaseTarget = {

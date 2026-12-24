@@ -74,9 +74,9 @@ directory. There is no bundler to integrate, no bytecode, and no New Architectur
 
 ### Support policy
 
-The two most recent Capacitor majors are supported; the oldest is dropped once a new
-major ships (currently 7 and 8 — CI runs the full suite against both). This tracks
-Capacitor's own release cadence rather than a fixed calendar window.
+The two most recent Capacitor majors are supported, currently 7 and 8. The oldest
+drops from support when a new major ships. Pull requests run the SDK, Android and
+iOS checks on Capacitor 8 only.
 
 ## Installation
 
@@ -167,7 +167,7 @@ the step-by-step APIs when you need more control.
 
 | Key | Required | Meaning |
 | --- | --- | --- |
-| `deploymentKey` | yes | Default deployment key for this app, platform, and track. **Use a separate key per platform** — the manifest path carries no platform segment, so a shared key lets releases overwrite each other. To check another deployment for a call, pass `deploymentKey` to `start()`, `sync()`, or `checkForUpdate()`. See [Test a release in production with selected users](https://patch.codemagic.io/docs/using-patch/preparing-for-production#test-with-selected-users) |
+| `deploymentKey` | yes | Default deployment key for this app, platform, and track. **Use a separate key per platform** — the manifest path carries no platform segment, so a shared key lets releases overwrite each other. To check another deployment for a call, pass `deploymentKey` to `start()`, `sync()`, or `checkForUpdate()`. See [Switching deployments](https://patch.codemagic.io/docs/using-patch/switching-deployments) |
 | `apiUrl` | yes | API server origin (the server's `SERVER_URL`), e.g. `https://updates.example.com`. The SDK appends `/v1/...` |
 | `downloadBaseUrl` | yes | Artifact origin (the server's `PUBLIC_BASE_URL`), e.g. `https://storage.example.com/codemagic-patch`. May include a bucket/path prefix; the SDK appends manifest/artifact paths |
 | `publicKey` | no | PEM public key (SPKI, `-----BEGIN PUBLIC KEY-----`); required only when enforcing client-side signature verification |
@@ -284,7 +284,7 @@ background transitions come from the plugin's own native lifecycle events, so no
 plugin is needed.
 
 `getRunningBundleUpdateMetadata()` reports the running OTA release (`{ label,
-packageHash, releaseNotes }`, or `null` on the embedded bundle). `isNextVersionReady()`
+packageHash, releaseNotes, deploymentKey }`, or `null` on the embedded bundle). `isNextVersionReady()`
 answers a different question — whether a *different* package is already installed and
 waiting for the next reload, so you can show an "Update ready" prompt without confusing
 it with what's currently running:

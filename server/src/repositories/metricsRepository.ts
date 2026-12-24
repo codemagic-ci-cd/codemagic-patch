@@ -380,44 +380,10 @@ export function createPostgresMetricsRepository(
     },
 
     async listDeploymentTimeseries(deploymentId, range) {
-      // One GROUPING SETS pass yields both the per-hash series rows and the
-      // deployment-wide rollup. Ranking happens over those bucketed rows so
-      // only the requested number of series leaves PostgreSQL, while totals
-      // still cover every hash in the range. The version list ignores
-      // `binaryVersion` so a filtered chart can still name the other versions.
-      //
-      // A day comes from one of three sources: days before the fold
-      // watermark from the daily aggregates; the days from the watermark
-      // through the deployment's newest provisional day `B` from the
-      // provisional aggregates; anything after `B` from raw rows. With no
-      // provisional day, or one refreshed longer ago than
-      // `provisionalStaleAfterMs`, there is no `B` and every unfolded day is
-      // read raw. Aggregates cannot split a day, so `to` is rounded up to the
-      // next UTC midnight for every source, as the route rounds `from` down
-      // to its UTC day: every bucket is a whole day, and a `to` inside a day
-      // reads the same rows whichever source holds it. The response still
-      // echoes `to` as given.
-      //
-      // The bounds statement and both queries share one REPEATABLE READ
-      // snapshot. A fold commits a day's aggregates and the watermark
-      // together, so in that snapshot each day is in exactly one source: a
-      // fold or refresh committing during the read is not seen, and the
-      // provisional rows of a day already folded, which the refresh deletes
-      // later, fall before the watermark and are not read. The bounds go in
-      // as plain parameters, not subqueries, so the planner sees real values
-      // and a raw read whose columns an index covers never visits the table.
-      // Raw rows are bucketed by UTC day explicitly so they line up with the
-      // aggregate days whatever the session TimeZone is. Distinct devices are
-      // compared in the C collation, which finds the same duplicates as the
-      // database locale for a fraction of the sort.
-      //
-      // Without `B`, raw rows are read without the fold watermark. A replica
-      // from before the ingest cutoff can still write a raw row for a folded
-      // day during a rolling upgrade, and it is counted on top of that day's
-      // aggregates; only an event past the SDK's 7-day limit gets there, so
-      // the overlap is accepted. The sources are summed per bucket, and
-      // Active-device rows per join key before the join, so a repeated key
-      // cannot multiply the other counts.
+      // Read the watermark and all buckets in one snapshot so a concurrent fold cannot move
+      // a day between queries. Use whole UTC days across sources and fall back to raw rows
+      // when provisional data is stale. Rank only the displayed series so totals still cover
+      // every hash.
       const toDay = utcDay(range.to);
       const end =
         toDay.getTime() === range.to.getTime() ? toDay : addUtcDays(toDay, 1);
@@ -793,16 +759,8 @@ export function createPostgresMetricsRepository(
         });
       }
 
-      // `detail_count` and `subtype` ride along in one query with the reason
-      // counts so `sum(failureSubtypes[reason]) <= failureReasons[reason]` and
-      // `failureReasonDetailCounts[reason] <= failureReasons[reason]` hold on
-      // a single snapshot. The dashboard needs `detail_count` to decide
-      // whether a reason row is worth opening: a reason no device ever sent a
-      // payload for has nothing behind it, and offering a drill-down into an
-      // empty dialog is a dead end. A failure counts as detailed when its
-      // payload carried a code, message, or exit reason, the fields the
-      // drill-down shows. That is every payload the contract allows, and it is
-      // what the folded rows still record.
+      // Read reason and subtype counts in one snapshot so their breakdown cannot exceed the
+      // total.
       const reasons = await reads.query<{
         count: number;
         detail_count: number;
@@ -980,16 +938,7 @@ export function createPostgresMetricsRepository(
     },
 
     async listFailureDistribution(deploymentId, options) {
-      // One pass over the bucket yields both distributions and the bucket
-      // total: GROUPING SETS lets a single scan feed three independent
-      // groupings, where three queries would each re-read the same rows.
-      // The bucket is the retained raw rows plus the folded daily counts, in
-      // one statement as in `listFailureCodes`, so `total` equals that code's
-      // count and is the denominator of every entry's share.
-      //
-      // Ranking happens in SQL so only the surviving rows cross the wire. The
-      // bucket can hold tens of thousands of events; what leaves PostgreSQL is
-      // two capped axes plus one total row.
+      // Compute both distributions and the total in one scan of the bucket.
       const bucket = failureBucketClauses(deploymentId, options);
       const limit = bucket.bind(options.limit);
       const result = await reads.query<{
@@ -1315,20 +1264,7 @@ function readByteCount(value: string | number | null): number | null {
 }
 
 /**
- * Builds the `WHERE` clause selecting one `payload.code` bucket, plus the
- * bound values it needs. `foldedWhere` selects the same bucket in
- * `metric_failure_daily_count`, over the same bound values.
- *
- * Parameter positions are assigned as placeholders are emitted rather than
- * written out, because the clause has a variable number of them: the no-code
- * bucket binds no `code` value at all. Hard-coding `$3`, `$4` … silently
- * shifts every later placeholder by one whenever that happens.
- *
- * The `code` match is branched rather than written as `IS NOT DISTINCT FROM`.
- * NULL is a real bucket — failures whose payload carried no code — but that
- * operator cannot use a btree index, so covering both cases with it would
- * forfeit `idx_metric_event_failure_feed` on every query. `IS NULL` and `=`
- * are both indexable.
+ * Use IS NULL for missing codes and equality otherwise so both cases can use the feed index.
  */
 function failureBucketClauses(
   deploymentId: DeploymentId,
@@ -1374,23 +1310,8 @@ function failureBucketClauses(
 }
 
 /**
- * SQL for the `target_package_hash` restriction, or `null` when the scope
- * covers every hash.
- *
- * Written as a plain equality for the single-hash case, which is the only one
- * that occurs: a release scopes to its own hash, a deployment scopes to none.
- * The hash is not part of `idx_metric_event_failure_feed`, so it is evaluated
- * as a per-row `Filter` whichever form it takes — the plan and the number of
- * rows read are identical either way. What changes is the cost of testing one
- * row: `= ANY(array)` deconstructs an array and loops over it, while `=` is a
- * single comparison. That difference is invisible on the event feed, which
- * stops after 25 matches, and adds up on the aggregates, which scan the whole
- * reason. Measured over 62,500 rows: 37.7 ms as `($n IS NULL OR hash =
- * ANY($n))`, 19.6 ms as `hash = $n`.
- *
- * The `IS NULL OR` wrapper itself is free — the planner folds the branch away
- * once it knows the array is not null — but it forces the `ANY` form on the
- * remaining branch, which is the part that costs.
+ * Release scope has a single hash. Equality avoids unpacking an array for every event in the
+ * bucket.
  */
 function hashPredicate(
   hashes: readonly string[] | null,
@@ -1554,16 +1475,8 @@ const SUPERSESSION_CTES_SQL = `
 `;
 
 /**
- * The ingest statement. Without `supersession` it leaves out the failure
- * supersession steps, which a write carrying no `Failed` or `Applied` for a
- * package does not need: most writes are such, and planning the steps costs
- * each of them more than the insert itself.
- *
- * `chosen` is the row that stands for each `event_id`: the first one whose
- * deployment exists, so an occurrence with an unknown key cannot shadow a
- * valid one from another request. Rows go in by `event_id`, the same order in
- * every write, so two writes carrying the same retransmitted events cannot
- * deadlock on the unique index.
+ * Resolve valid keys before deduplication. Insert in event ID order to avoid deadlocks
+ * between overlapping retries.
  */
 function writeMetricEventsSql(supersession: boolean): string {
   return `
@@ -1655,31 +1568,9 @@ const WRITE_METRIC_EVENTS_SQL = writeMetricEventsSql(false);
 const WRITE_OUTCOME_METRIC_EVENTS_SQL = writeMetricEventsSql(true);
 
 /**
- * Writes the events in one statement, which also resolves each deployment
- * key, and reports one result per input, in input order: one round trip and
- * one commit however many events it carries. An `event_id` an earlier
- * delivery already stored, or a later occurrence of one repeated within
- * `inputs`, is a `duplicate`.
- *
- * The statement applies failure supersession (server tech spec §Metrics
- * Service → Failure Supersession). A device that reports `Applied` for a
- * package got there in the end, so the `Failed` events it reported for that
- * package on the way were transient and are removed rather than left to count
- * against the release forever; a folded one is only a count by now and stays
- * counted. A device does not fail an update it has already confirmed, so a
- * `Failed` for a package the device has an `Applied` for, stored or in the
- * same write, is not stored: it arrived late because the client flushes and
- * retries in batches, or is a retransmission of one the `Applied` deleted.
- *
- * A write that carries a `Failed` or `Applied` for a package runs in a
- * transaction that first locks each such device and package. Without the
- * lock, under READ COMMITTED, a `Failed` whose check ran before the `Applied`
- * committed and whose insert ran after the `Applied`'s DELETE would slip
- * through both and stick.
- *
- * A fold deleting a day whose `Failed` rows the DELETE here is also taking can
- * still deadlock with it. PostgreSQL then aborts one side, and the client's
- * retry or the next fold run repeats it.
+ * Lock each device and package before the statement so a racing failure cannot outlive an
+ * Applied event. Supersede raw failures only. Folded counts are final, and callers need one
+ * result per input in order.
  */
 async function writeMetricEvents(
   pool: DatabasePool | Pool,

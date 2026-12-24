@@ -1,15 +1,5 @@
-// SPA session/credential store — browser counterpart of `cli/src/credentialStore.ts`
-// (shape reference only; its node:fs implementation is not importable here).
-//
-// Security posture (token lifecycle): the access token lives in memory
-// only and is never written to any web storage. `sessionStorage` persists only
-// `{ refreshToken, refreshTokenExpiresAt, user }` so a reload can restore the
-// session via one refresh rotation (boot restore). Per-tab sessions are an
-// accepted consequence of the sessionStorage scope.
-//
-// Module-level singleton with a subscribe/snapshot API shaped for React's
-// `useSyncExternalStore`: `getSessionSnapshot()` returns a cached object that
-// is replaced (never mutated) only when the session actually changes.
+// Access tokens stay in memory. Only the refresh credentials and user survive a reload in
+// this tab.
 
 import type { RefreshResponse, SessionResponse, SessionUser } from "../api/types";
 

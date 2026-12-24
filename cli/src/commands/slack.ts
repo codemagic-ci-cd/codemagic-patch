@@ -1,11 +1,3 @@
-/**
- * `cmpatch slack connect | status | disconnect | manifest`: the team's Slack
- * `/patch` app, registered with the server through `/v1/teams/:teamId/slack`.
- * Slack posts every team's slash command to the same Request URL; the server
- * tells teams apart by the app id, so the CLI only creates the app and hands
- * the server its id and signing secret. The bot token stays with Slack.
- */
-
 import { isIP } from "node:net";
 
 import { renderCommand } from "../argv";

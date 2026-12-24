@@ -1,20 +1,8 @@
 import type { SqlMigration } from "./index";
 
 /**
- * Outbound webhooks for release events (`server/specs/webhooks-tech-spec.md`).
- *
- * `webhook_event.payload` is TEXT, not JSONB: every attempt must send the
- * same bytes, and JSONB does not keep them.
- *
- * `release_job.patch_changes` holds the before/after of the fields a PATCH
- * changed. The release row already carries the new values when the request
- * commits, so the pair has to be kept somewhere until the job settles.
- *
- * `webhook_delivery.claim_generation` is the token a worker completes an
- * attempt with. It only ever goes up: `attempt_count` is what people read and
- * a manual redelivery resets it, so it cannot also tell two claims apart.
- *
- * `webhook.manage` goes to the same two roles as `app.manage`.
+ * Preserve the exact payload bytes across retries so signature verification stays
+ * consistent.
  */
 export const webhooksMigration: SqlMigration = {
   name: "0023_webhooks",

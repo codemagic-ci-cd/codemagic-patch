@@ -1,12 +1,3 @@
-// Sub-760px navigation drawer. Below --breakpoint-shell the desktop sidebar is
-// `display:none` (Sidebar.tsx `max-shell:hidden`), so primary nav would
-// otherwise be unreachable. The TopBar hamburger opens this off-canvas
-// hamburger opens this off-canvas drawer, which re-renders the shared
-// SidebarBody behind a focus trap mirroring the Modal contract: focus moves in
-// on open and restores to the opener on close, Esc / overlay-click close, body
-// scroll is locked, Tab cycles inside, and links close the drawer on tap. It
-// also auto-closes if the viewport grows past the breakpoint while open.
-
 import { useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 

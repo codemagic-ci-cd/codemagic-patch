@@ -894,6 +894,7 @@ export function registerManagementRoutes(
     // when the deployment is protected, which the repository checks.
     const appManage = await authorizeDeploymentAction(request, "app.manage");
     const changesSettings =
+      input.value.phasedRollout !== undefined ||
       autoDisable !== undefined ||
       requirePromotion !== undefined ||
       requireServiceAccount !== undefined ||

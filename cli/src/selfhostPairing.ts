@@ -1,55 +1,7 @@
 /**
- * Pairing — the CLI-owned key, and the single credential model behind every
- * `selfhost` command.
- *
- * The CLI always generates its own ed25519 keypair for a host and installs the
- * public half there. The user's existing SSH setup is a *delivery channel* for
- * that key, never a runtime dependency: after pairing, `upgrade`, `backup`, and
- * `restore` authenticate with the CLI key alone, from a config entry, and the
- * user never deals with ssh again.
- *
- * Two channels, converging on the identical end state:
- *
- * 1. **Existing SSH works** (DigitalOcean/Hetzner root+key, anyone with a
- *    working `~/.ssh/config`): connect with the user's own setup, announce it,
- *    and append the CLI public key to `authorized_keys` over that connection.
- *    Zero extra action; the announcement plus proceeding is the consent.
- * 2. **Existing SSH fails**: a non-interactive run prints a one-liner for the
- *    provider's web console — every provider has one — and polls until the key
- *    lands. No vendor infrastructure is needed because the host address is
- *    already known, so a successful connection *is* the pairing signal, and
- *    the connecting username confirms the account.
- *
- * An interactive run does not guess which of those the user needs. The four
- * ways this connection actually fails are different problems with different
- * fixes, and a wizard that offers one of them treats the other three as the
- * end of the run: a key file never wired into `~/.ssh` (the EC2 `.pem` in
- * Downloads), a mistyped password or a server that wanted one, no local
- * credential at all (GCP metadata keys), and — the one that is not a
- * credential problem — a typo in the address itself. So the failure opens a
- * chooser offering exactly those four, each returning to the chooser when it
- * does not connect, and a corrected address restarting pairing against it.
- * Nothing here ends the wizard while a recovery is still untried.
- *
- * One failure is deliberately not in that chooser: a host key that changed
- * since this machine last connected. Rebuilding a VPS and keeping its address
- * is routine, and afterwards ssh refuses every connection to it — the key file
- * and password channels because their default `ask` checking turns a *changed*
- * key into a hard refusal rather than a question, and the console-paste poll
- * because `accept-new` trusts an unknown host and never a changed one. No
- * credential fixes that, so it is diagnosed from ssh's own words before the
- * chooser opens, and the poll that cannot succeed is abandoned rather than run
- * into its deadline.
- *
- * A password is deliberately never collected: the bootstrap probe is a real
- * interactive ssh, so where the server allows password authentication sshd
- * asks for it directly and the CLI never touches the secret. "Retry with a
- * password" is that same probe run again — a prompt of our own would move the
- * secret into this process for no gain.
- *
- * Because pairing lives here rather than inside the install wizard, a
- * maintenance command run against an unpaired host pairs on the spot instead of
- * erroring, and "my key is missing on a new laptop" is the same code path.
+ * Each host gets a CLI-owned key. Existing SSH credentials or the provider console are
+ * needed only to install its public half. Verify pairing with the new key before relying on
+ * it.
  */
 
 import { chmod, mkdir, readFile, stat, writeFile } from "node:fs/promises";
@@ -579,14 +531,8 @@ async function pairThroughConsolePaste(
 
 type ChangedHostKey = {
   /**
-   * The host ssh itself named as the one whose key changed, when the output
-   * named one in a shape safe to echo.
-   *
-   * Not derivable from the typed target: `known_hosts` is keyed by the resolved
-   * `HostName` (or `HostKeyAlias`), and by `[host]:port` on any port but 22 —
-   * so for a `~/.ssh/config` alias, which this CLI accepts as a target, the
-   * typed half names no entry at all and `ssh-keygen -R` would exit 0, say "not
-   * found", remove nothing, and leave the user exactly where they were.
+   * Use the host reported by SSH for known_hosts cleanup. An alias can resolve to a
+   * different HostName, HostKeyAlias, or nonstandard port.
    */
   host: string | null;
   /**
@@ -600,16 +546,8 @@ type ChangedHostKey = {
 };
 
 /**
- * ssh's own diagnosis, read back out of the probe output.
- *
- * Matched on the sentences OpenSSH only ever prints for a *changed* key — never
- * on "Host key verification failed", which is also what an ordinary unknown
- * host produces under `StrictHostKeyChecking=yes`, i.e. every first-ever
- * pairing this CLI does.
- *
- * The two tokens read out of here are echoed into a command the user will run,
- * from a stream a hostile server can write to (an sshd `Banner` is printed
- * before authentication), so each is taken only in the shape it must have.
+ * Generic host-key verification failures also occur on first contact. Only explicit change
+ * warnings indicate a mismatch.
  */
 function readsAsChangedHostKey(output: string): ChangedHostKey | null {
   const plain = stripAnsi(output);
@@ -681,13 +619,8 @@ function hostToForget(sshTarget: string, changed: ChangedHostKey): string {
 }
 
 /**
- * What a changed host key means, in the two ways it can mean it.
- *
- * Rebuilding an instance and keeping its address is the ordinary reason and the
- * likely one — but it is not the only one, and a CLI that says "just clear it"
- * would be talking a user through the exact motion an interception needs. So
- * both readings are on screen, and the command that clears the key is offered
- * only after the user decides which one they are in.
+ * A changed key can mean a rebuilt host or interception. Ask the operator to verify the
+ * change before suggesting removal.
  */
 function renderChangedHostKey(
   sshTarget: string,
@@ -819,16 +752,8 @@ function sshHostOf(sshTarget: string): string {
 }
 
 /**
- * The line the user pastes into a browser console — the one mutation of their
- * host this CLI cannot perform itself, so it has to be as safe by hand as
- * `installPublicKey` is over ssh, and survive being pasted twice.
- *
- * The account guard is not ceremony: a provider console signs the user in as
- * whoever that console decides (GCP derives it from the Google account, EC2
- * Instance Connect from the AMI), which routinely is not the user in the
- * address the CLI is polling. Without the check the key lands in a real
- * `authorized_keys` that the poll will never authenticate against, and the
- * failure looks identical to "not pasted yet" for fifteen minutes.
+ * The console command may be pasted more than once. Appending the public key must be
+ * idempotent.
  */
 function renderConsolePasteCommand(
   publicKey: string,
@@ -858,12 +783,8 @@ function renderConsolePasteCommand(
 }
 
 /**
- * Strict host-key checking by default: on a first-ever pairing this probe runs
- * BEFORE the interactive bootstrap, and with accept-new it would silently
- * record the unknown host key — after which the bootstrap, finding the host
- * already known, would never show the user a fingerprint on any channel. An
- * unknown host simply fails the probe here, handing first contact to the
- * bootstrap connection where ssh's own confirmation reaches the user.
+ * Strict checking leaves the first fingerprint confirmation to the interactive bootstrap.
+ * Accepting an unknown key here would silently bypass it.
  */
 async function probeWithKey(
   deps: Pick<PairingDeps, "runProcess">,
@@ -927,26 +848,8 @@ function assembleInteractiveProbe(connection: SshInvocation): string[] {
 }
 
 /**
- * The second connection that gets the parent's stdio.
- *
- * The probe just before this one proved the user's setup reaches the host,
- * but it proved nothing about how: a password-only host (a Hetzner root
- * password, DigitalOcean's password option) or a passphrase-protected key
- * with no agent loaded asks again on every new ssh, and the install is a new
- * ssh. A captured-stdio call here would leave that second question on
- * /dev/tty behind an animating spinner, with clack's raw-mode readline
- * eating the answer — the run hung forever at "installing the cmpatch key"
- * (found under a pty, 2026-09-02). So the install is the same shape as the
- * probe, and the user may be asked twice; a prompt of our own would only move
- * the secret into this process.
- *
- * With the terminal inherited there is no stdin to pipe a script through, so
- * the append travels as the remote command. The ssh layer's rule is that
- * secrets never reach argv, and this is the one value in the flow that is
- * designed to be world-readable. It is wrapped in `sh -c` because the remote
- * command runs under the account's login shell, and a fish shell would not
- * parse the `if … fi` of the script — the wrapper is the `bash -s` the piped
- * version used to bring along.
+ * A second SSH connection may prompt again, so let SSH own the terminal. Only the public key
+ * travels in argv. Run the command under sh because the login shell may be fish.
  */
 async function installPublicKey(
   deps: Pick<PairingDeps, "progress" | "runProcess">,

@@ -2,8 +2,11 @@
 title: 'Publishing React Native & Capacitor OTA updates'
 sidebar_label: Releasing updates
 pagination_label: Releasing updates
-description: 'Publish and manage OTA updates from the dashboard, cmpatch CLI, or CI.'
-llmsDescription: 'Publish and manage OTA releases via CLI, dashboard, or CI pipelines.'
+description: >-
+  Publish and manage React Native and Capacitor OTA updates from the
+  dashboard, the CLI, or CI, then promote a tested release from Staging to
+  Production.
+llmsDescription: 'Publish to Staging and promote to Production. Set the target binary version (an exact version, no ranges). A new store build of the same version keeps its own JavaScript until you release again. What a release contains, and a dry run that does not upload.'
 ---
 
 import SdkTabs from '@site/src/components/SdkTabs';
@@ -187,7 +190,7 @@ Test thoroughly before promoting. Typical checks:
 - Crash-free behavior on target devices
 - Compatibility with supported binary versions
 
-To let selected users on a Production binary test the Staging release before you promote it, see [Test a release in production with selected users](/docs/using-patch/preparing-for-production#test-with-selected-users).
+To let selected users on a Production binary test the Staging release before you promote it, see [Switching deployments](/docs/using-patch/switching-deployments).
 
 ### Step 3: Promote to Production
 

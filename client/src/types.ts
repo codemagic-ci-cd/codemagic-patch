@@ -1,6 +1,4 @@
-// ---------------------------------------------------------------------------
 // Public API types
-// ---------------------------------------------------------------------------
 
 export interface RemotePackage {
   packageHash: string;
@@ -129,12 +127,24 @@ export interface SyncResult {
  * instead when the embedded binary bundle is running.
  */
 export interface RunningBundleUpdateMetadata {
-  /** Release label of the running OTA package as published by the server (e.g. "v3"). */
+  /**
+   * Release label the deployment in `deploymentKey` gives this package (e.g. "v3"). Labels
+   * are per deployment, so it changes together with `deploymentKey`.
+   */
   label: string;
-  /** Package hash of the running OTA package. */
+  /** Package hash of the running OTA package; the one field fixed for the process lifetime. */
   packageHash: string;
-  /** Release notes captured at install time; `null` when the release was published without notes. */
+  /**
+   * Release notes the deployment in `deploymentKey` gives this package; `null` when that
+   * release was published without notes. Changes together with `deploymentKey`.
+   */
   releaseNotes: string | null;
+  /**
+   * Key of the deployment this package reports to: the one it was installed from, or a
+   * later one whose update check found this package to be its current release. When that
+   * happens while the process runs, `label`, `releaseNotes` and this key change together.
+   */
+  deploymentKey: string;
 }
 
 export interface UpdateMetadata {
@@ -159,10 +169,6 @@ export interface DownloadProgress {
   totalBytes: number;
   receivedBytes: number;
 }
-
-// ---------------------------------------------------------------------------
-// Error types
-// ---------------------------------------------------------------------------
 
 export const CodemagicPatchErrorCode = {
   NETWORK_ERROR: "NETWORK_ERROR",
@@ -189,9 +195,7 @@ export class CodemagicPatchError extends Error {
   }
 }
 
-// ---------------------------------------------------------------------------
 // Manifest types
-// ---------------------------------------------------------------------------
 
 export interface PreviousPackageInfo {
   release_label: string;
@@ -228,9 +232,7 @@ export interface MetaResponse {
   latest_binary_version: string;
 }
 
-// ---------------------------------------------------------------------------
 // Metrics types
-// ---------------------------------------------------------------------------
 
 export type MetricsEventName =
   | "Downloaded"
@@ -252,9 +254,7 @@ export interface EventEnvelope {
   attributes: Record<string, string>;
 }
 
-// ---------------------------------------------------------------------------
-// Internal runtime types (not part of public API)
-// ---------------------------------------------------------------------------
+// Internal runtime types
 
 export interface RuntimeRemotePackage extends Omit<
   RemotePackage,
@@ -278,14 +278,8 @@ export interface FailedInstallState {
 }
 
 /**
- * Detail attached to a `Failed` event, serialized into `attributes.payload` as
- * a JSON string. One shape for every reason — PROTOCOL.md §Metric Event
- * `Failed` Payload is the contract.
- *
- * Mirrors `shared/src/failurePayload.ts`, which server and dashboard import.
- * The SDK ships as a standalone npm package with no workspace dependency, so
- * it cannot import that module; both answer to PROTOCOL.md, and a change to
- * one belongs in the other.
+ * The standalone SDK cannot import workspace code. Keep this event payload in sync with
+ * shared/src/failurePayload.ts.
  */
 export interface MetricsFailurePayload {
   /**
@@ -399,10 +393,6 @@ export interface RuntimeState {
 }
 
 export type BootSource = "embedded" | "current" | "pending";
-
-// ---------------------------------------------------------------------------
-// Directory layout constants
-// ---------------------------------------------------------------------------
 
 export const CODEMAGIC_PATCH_ROOT = "codemagic-patch";
 export const PACKAGES_DIR = `${CODEMAGIC_PATCH_ROOT}/packages`;

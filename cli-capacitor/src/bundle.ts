@@ -160,11 +160,8 @@ function assertWebRoot(payloadPaths: string[], resolvedPath: string): void {
   );
 }
 
-// The build record the SDK writes (specs/build-metadata.md §5.3) sits next to index.html
-// in ios/App/App/public and in
-// android/app/src/main/assets/public, the copies `npx cap copy` makes. A release made
-// from one of them would ship that binary's record, and the Capacitor CLI's own
-// cordova.js, to every device.
+// A native platform copy includes binary-specific metadata and Capacitor's cordova.js.
+// Releasing it would distribute those files to every device.
 function assertNoBuildRecord(payloadPaths: string[], resolvedPath: string): void {
   if (!payloadPaths.includes(BUILD_METADATA_FILE_NAME)) {
     return;

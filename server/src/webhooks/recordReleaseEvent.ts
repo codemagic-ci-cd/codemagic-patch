@@ -64,19 +64,8 @@ export const WEBHOOK_RECORD_LOCK_TIMEOUT_MS = 2_000;
 export const WEBHOOK_RECORD_STATEMENT_TIMEOUT_MS = 5_000;
 
 /**
- * Records the webhook event for a release job as it settles
- * (`server/specs/webhooks-tech-spec.md`, Events → Where events are recorded).
- *
- * It runs inside the settling transaction so the event commits with the
- * transition, and under a savepoint so that nothing here can undo that
- * transition: when recording fails, the savepoint is rolled back, the error is
- * reported, and the release settles as if webhooks did not exist.
- *
- * Two failures are not swallowed, because after either the transaction itself
- * can no longer be trusted: the savepoint could not be taken, or could not be
- * rolled back to. A transaction left aborted would still answer COMMIT, with a
- * rollback, and the caller would report a release that never settled. Those
- * errors are thrown, the settle fails visibly, and the worker retries it.
+ * A failed savepoint rollback leaves the transaction aborted. Propagate it so the worker
+ * retries settlement.
  */
 export function createReleaseWebhookRecorder(
   options: ReleaseWebhookRecorderOptions,
@@ -183,6 +172,9 @@ async function record(
     now,
     payload: buildReleaseEventPayload({
       app: { id: releaseRow.app_id, name: nameRow.app_name },
+      phasedRollout: type === "release.updated" && jobRow.automation?.kind === "phased_rollout"
+        ? { rate: jobRow.automation.rate, reports: jobRow.automation.reports }
+        : undefined,
       autoDisable:
         type === "release.disabled" && releaseRow.auto_disabled_at
           ? {

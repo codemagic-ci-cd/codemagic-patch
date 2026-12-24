@@ -1,10 +1,10 @@
 ---
-title: 'OTA update core concepts for React Native & Capacitor'
+title: 'OTA core concepts for React Native & Capacitor'
 sidebar_label: Core concepts
 pagination_label: Core concepts
 description: >-
-  Apps, deployments, binary versions, and what can ship over the air versus in a
-  store build.
+  How Patch works, before any setup: apps, deployments, binary versions, and
+  what can ship over the air instead of in a new store build.
 llmsDescription: 'OTA concepts — apps, deployments, binary version, payload vs native.'
 ---
 
@@ -175,7 +175,7 @@ flowchart LR
   test --> prod[Promote to Production]
 ```
 
-Each build includes a default deployment key. Development builds typically use `Staging` and production builds use `Production`, which keeps test updates away from end users. An installed app can also pass another deployment key per update check at runtime. See [Test a release in production with selected users](/docs/using-patch/preparing-for-production#test-with-selected-users).
+Each build includes a default deployment key. Development builds typically use `Staging` and production builds use `Production`, which keeps test updates away from end users. An installed app can also pass another deployment key per update check at runtime. See [Switching deployments](/docs/using-patch/switching-deployments).
 
 :::warning
 Always use separate deployment keys for iOS and Android. The manifest path does not include the platform, so reusing one key across both platforms (with the same binary version) lets releases overwrite each other.

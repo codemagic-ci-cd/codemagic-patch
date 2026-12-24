@@ -1,24 +1,37 @@
 ---
-title: 'Migrate from Ionic Appflow Live Updates to Capacitor OTA'
+title: 'Migrate from Ionic Appflow Live Updates'
 description: >-
-  Move from Ionic Appflow Live Updates to Codemagic Patch.
+  Move a Capacitor app from Ionic Appflow Live Updates to Codemagic Patch.
+  Use hosted Patch, free up to 100,000 MAU, or self-host.
 llmsDescription: >-
   Appflow Live Updates to Patch: SDK swap, per-platform deployment keys, start(),
-  cmpatch-capacitor CLI mapping. Self-host by default; Codemagic can host.
+  cmpatch-capacitor CLI mapping. Use hosted Patch or self-host.
+llmsAppendix: |
+  Install the Patch skill, then ask your coding agent to migrate this app from Appflow.
+
+  ```text
+  Install the patch-capacitor-setup skill from codemagic-ci-cd/codemagic-skills
+  ```
 sidebar_label: Migrating from Appflow
 pagination_label: Migrating from Appflow
 sidebar_custom_props:
   sdk: capacitor
 ---
 
+import LlmsAppendix from '@site/src/components/LlmsAppendix';
+import PatchSkillInstall from '@site/src/components/PatchSkillInstall';
+
 # Migrating from Appflow
+
+You can migrate to Patch using the [hosted service](/docs/hosted-quickstart), or by self-hosting the server.
+
+- The hosted service is free up to 100,000 monthly active users, then $99/month per further 100k
+- Self hosting requires a Linux machine or Fly.io account, and is free up to a million users
 
 This guide covers moving from Ionic Appflow Live Updates (`@capacitor/live-updates`) to Codemagic Patch. The migration has two parts:
 
 1. Replace `@capacitor/live-updates` with `@codemagic/capacitor-patch` in your app.
 2. Replace the Appflow dashboard and build service with your Patch server and `cmpatch-capacitor`.
-
-This guide assumes you already have a Patch server. To set one up, see the [Local quickstart](/docs/local-quickstart) or [Install](/docs/install). If you would prefer us to host it then email [sales@codemagic.io](mailto:sales@codemagic.io).
 
 :::note
 `@codemagic/capacitor-patch` and `cmpatch-capacitor` are 0.x releases; their API and flags may still change. Install both as described in [Native setup](/docs/setup/native-setup-capacitor#install-the-cli-and-the-sdk).
@@ -42,25 +55,18 @@ Most Appflow concepts have a direct equivalent: apps, release channels, signing 
 
 Devices running the old plugin cannot receive Patch releases, so the switch ships as a regular store or binary release.
 
-## Prerequisites
+## 1. Get started with the Skill.md
 
-- A Patch server you can reach ([Local quickstart](/docs/local-quickstart), [Install](/docs/install), or a [Codemagic-hosted](/docs/introduction/pricing#hosted-by-codemagic) instance)
-- `cmpatch-capacitor`, installed and signed in ([Native setup](/docs/setup/native-setup-capacitor#install-the-cli-and-the-sdk))
+Paste this to your coding agent, then ask it to migrate the app from Appflow:
 
-Create one app per platform and list the deployment keys. Recording the platform lets the server refuse binary registrations or promotions meant for the other platform:
+<LlmsAppendix />
+<PatchSkillInstall />
 
-```bash
-export CODEMAGIC_PATCH_SERVER_URL=https://updates.example.com
-cmpatch-capacitor login
-cmpatch-capacitor app create --name my-app-ios --platform ios
-cmpatch-capacitor app create --name my-app-android --platform android
-cmpatch-capacitor deployment list --app my-app-ios
-cmpatch-capacitor deployment list --app my-app-android
-```
+The skill asks whether to use hosted Patch or self-host. Hosted creates an account, or signs you into an existing team. Self-host sets up a server. It then creates the apps and wires the SDK.
 
-Each app is created with `Staging` and `Production` deployments. The deployment keys are new values; Appflow channel names cannot be reused.
+To do the same steps yourself, follow the [Hosted quickstart](/docs/hosted-quickstart) or [Install](/docs/install).
 
-## 1. Migrate the client SDK
+## 2. Migrate the client SDK
 
 ### Replace the package
 
@@ -99,12 +105,12 @@ start({ checkFrequency: CheckFrequency.ON_APP_RESUME });
 | `@capacitor/live-updates` | `@codemagic/capacitor-patch` | Notes |
 | --- | --- | --- |
 | `autoUpdateMethod: 'background'` | `start({ checkFrequency })` | Checks on start, and on foreground return with `ON_APP_RESUME`. Also accepts `deploymentKey` |
-| `LiveUpdates.sync()` | `sync(options?, onProgress?)` | Patch checks, downloads, and installs in one call. Pass `deploymentKey` in `options` to check another deployment. Not stored between calls. See [Test a release in production with selected users](/docs/using-patch/preparing-for-production#test-with-selected-users) |
+| `LiveUpdates.sync()` | `sync(options?, onProgress?)` | Patch checks, downloads, and installs in one call. Pass `deploymentKey` in `options` to check another deployment. Not stored between calls. See [Switching deployments](/docs/using-patch/switching-deployments) |
 | `LiveUpdates.getConfig()` / `setConfig()` | — | Not supported. Config is read once at plugin `load()`. To check another deployment without `setConfig()`, pass `deploymentKey` to `start()`, `sync()`, or `checkForUpdate()` |
 | `LiveUpdates.reload()` | `restartApp()` | Applies a downloaded update immediately |
 | — | `notifyAppReady()` | Marks a new update as working. If it is not called within `maxLaunchAttempts` launches, the update is rolled back. `start()` and `sync()` call it for you |
 | — | `checkForUpdate(deploymentKey?)`, `downloadUpdate()`, `installUpdate()` | Individual steps of `sync()`, for custom progress or prompt UI |
-| — | `getRunningBundleUpdateMetadata()` | Returns `{ label, packageHash, releaseNotes }` for the running update, or `null` for the embedded bundle |
+| — | `getRunningBundleUpdateMetadata()` | Returns `{ label, packageHash, releaseNotes, deploymentKey }` for the running update, or `null` for the embedded bundle |
 | — | `isNextVersionReady()` | Returns whether an installed update is waiting for the next reload |
 | — | `allowRestart()` / `disallowRestart()` | Prevents automatic restarts during critical flows |
 
@@ -118,7 +124,7 @@ For install timing (`ON_NEXT_RESTART`, `IMMEDIATE`, `ON_NEXT_RESUME`, `ON_NEXT_S
 
 Before shipping, test the integration with [Verify a test release](/docs/using-patch/verify-test-release).
 
-## 2. Replace Appflow dashboard workflows
+## 3. Replace Appflow dashboard workflows
 
 | Appflow | `cmpatch-capacitor` | Notes |
 | --- | --- | --- |

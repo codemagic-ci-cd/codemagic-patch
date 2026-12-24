@@ -172,10 +172,16 @@ static NSMutableDictionary *CodemagicPatchPendingMetadataDictionary(
                         resolve:(RCTPromiseResolveBlock)resolve
                          reject:(RCTPromiseRejectBlock)reject
 {
-  [self setPackageDeploymentKey:@{
+  NSMutableDictionary *dictionary = [NSMutableDictionary dictionaryWithDictionary:@{
     @"packageHash" : request.packageHash(),
-    @"deploymentKey" : request.deploymentKey()
-  } resolver:resolve rejecter:reject];
+    @"deploymentKey" : request.deploymentKey(),
+    @"label" : request.label()
+  }];
+  NSString *releaseNotes = request.releaseNotes();
+  if (releaseNotes != nil) {
+    dictionary[@"releaseNotes"] = releaseNotes;
+  }
+  [self setPackageDeploymentKey:dictionary resolver:resolve rejecter:reject];
 }
 
 - (void)discardPendingUpdate:(JS::NativeCodemagicPatch::NativeDiscardPendingUpdateRequest &)request

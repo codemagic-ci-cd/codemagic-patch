@@ -572,6 +572,11 @@ const appSettingSchema: Record<string, FlagSchema> = {
 const deploymentSettingSchema: Record<string, FlagSchema> = {
   app: STRING_FLAG,
   appId: STRING_FLAG,
+  phasedRollout: BOOLEAN_FLAG,
+  phasedRolloutSteps: STRING_FLAG,
+  phasedRolloutSoak: INTEGER_FLAG,
+  phasedRolloutMinReports: INTEGER_FLAG,
+  phasedRolloutMaxCrashRollbackRate: STRING_FLAG,
   autoDisable: BOOLEAN_FLAG,
   autoDisableDisableThreshold: STRING_FLAG,
   autoDisableMinAge: INTEGER_FLAG,
@@ -1970,7 +1975,7 @@ export function parseReleaseCreate(
       projectRoot,
       releaseNotes:
         readReleaseNotes(parsedFlags.flags),
-      rolloutPercentage: rolloutPercentage ?? 100,
+      rolloutPercentage,
       serverUrl,
       ...(privateKeyPath !== undefined ? { privateKeyPath } : {}),
       sourcemapPath:
@@ -2682,7 +2687,7 @@ export function parseReleaseReact(
       projectRoot,
       releaseNotes:
         readReleaseNotes(parsedFlags.flags),
-      rolloutPercentage: rolloutPercentage ?? 100,
+      rolloutPercentage,
       serverUrl,
       ...(privateKeyPath !== undefined ? { privateKeyPath } : {}),
       sourcemapOutputPath,
@@ -3755,7 +3760,7 @@ export function parseReleasePatch(
 
 export function parseReleaseStatus(
   args: string[],
-  status: "disabled" | "published",
+  status: "disabled" | "published" | "pause-rollout" | "resume-rollout",
   defaults: CommandDefaultFlagValues = {},
 ): ParseCliResult {
   const parsedFlags = parseFlags(args, releaseStatusSchema, defaults);
@@ -3782,14 +3787,12 @@ export function parseReleaseStatus(
   return {
     command: {
       commandLabel:
-        status === "disabled" ? "release disable" : "release enable",
+        status === "disabled" ? "release disable" : status === "published" ? "release enable" : status === "pause-rollout" ? "release pause-rollout" : "release resume-rollout",
       kind: "release-patch",
       ...(parsedFlags.flags.nonInteractive === true
         ? { nonInteractive: true }
         : {}),
-      patch: {
-        status,
-      },
+      patch: status === "disabled" || status === "published" ? { status } : { paused: status === "pause-rollout" },
       release,
       serverUrl,
       ...(typeof parsedFlags.flags.token === "string"
@@ -3889,7 +3892,7 @@ export function parseReleasePromote(
         parsedFlags.flags.noDuplicateReleaseError === true,
       releaseNotes:
         readReleaseNotes(parsedFlags.flags),
-      rolloutPercentage: rolloutPercentage ?? 100,
+      rolloutPercentage,
       serverUrl,
       sourceRelease,
       ...(targetBinaryVersion !== undefined ? { targetBinaryVersion } : {}),
@@ -5703,6 +5706,32 @@ export function parseDeploymentSetting(
     };
   }
 
+  const flags = parsedFlags.flags;
+  const phased: Record<string, unknown> = {};
+  if (hasFlag(flags, "phasedRollout")) phased.enabled = flags.phasedRollout;
+  if (typeof flags.phasedRolloutSteps === "string") {
+    const steps = flags.phasedRolloutSteps.split(",").map(Number);
+    if (!steps.every((step, i) => Number.isInteger(step) && step >= 1 && step <= 100 && (!i || step > steps[i - 1]!))) {
+      return { error: "--phased-rollout-steps requires increasing percentages such as 10,25,50,100", ok: false, showHelp: true };
+    }
+    phased.steps = steps;
+  }
+  if (typeof flags.phasedRolloutSoak === "number") {
+    if (flags.phasedRolloutSoak < 0) return { error: "--phased-rollout-soak requires nonnegative minutes", ok: false, showHelp: true };
+    phased.soak_minutes = flags.phasedRolloutSoak;
+  }
+  if (typeof flags.phasedRolloutMinReports === "number") {
+    if (flags.phasedRolloutMinReports < 1) return { error: "--phased-rollout-min-reports must be positive", ok: false, showHelp: true };
+    phased.min_reports = flags.phasedRolloutMinReports;
+  }
+  if (typeof flags.phasedRolloutMaxCrashRollbackRate === "string") {
+    const rate = Number(flags.phasedRolloutMaxCrashRollbackRate);
+    if (!flags.phasedRolloutMaxCrashRollbackRate.trim() || !Number.isFinite(rate) || rate < 0 || rate > 1) {
+      return { error: "--phased-rollout-max-crash-rollback-rate must be between 0 and 1", ok: false, showHelp: true };
+    }
+    phased.max_crash_rollback_rate = rate;
+  }
+
   const minReports = parsedFlags.flags.autoDisableMinReports;
   if (
     hasFlag(parsedFlags.flags, "autoDisableMinReports") &&
@@ -5733,6 +5762,7 @@ export function parseDeploymentSetting(
     command: {
       deployment,
       kind: "deployment-setting",
+      ...(Object.keys(phased).length ? { phasedRollout: phased } : {}),
       ...gates,
       ...(hasFlag(parsedFlags.flags, "autoDisable")
         ? { autoDisable: parsedFlags.flags.autoDisable === true }
@@ -6615,10 +6645,6 @@ function stripGlobalFormatArgs(
   return { args: strippedArgs, ok: true };
 }
 
-// ---------------------------------------------------------------------------
-// webhook
-// ---------------------------------------------------------------------------
-
 const webhookListSchema: Record<string, FlagSchema> = {
   format: STRING_FLAG,
   serverUrl: STRING_FLAG,
@@ -7111,10 +7137,6 @@ export function parseWebhookRedeliver(
 ): ParseCliResult {
   return parseWebhookDeliveryRef("webhook-redeliver", args, defaults);
 }
-
-// ---------------------------------------------------------------------------
-// slack
-// ---------------------------------------------------------------------------
 
 const slackTeamSchema: Record<string, FlagSchema> = {
   format: STRING_FLAG,

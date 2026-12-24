@@ -4,12 +4,7 @@ import { defineConfig } from "vite";
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
-  // @codemagic/patch-shared ships as CommonJS, and Vite does not pre-bundle linked
-  // workspace deps by default — so the dev server's esbuild/ESM interop can't see
-  // its transitively re-exported names (e.g. artifactToReleaseForm via export *),
-  // which blanks the app at boot. Forcing it into dep optimization makes esbuild
-  // pre-bundle it and expose the named exports. Production `vite build` (Rollup)
-  // already resolves these, so this is a dev-server-only fix.
+  // Prebundle the linked CommonJS workspace so Vite's dev server can resolve its re-exports.
   optimizeDeps: { include: ["@codemagic/patch-shared"] },
   server: {
     proxy: {

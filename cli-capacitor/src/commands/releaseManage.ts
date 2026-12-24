@@ -1,15 +1,6 @@
-// release list | show | inspect | patch | enable | disable | promote | rollback |
-// metrics — cli/src/commands/release{List,Show,Inspect,Patch,Promote,Rollback,Metrics}.ts
-// (@codemagic/patch-cli 0.4.0): the same endpoints, bodies and confirmation rule
-// (patch, enable, disable, promote and rollback ask; the reads do not).
-//
-// One addition cmpatch does not have: a release uploaded by this CLI carries a
-// `binary-version:<version>` label where cmpatch sends a native fingerprint, and the
-// server records a release's fingerprint against whatever binary version it currently
-// targets. Retargeting such a release — `patch --target-binary-version`, or `promote`
-// with one — would make the server treat two binary versions as the same native build
-// from then on, so this CLI refuses to do it (assertRetargetIsSafe).
-// See cli-capacitor-tech-spec §4 and › Provenance.
+import { requestRollout } from "../release";
+// Adapted from cli/src/commands/release*.ts (0.4.0). Retargeting a version-derived
+// fingerprint would incorrectly link two native builds.
 
 import { authenticatedRequest, type ApiTarget } from "../authenticatedRequest";
 import { withRequiredServerRoute } from "../api";
@@ -35,7 +26,6 @@ import {
   readPagination,
   readReleaseNotes,
   readReleaseSelector,
-  readRolloutPercentage,
   readString,
   readValidatedInputs,
   RELEASE_SELECTOR_FLAGS,
@@ -60,6 +50,10 @@ const RELEASE_FIELDS = [
   ["status", "release.status"],
   ["target binary version", "release.target_binary_version"],
   ["rollout", "release.rollout_percentage"],
+  ["phased rollout", "release.phased_rollout.state"],
+  ["blockers", "release.phased_rollout.blockers"],
+  ["next percentage", "release.phased_rollout.next_percentage"],
+  ["earliest step", "release.phased_rollout.next_step_earliest_at"],
   ["mandatory", "release.is_mandatory"],
   ["release notes", "release.release_notes"],
   ["package hash", "release.target_package_hash"],
@@ -79,7 +73,7 @@ function releaseRecord(result: unknown): CommandOutput {
   return { fields: RELEASE_FIELDS, json: result, kind: "record", record: result };
 }
 
-// --- reads -----------------------------------------------------------------
+// reads
 
 export async function releaseListOutput(
   values: FlagValues,
@@ -336,7 +330,7 @@ async function readRelease(deps: CliDeps, target: ApiTarget, releaseId: string):
   });
 }
 
-// --- mutations -------------------------------------------------------------
+// mutations
 
 /**
  * Refuses to move a release this CLI uploaded onto another binary version. See the
@@ -395,7 +389,7 @@ async function patchRelease(
   const result = await authenticatedRequest(
     deps,
     target,
-    `/v1/releases/${encodeURIComponent(releaseId)}`,
+    `/v1/releases/${encodeURIComponent(releaseId)}${patch.paused === undefined ? "" : "/phased-rollout"}`,
     {
       body: JSON.stringify(patch),
       headers: { "content-type": "application/json" },
@@ -505,6 +499,24 @@ const releaseEnable: CommandDefinition = {
   usage: `${RELEASE_USAGE} [--yes] [flags]`,
 };
 
+const pauseRollout: CommandDefinition = {
+  flags: STATUS_FLAGS,
+  path: ["release", "pause-rollout"],
+  run: async (values, deps) =>
+    patchRelease(values, deps, "release pause-rollout", { paused: true }, "Paused phased rollout for"),
+  summary: "Pause phased rollout for a release",
+  usage: RELEASE_USAGE + " [--yes] [flags]",
+};
+
+const resumeRollout: CommandDefinition = {
+  flags: STATUS_FLAGS,
+  path: ["release", "resume-rollout"],
+  run: async (values, deps) =>
+    patchRelease(values, deps, "release resume-rollout", { paused: false }, "Resumed phased rollout for"),
+  summary: "Resume phased rollout for a release",
+  usage: RELEASE_USAGE + " [--yes] [flags]",
+};
+
 const SOURCE_FLAGS = { deployment: "source-deployment", deploymentId: "source-deployment-id" };
 const DEST_FLAGS = { deployment: "dest-deployment", deploymentId: "dest-deployment-id" };
 
@@ -517,7 +529,7 @@ const releasePromote: CommandDefinition = {
     { help: "Release to promote, by id (instead of a source deployment with --label)", name: "release-id", type: "string", value: "id" },
     { help: "Deployment to promote into, by name (same app)", name: "dest-deployment", type: "string", value: "name" },
     { help: "Deployment to promote into, by id", name: "dest-deployment-id", type: "string", value: "id" },
-    { help: "Share of devices offered the new release (default: 100)", name: "rollout-percentage", type: "string", value: "1-100" },
+    { help: "Share of devices offered the new release (default: deployment policy)", name: "rollout-percentage", type: "string", value: "1-100" },
     ...MANDATORY_FLAGS,
     { help: "Promote without making the new release available", name: "disabled", type: "boolean" },
     {
@@ -559,7 +571,7 @@ const releasePromote: CommandDefinition = {
     } = readValidatedInputs({
       source: () => readReleaseSelector(values, SOURCE_FLAGS),
       destination: () => readDeploymentSelector(values, DEST_FLAGS),
-      rollout: () => readRolloutPercentage(values, deps),
+      rollout: () => readInteger(values, "rollout-percentage", { max: 100, min: 1 }),
       mandatory: () => readMandatory(values),
       releaseNotes: () => readReleaseNotes(values),
       targetBinaryVersion: () => {
@@ -573,6 +585,7 @@ const releasePromote: CommandDefinition = {
     });
     const sourceReleaseId = await resolveReleaseId(deps, target, source);
     const destinationDeploymentId = await resolveDeploymentId(deps, target, destination);
+    if (rollout === undefined && deps.prompt) await requestRollout(deps, target, destinationDeploymentId);
     if (targetBinaryVersion !== undefined) {
       assertRetargetIsSafe(await readRelease(deps, target, sourceReleaseId), targetBinaryVersion);
     }
@@ -594,7 +607,7 @@ const releasePromote: CommandDefinition = {
         ["sourceReleaseId", sourceReleaseId],
         ["destinationDeploymentId", destinationDeploymentId],
         ["targetBinaryVersion", targetBinaryVersion],
-        ["rollout", String(rollout)],
+        ["rollout", String(rollout ?? "deployment default")],
         ["mandatory", mandatory === undefined ? undefined : String(mandatory)],
         ["disabled", String(body.disabled)],
       ],
@@ -618,6 +631,8 @@ const releasePromote: CommandDefinition = {
         },
       ),
       ({ id, label }) => `Promoted to release ${label} (${id}).`,
+      undefined,
+      rollout === undefined,
     );
   },
   summary: "Release a tested bundle to another deployment, e.g. Staging to Production",
@@ -744,6 +759,8 @@ export const releaseManageCommands: readonly CommandDefinition[] = [
   releasePatch,
   releaseDisable,
   releaseEnable,
+  pauseRollout,
+  resumeRollout,
   releasePromote,
   releaseRollback,
   releaseMetrics,

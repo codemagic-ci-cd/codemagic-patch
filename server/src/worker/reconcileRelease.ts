@@ -515,14 +515,8 @@ async function recordEmbeddedHashes(
 }
 
 /**
- * Detect a disagreement between this release's fingerprint and the fingerprint
- * already stored for the same binary version. Neither a registered nor an
- * inferred row is overwritten by a release job, and the disagreement is
- * surfaced for operator review.
- *
- * Returns undefined when there is nothing to flag — including a release
- * re-reconciled after it wrote its own fingerprint, whose stored value then
- * equals its release fingerprint, so retries do not raise a false disagreement.
+ * A retry can encounter its own stored fingerprint. Only a different fingerprint signals a
+ * conflict.
  */
 function detectFingerprintDisagreement(context: ReconcileContext):
   | {

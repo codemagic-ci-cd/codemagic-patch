@@ -1,13 +1,4 @@
-// Shared lifecycle-action coordinator. Both action-handoff
-// points — DeploymentDetailPage's `onAction(type, release)` (release null =
-// deployment-level rollback) and ReleaseDetailPage's `onAction(action,
-// release)` — swap their no-op for `openAction` and render `modals`, keeping
-// each page a two-line change. The hook owns WHICH modal is open + its
-// target snapshot; the five modals stay unmounted while closed (each one
-// early-returns null), so their form/mutation state resets per open and
-// their data hooks (deployments / releases queries) never run idle. Action
-// unions on the pages are subsets of ReleaseLifecycleAction, so the pages'
-// existing handler signatures accept `openAction` unchanged.
+// Unmount closed modals so the next action starts with fresh form and mutation state.
 
 import { useState } from "react";
 import type { ReactNode } from "react";

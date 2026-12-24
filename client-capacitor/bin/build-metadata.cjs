@@ -1,10 +1,5 @@
 #!/usr/bin/env node
-// Writes CodemagicPatchBuild.json into the web directory the Capacitor CLI has just
-// filled. The package's own `capacitor:copy:after` and `capacitor:sync:after` scripts
-// run this, so an app needs no script of its own; in an Nx workspace, where the
-// Capacitor CLI reads hooks from the workspace root instead, the root package.json
-// runs it as `codemagic-patch-build-metadata`. It takes no arguments: the app and the
-// platform come from the environment the Capacitor CLI gives a hook.
+// The copy and sync hooks run after Capacitor populates the platform's web directory.
 const path = require('node:path');
 
 const entry = path.join(__dirname, '..', 'dist', 'build-tools', 'cli.js');

@@ -210,10 +210,10 @@ export function renderReleaseCheckReport(
     `Verdict:    ${preview.eligible ? "eligible" : "blocked"} (${preview.summary_reason})`,
   );
   lines.push(
-    `Can deploy: ${
+    `Permission: ${
       preview.can_deploy
-        ? "yes"
-        : `no (${preview.deploy_blocker_reason ?? "blocked"})`
+        ? "allowed"
+        : `denied (${preview.deploy_blocker_reason ?? "blocked"})`
     }`,
   );
   lines.push(

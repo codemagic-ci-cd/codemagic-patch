@@ -1,21 +1,10 @@
 #!/usr/bin/env bash
-# Build-verification lane for the on-device demo app (no emulator needed).
-#
-# The demo pins the same RN minor as an e2e fixture app, but that only aligns
-# upgrade *timing* — this app's own build needs its own check. Run this after
-# dependency or SDK bumps, and from any future CI lane. The actual on-device
-# OTA apply is verified manually per the walkthrough.
-#
-# Usage: scripts/ci-check.sh [--android-release]
-#   --android-release  additionally run `gradlew assembleRelease` (slow; needs
-#                      an Android SDK; embedded-bundle wiring is exercised)
+# Run without an emulator after SDK or dependency changes. Pass --android-release to check
+# embedded bundle wiring with the Android SDK. Verify OTA updates on a device.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-# Resolve the cmpatch CLI: prefer the global install the walkthrough sets up,
-# fall back to the repository's built CLI (which is also what a CI lane on a
-# clean checkout should use — it exercises the repo-tip CLI against the npm
-# SDK, the exact pairing evaluators run).
+# Prefer the CLI used in the walkthrough. A clean CI checkout can use the repository build.
 if command -v cmpatch >/dev/null 2>&1; then
   CMPATCH=(cmpatch)
 elif [ -f ../../cli/dist/cmpatch.js ]; then

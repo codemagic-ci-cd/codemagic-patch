@@ -580,7 +580,7 @@ export function registerReleaseRoutes(
 
       return {
         job: result.job ? toReleaseJobWire(result.job) : null,
-        release: toReleaseWire(result.release),
+        release: toReleaseWire(result.release, result.phasedRollout ?? null),
         targets: (result.targets ?? []).map(toReleaseTargetWire),
       };
     },
@@ -706,6 +706,32 @@ export function registerReleaseRoutes(
 
     return sendPreparedJsonResponse(reply, response);
   });
+
+  controlPlane.patch<{ Body: { paused?: unknown }; Params: ReleaseReadParams }>(
+    "/releases/:releaseId/phased-rollout", { config: { allowApiToken: true } }, async (request, reply) => {
+      const { releaseId } = request.params;
+      const authorization = await authorizeResourceAccess(
+        options.authorizationService, request.controlPlanePrincipal, "release.deploy",
+        () => options.authorizationService!.resolveReleaseScope(releaseId), createReleaseNotFoundProblem(),
+      );
+      if (authorization.kind === "error") return sendProblem(reply, authorization.problem);
+      const paused = request.body?.paused;
+      if (typeof paused !== "boolean") {
+        return sendProblem(reply, singleFieldValidationProblem("paused must be a boolean", "paused", "invalid_type"));
+      }
+      if (!options.rolloutPauseHandler) {
+        return sendProblem(reply, createProblem({ status: 501, detail: "Phased rollout is unavailable." }));
+      }
+      const result = await options.rolloutPauseHandler(releaseId, paused);
+      if (result.outcome === "not_found") return sendProblem(reply, createReleaseNotFoundProblem());
+      await writeAuditEventIfConfigured(options.auditEventWriteHandler, request, {
+        action: paused ? "release.phased_rollout_paused" : "release.phased_rollout_resumed",
+        afterState: { paused }, beforeState: null, resourceId: releaseId,
+        resourceType: "release", result: "success", teamId: result.release.teamId,
+      });
+      return { release: toReleaseWire(result.release, result.phasedRollout ?? null) };
+    },
+  );
 
   controlPlane.patch<{
     Body: ReleasePatchBody;

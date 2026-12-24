@@ -1,10 +1,4 @@
-// `android:versionName` and `android:versionCode` from the two compiled
-// manifest encodings: Android binary XML (APK `AndroidManifest.xml`) and
-// aapt2's protobuf XmlNode (AAB `base/manifest/AndroidManifest.xml`). Only the
-// root <manifest> element's attributes are read. Minimal bounded readers
-// instead of dependencies: the formats are stable, the subset is small, and
-// every offset is checked before use. Resource tables are never decoded
-// (specs/build-metadata.md §7.1).
+// APK and AAB manifests encode the same version fields in different binary formats.
 
 import { ArtifactDecodeError } from "./errors";
 
@@ -34,8 +28,6 @@ export type ManifestInfo = {
   versionName: ManifestVersionName;
   versionCode: ManifestVersionCode;
 };
-
-// ------------------------------------------------------------ binary XML ---
 
 const RES_STRING_POOL_TYPE = 0x0001;
 const RES_XML_TYPE = 0x0003;
@@ -252,8 +244,6 @@ function readManifestElement(
 
   return { versionCode, versionName };
 }
-
-// -------------------------------------------------------------- protobuf ---
 
 // aapt2 Resources.proto field numbers.
 const XML_NODE_ELEMENT = 1;

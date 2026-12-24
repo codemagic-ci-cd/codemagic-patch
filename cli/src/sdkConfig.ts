@@ -59,14 +59,7 @@ async function readIosSdkDeliveryConfig(
         )
       : [resolveProjectPath(input.projectRoot, input.plistFile)];
 
-  // A multi-target project has several Info.plists (app, extensions, tests), and
-  // the candidate order is not guaranteed to put the app target first. Prefer a
-  // plist that carries BOTH keys (the fully-configured app target) over an
-  // earlier-sorting one that happens to carry only one — the caller needs both,
-  // so a single-key plist short-circuiting the complete one would lose the
-  // optimization. Keep the first single-key partial only as a last resort, and
-  // never combine keys across plists (a URL from one target paired with a key
-  // from another would be a mismatched, wrong config).
+  // Prefer the app target's Info.plist because extensions and tests may appear first.
   let firstPartial: SdkDeliveryConfig | undefined;
 
   for (const candidate of candidates) {

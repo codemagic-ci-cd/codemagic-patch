@@ -1,14 +1,3 @@
-/**
- * Any CSS included here will be global. The classic template
- * bundles Infima by default. Infima is a CSS framework designed to
- * work well for content-centric websites.
- *
- * Token layers:
- * - brand.css → shared Codemagic marketing tokens (navbar/footer surfaces)
- * - docs-brand.css → docs chrome (codemagic-docs)
- * This file maps those tokens onto Infima and Docusaurus selectors.
- */
-
 @import "./brand.css";
 @import "./docs-brand.css";
 
@@ -52,8 +41,7 @@
   font-display: swap;
 }
 
-/* Override Infima/Docusaurus defaults — :root beats html specificity (pseudo-class > type),
-   so this must also use :root, not html, or it silently loses regardless of source order */
+/* Use :root to override Infima's lower-specificity html defaults. */
 :root {
   --ifm-color-primary: var(--cm-blue);
   --ifm-color-primary-dark: var(--cm-blue-hover);
@@ -105,7 +93,6 @@
 
   --patch-search-mark-bg: rgba(9, 87, 255, 0.12);
 
-  /* Top nav height matches docs header (76px); accents use marketing neverblue */
   --ifm-navbar-height: var(--cm-docs-header-height);
   --ifm-navbar-padding-vertical: 0.875rem;
   --ifm-navbar-padding-horizontal: var(--cm-content-gutter);
@@ -138,10 +125,9 @@ html[data-theme="dark"] {
   --ifm-navbar-background-color: var(--cm-bg-dark);
 }
 
-/* ——— Docs navbar (codemagic-docs .page--article #header) ——— */
+/* Navbar */
 
 body:has(.theme-doc-sidebar-container) {
-  /* Aligned with sidebar menu padding */
   --ifm-navbar-padding-horizontal: 1.75rem;
 }
 
@@ -158,7 +144,7 @@ body:has(.theme-doc-sidebar-container) .navbar {
   box-shadow: none;
 }
 
-/* ——— Sidebar (codemagic-docs #sidebar / #docs-menu) ——— */
+/* Sidebar */
 
 .theme-doc-sidebar-container {
   background-color: var(--cm-blue-xl) !important;
@@ -227,7 +213,6 @@ html.docs-doc-id-roadmap [class*="sidebarViewport"] {
   border-left: 2px solid var(--cm-blue-hover);
 }
 
-/* Section titles never get the active page accent */
 .theme-doc-sidebar-menu
   .theme-doc-sidebar-item-category
   > .menu__list-item-collapsible
@@ -247,7 +232,6 @@ html.docs-doc-id-roadmap [class*="sidebarViewport"] {
   background: transparent;
 }
 
-/* Top-level categories: navy title + full-width divider under the label */
 .theme-doc-sidebar-menu > .theme-doc-sidebar-item-category {
   margin-top: 1.15rem;
 }
@@ -295,14 +279,12 @@ html.docs-doc-id-roadmap [class*="sidebarViewport"] {
   color: var(--cm-navy);
 }
 
-/* Space between category label and its pages */
 .theme-doc-sidebar-menu > .theme-doc-sidebar-item-category > .menu__list {
   margin-top: 0.85rem;
   margin-bottom: 0.35rem;
   padding-left: 0 !important;
 }
 
-/* Top-level page links (e.g. Quickstart) stay as normal items */
 .theme-doc-sidebar-menu > .theme-doc-sidebar-item-link {
   margin-top: 0;
   margin-bottom: 0;
@@ -321,7 +303,6 @@ html.docs-doc-id-roadmap [class*="sidebarViewport"] {
   color: var(--cm-blue-hover);
 }
 
-/* Nested category labels */
 .theme-doc-sidebar-menu
   .theme-doc-sidebar-item-category-level-2
   > .menu__list-item-collapsible
@@ -354,7 +335,7 @@ html.docs-doc-id-roadmap [class*="sidebarViewport"] {
   color: var(--cm-blue-hover);
 }
 
-/* Top-level carets hidden (codemagic-docs); keep nested carets */
+/* Keep nested navigation expandable. */
 .theme-doc-sidebar-menu
   .theme-doc-sidebar-item-category-level-1
   > .menu__list-item-collapsible
@@ -399,9 +380,8 @@ html.docs-doc-id-roadmap [class*="sidebarViewport"] {
   border-color: var(--cm-blue-hover);
 }
 
-/* ——— Article content ——— */
+/* Article */
 
-/* Match codemagic-docs main { padding: 50px 0 ... } above the H1 */
 .docs-doc-page main[class*="docMainContainer"] .container.padding-top--md {
   padding-top: 50px !important;
 }
@@ -499,7 +479,6 @@ html.docs-doc-id-roadmap [class*="sidebarViewport"] {
   border-radius: var(--cm-docs-radius);
 }
 
-/* Inline code */
 .markdown code {
   border: 1px solid var(--cm-grey-l);
   background: var(--cm-grey-bg-light);
@@ -525,7 +504,6 @@ html.docs-doc-id-roadmap [class*="sidebarViewport"] {
   border-radius: 0;
 }
 
-/* Doc tables — card-style instead of heavy grid borders */
 .markdown table {
   display: table;
   width: 100%;
@@ -610,7 +588,6 @@ html.docs-doc-id-roadmap [class*="sidebarViewport"] {
   background: var(--cm-grey-bg);
 }
 
-/* Admonitions / notebox feel */
 .theme-admonition {
   background: var(--cm-grey-xl);
   border: 1px solid var(--cm-grey-l);
@@ -632,7 +609,6 @@ blockquote {
   background: var(--ifm-background-color);
 }
 
-/* Mobile type scale — codemagic-docs @media (max-width: 1000px) */
 @media (max-width: 996px) {
   .markdown h1:first-child,
   .theme-doc-markdown header h1,
@@ -671,7 +647,7 @@ blockquote {
   }
 }
 
-/* ——— Breadcrumbs ——— */
+/* Breadcrumbs */
 
 .breadcrumbs {
   background-color: var(--cm-blue-xl);
@@ -696,7 +672,7 @@ blockquote {
   color: var(--cm-navy);
 }
 
-/* ——— TOC ——— */
+/* Table of contents */
 
 .table-of-contents {
   font-size: 12px;
@@ -734,7 +710,7 @@ blockquote {
   border-left: 2px solid var(--cm-blue);
 }
 
-/* ——— Pagination ——— */
+/* Pagination */
 
 .pagination-nav__sublabel {
   font-size: 14px;
@@ -744,7 +720,7 @@ blockquote {
   font-size: 18px;
 }
 
-/* ——— Navbar (marketing-aligned, keep as-is) ——— */
+/* Navbar */
 
 .navbar {
   font-family: "Metropolis", var(--ifm-font-family-base), sans-serif;

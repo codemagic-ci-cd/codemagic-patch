@@ -59,7 +59,6 @@ export const INVALID_METRIC_EVENT_EMITTED_AT_ERROR =
   "emitted_at must be a valid ISO timestamp";
 export const INVALID_METRIC_DELIVERY_TYPE_ERROR =
   "attributes.delivery_type must be either patch or full_bundle";
-/** PROTOCOL.md §Metric Event `Failed` Payload — encoded payload size cap. */
 export const METRIC_EVENT_FAILURE_PAYLOAD_MAX_BYTES = 4096;
 export const DEFAULT_METRICS_FAILURE_EVENTS_LIMIT = 25;
 export const MAX_METRICS_FAILURE_EVENTS_LIMIT = 100;

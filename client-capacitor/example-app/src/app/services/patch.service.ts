@@ -16,18 +16,7 @@ import {
  */
 @Injectable({ providedIn: 'root' })
 export class PatchService {
-  /**
-   * Confirms whichever package this process booted into, so it isn't rolled back —
-   * called once per launch from `app.component.ts`, independent of the manual
-   * SYNC()/CHECKFORUPDATE() buttons below. This matters even on a launch where the
-   * user never taps either button: `notifyAppReady()` only confirms the package
-   * *this specific process* is running, so a package installed by `sync()` on one
-   * launch stays "pending" — and, per the crash-loop rollback protocol, is a
-   * candidate for reverting — until a *later* launch confirms it. Real apps call
-   * this on every cold start; this demo separates it from `sync()`'s own internal
-   * call (README's Usage section) only so the manual buttons stay focused on
-   * demonstrating the update-check/install flow, not launch-time bookkeeping.
-   */
+  /** Confirm only after the app is ready so a failed startup can still roll back. */
   notifyAppReady(): Promise<void> {
     return notifyAppReady();
   }

@@ -1,14 +1,4 @@
-// Regenerates the page fixtures (empty, young, large, stale, broken) from fixed
-// seeds so the files review as diffs and screenshots stay stable:
-//
-//   node stats-site/fixtures/generate.mjs
-//
-// Every timestamp is anchored on FIXTURE_CLOCK_ISO in stats.js, the "now" the
-// page uses in fixture mode: `stale` was generated four days before it, the
-// others a few hours before it. Each series ends on the UTC day before its
-// generation, as servers report the previous day. `validate.test.mjs` checks that the committed
-// files equal this generator's output, that all but `broken` pass the
-// structural check, and that all but `stale` and `broken` are live at that clock.
+// Fixed seeds keep fixture diffs and screenshots reproducible.
 
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";

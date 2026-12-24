@@ -1,8 +1,5 @@
-// The consent gate in front of every command that changes what devices receive or
-// deletes something — the rule of cli/src/commands/mutationSafety.ts
-// (@codemagic/patch-cli 0.4.0): --yes, or a "yes" to a prompt that is only offered
-// on a real terminal, outside CI, and never with --format json.
-// See cli-capacitor-tech-spec › Provenance.
+// Ported from cli/src/commands/mutationSafety.ts (0.4.0). Non-interactive mutations require
+// explicit consent.
 
 import { PRODUCT_NAME } from "./branding";
 import { canPrompt } from "./confirm";

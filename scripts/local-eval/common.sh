@@ -1,11 +1,4 @@
 #!/usr/bin/env bash
-#
-# Shared prelude for the scripts/local-eval/* scripts — sourced, never
-# executed. Set LOCAL_EVAL_LOG_PREFIX before sourcing to brand the output.
-#
-# Diagnostics go to stderr so a caller (or a function like create_release)
-# can capture a script's stdout — e.g. JSON from the CLI — without log lines
-# bleeding into it.
 
 LOCAL_EVAL_LOG_PREFIX="${LOCAL_EVAL_LOG_PREFIX:-local-eval}"
 

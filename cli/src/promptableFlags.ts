@@ -1,12 +1,3 @@
-// The one description of every flag the CLI can obtain by asking.
-//
-// Three separate stages need the same facts about these flags — the parser, to
-// name what is missing; the defaults stage, to notice it is missing; and the
-// resolver, to ask for it and to echo the equivalent command line. They used to
-// keep private copies, which is how the resolver ended up understanding only
-// half the flag syntax the parser accepts. Nothing here may import prompt or
-// UI code: the parser is pure and must stay that way.
-
 import { hasOption } from "./argv";
 import type { PromptableFlag } from "./commandTypes";
 

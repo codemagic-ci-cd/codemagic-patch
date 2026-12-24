@@ -129,9 +129,8 @@ public class CodemagicPatchModule: NSObject {
       $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0
     }
     runOnNetwork(resolve: resolve, reject: reject, rejectCode: "NETWORK_ERROR") {
-      // Capture boot/config context on the io queue so it cannot interleave with
-      // lifecycle mutations (Spec §Thread Safety); only the network I/O below
-      // runs on the network queue.
+      // Serialize the boot snapshot with lifecycle changes so it cannot capture a partial
+      // update.
       let snapshot: ManifestCheckSnapshot = codemagicPatchIoQueueSync {
         let deploymentKey = requestedKey ?? self.config("CodemagicPatchDeploymentKey")
         let binaryVersion = self.binaryVersionOrNil()
@@ -460,14 +459,21 @@ public class CodemagicPatchModule: NSObject {
       guard let hash = request["packageHash"] as? String,
             CodemagicPatchStorage.isSafePackageHash(hash),
             let deploymentKey = request["deploymentKey"] as? String,
-            !deploymentKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            !deploymentKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            let label = request["label"] as? String else {
         throw NSError(domain: "CodemagicPatch", code: 2, userInfo: [NSLocalizedDescriptionKey: "invalid deployment key request"])
       }
+      let releaseNotes = request["releaseNotes"] as? String
       guard var metadata = self.storage.packageMetadata(hash),
             metadata["package_hash"] as? String == hash else {
         throw NSError(domain: "CodemagicPatch", code: 2, userInfo: [NSLocalizedDescriptionKey: "package metadata missing"])
       }
-      codemagicPatchRestampPackageMetadata(&metadata, deploymentKey: deploymentKey)
+      codemagicPatchRestampPackageMetadata(
+        &metadata,
+        deploymentKey: deploymentKey,
+        label: label,
+        releaseNotes: releaseNotes
+      )
       try self.storage.writeJson("packages/\(hash)/update.json", metadata)
       return nil
     }
@@ -622,13 +628,8 @@ public class CodemagicPatchModule: NSObject {
   }
 
   /**
-   Runs on the metrics queue while io-queue work keeps writing to the same
-   queue. No lock is needed: see the queue invariants in the metrics Spec
-   §Thread Safety.
-
-   Never take a lock that io work also takes for the duration of the request.
-   The boot path waits on the io queue from the main thread, so a stalled
-   upload holding such a lock blocks bundle selection.
+   * Never hold a lock needed by storage while uploading. The main thread waits for storage
+   * during boot, so a stalled request could block bundle selection.
    */
   private func flushMetricEvents() {
     if isMetricFlushDeferred() { return }

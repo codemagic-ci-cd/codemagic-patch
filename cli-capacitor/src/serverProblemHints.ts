@@ -1,15 +1,4 @@
-// What to do about a server problem, in this CLI's commands. The server states a problem
-// in terms of the domain and identifies it with a `reason`; which command to run and which
-// flag to pass is for the client to say, because only the client knows what its commands
-// are. So the server's own words are shown as they came, and the remedy is added as a
-// hint. Every server *problem* (an error response) reaches the terminal through runCli.ts,
-// which is where this is applied.
-//
-// Server text has two other ways to the terminal, and neither comes through here: the
-// `warnings` of a successful response (releaseOutput.ts prints a warning's `detail`) and
-// a release job's failure stage and reason (`release inspect`). That none of the three
-// names a client is the server's own rule: a sentence that needs a remedy gets a
-// `reason` there, and its hint here.
+// The server returns client-neutral reasons. Keep recovery commands specific to this CLI.
 
 import { CLI_NAME } from "./branding";
 import { isRecord } from "./output";

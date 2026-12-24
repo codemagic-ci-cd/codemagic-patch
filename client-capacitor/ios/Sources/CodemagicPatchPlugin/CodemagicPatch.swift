@@ -1,40 +1,15 @@
 import Foundation
 
-/// What `resolveBootSelection` currently resolves to — like upstream's
-/// `LaunchSelection`, re-resolved fresh from `state.json` on every call rather than
-/// decided once and reused, so a package installed after this process's first
-/// resolution (and later activated in-process, e.g. by `IMMEDIATE` or a manual
-/// `restartApp()`) is correctly picked up. The one thing that does *not* re-run per
-/// call is the crash-loop launch-attempt budget charge — see
-/// `resolveBootSelection`'s own doc comment for why it is keyed off "does this
-/// resolution's pending hash differ from the previous one," not "has this ever
-/// resolved before."
 enum CodemagicPatchBootSelection: Equatable {
     case pending(String)
     case current(String)
     case embedded
 }
 
-/// Core boot/package logic, deliberately decoupled from Capacitor (`CAPPlugin`,
-/// `CAPPluginCall`) so it stays testable without a bridge and so its shape mirrors the
-/// upstream RN client's native module — see `specs/ARCHITECTURE.md` § 2 (reuse map) and
-/// § 4 (native contract).
-///
-/// Boot-source resolution and the crash-loop rollback logic (`prepareBootState`, the
-/// launch-attempt budget) are adapted from upstream
-/// `codemagic-ci-cd/codemagic-patch@f22294f7c2599b79979b8620e5cb6db4bf3bdf0a`
-/// `client/ios/CodemagicPatch.swift` (Apache-2.0) — see
-/// `specs/adr/0004-update-application-and-boot-selection.md`. What changed: upstream
-/// resolves a **bundle URL** for `CodemagicPatchModule`'s RN bridge reload; this
-/// resolves a **contents directory** for `Bridge.setServerBasePath()`, because
-/// Capacitor serves a directory as the WebView's web root. Upstream also has two entry
-/// points into this logic (a static pre-module path with no view controller, and the
-/// native module) that must not drift from each other; this package has exactly one
-/// *implementation* — `resolveBootSelection` — so there is no second copy of the logic
-/// to keep in sync, even though it now has two call sites: the plugin's own `load()`
-/// (cold boot) and `reloadBundle()` (mid-session activation, once installing an update
-/// no longer applies it immediately — see this class's own `installUpdate`) — see the
-/// ADR's "Spike resolution".
+/// Adapted from codemagic-ci-cd/codemagic-patch@f22294f7c2599b79979b8620e5cb6db4bf3bdf0a
+/// client/ios/CodemagicPatch.swift (Apache-2.0). Both cold boot and reload select a directory
+/// because Capacitor serves a web root. See
+/// specs/adr/0004-update-application-and-boot-selection.md.
 @objc public class CodemagicPatch: NSObject {
     private let storage: CodemagicPatchStorage
     private let embeddedBundle: CodemagicPatchEmbeddedBundle
@@ -59,25 +34,8 @@ enum CodemagicPatchBootSelection: Equatable {
         self.init(storage: .inDocumentsDirectory())
     }
 
-    /// Resolves what should be running *right now*, re-reading `state.json` fresh on
-    /// every call — like upstream's `selectJSBundleFile()`, not a return-the-first-
-    /// answer memo. Callers: `load()` (cold boot), `getBootState()` (JS's own query,
-    /// which in practice only ever runs once per process — see `ensureHydrated()`'s own
-    /// memoization), and `reloadBundle()`'s activation path, which is exactly why this
-    /// can no longer stop at the first resolution: an install that landed after the
-    /// first call (e.g. a deferred `ON_NEXT_RESTART` install, later activated
-    /// in-process by `IMMEDIATE` or a manual `restartApp()`) must be seen.
-    ///
-    /// The launch-attempt budget still charges at most once per *boot of a given
-    /// package* — comparing this call's resolved pending hash against the *previous*
-    /// resolution's, not a boolean "have we ever resolved" — matching upstream's own
-    /// comment on why neither "once per call" nor "once per process" is right: charging
-    /// every call would let JS's repeated queries drain the budget; charging only the
-    /// first-ever process resolution would let a package installed and activated
-    /// in-process (already past `.embedded` by then) boot for free and never accumulate
-    /// enough spent attempts to ever roll back. `onCrashRollback` is still only invoked
-    /// from `prepareBootState`, which now guards itself against re-running past the
-    /// first call — see its own doc comment.
+    /// Re-read state for in-process activation. Charge a pending package only when its hash
+    /// changes.
     func resolveBootSelection(
         binaryVersion: String,
         onCrashRollback: (String, String) -> Void = { _, _ in }
@@ -117,21 +75,8 @@ enum CodemagicPatchBootSelection: Equatable {
         return selection
     }
 
-    /// Decides, once per process, whether an unconfirmed pending package has run out of
-    /// launch attempts and must be rolled back. See
-    /// specs/adr/0004-update-application-and-boot-selection.md. `onCrashRollback` is
-    /// invoked, with the rolled-back package's hash and the failure timestamp, exactly
-    /// when a rollback is actually applied here — never on a mere unconfirmed-launch
-    /// budget charge (client/specs/sdk-native/Spec.md § Crash Rollback Detection:
-    /// "Exactly one event is enqueued per rollback: the unconfirmed launches that merely
-    /// spent budget emit nothing").
-    ///
-    /// Explicitly guarded against running more than once per process — matching
-    /// upstream's own `hasCompletedLaunchSelection()` check — now that
-    /// `resolveBootSelection` itself re-resolves on every call instead of memoizing:
-    /// without this, a later same-process re-resolution (the whole reason it no longer
-    /// memoizes) would re-run this rollback decision against whatever `state.json`
-    /// looks like *then*, which is not the boot-time snapshot this decision is about.
+    /// Evaluate rollback against the first boot snapshot only. Report a rollback after it
+    /// commits, never when merely charging an attempt.
     private func prepareBootState(binaryVersion: String, onCrashRollback: (String, String) -> Void) {
         if bootSelection != nil {
             return
@@ -211,13 +156,7 @@ enum CodemagicPatchBootSelection: Equatable {
         return exists && isDirectory.boolValue ? dir : nil
     }
 
-    /// The package hash currently rendering the WebView (pending or current —
-    /// whichever `resolveBootSelection` landed on), or nil on the embedded bundle. Two
-    /// uses: the only valid base for a patch download (a patch is always relative to
-    /// what's already materialized on the device, never to an arbitrary hash a
-    /// manifest names), and the hash garbage collection must never delete out from
-    /// under the still-live WebView — see `stageEmbeddedRevert()`/`installUpdate()`
-    /// and `garbageCollectAfterActivation()`.
+    /// Keep the running package alive until the WebView switches roots.
     func currentRunningPackageHash() -> String? {
         switch bootSelection {
         case .pending(let hash), .current(let hash):
@@ -245,9 +184,6 @@ enum CodemagicPatchBootSelection: Equatable {
         return trimmed.isEmpty ? nil : trimmed
     }
 
-    /// @phase 0/3. Returns embedded/current/pending state plus confirmed, pending,
-    /// previous and running package hashes, and the last failed install if any.
-    /// `onCrashRollback` mirrors `resolveBootSelection`'s — see that doc comment.
     public func getBootState(onCrashRollback: (String, String) -> Void = { _, _ in }) -> [String: Any] {
         // Resolve first, *then* read state: resolveBootSelection can itself mutate
         // storage (the crash-loop rollback and the binary-version-mismatch reset both
@@ -289,17 +225,8 @@ enum CodemagicPatchBootSelection: Equatable {
         ]
     }
 
-    /// Code-review finding (critical): this projection omitted `successReportedAt`/
-    /// `lastActiveReportedAt` even though `CodemagicPatchMetricsQueue` writes
-    /// `success_reported_at`/`last_active_reported_at` into this same `update.json` —
-    /// `src/definitions.ts`'s `PackageMetadata` already declared both fields, but native
-    /// never populated them, so every cold-start rehydration (`runtime.ts`'s
-    /// `createRuntimePackageFromNativeMetadata`) saw both as `null` regardless of what
-    /// was actually on disk. `emitActiveIfDue()`'s 24-hour dedupe window
-    /// (`src/protocol/events.ts`) reads `lastActiveReportedAt` on every `notifyAppReady()`
-    /// call, not just the first confirm, so this meant every restart of an
-    /// already-confirmed, already-reported package re-emitted `Active` — inflating event
-    /// counts and violating the metrics spec's once-per-window guarantee.
+    /// Restore both report timestamps so restarting cannot duplicate Applied or reset the
+    /// 24-hour Active window.
     func getPackageMetadata(_ packageHash: String) -> [String: Any]? {
         guard let metadata = storage.packageMetadata(packageHash) else {
             return nil
@@ -319,15 +246,8 @@ enum CodemagicPatchBootSelection: Equatable {
         ]
     }
 
-    /// State-only, like upstream's `CodemagicPatchModule.installUpdate` — this never
-    /// touches `bootSelection` or the WebView. `runningPackageHash` (the only valid
-    /// base for a patch, and what garbage collection must not delete out from under the
-    /// still-rendering WebView) is whatever is *currently* cached, deliberately read
-    /// before this call does anything — activating the freshly installed package, for
-    /// any install mode including `IMMEDIATE`, is `reloadBundle()`'s job alone, so that
-    /// a plugin-layer bug can never again apply the switch before the JS activation
-    /// state machine (restart suppression, install-mode gating) has had a say. See
-    /// specs/adr/0004-update-application-and-boot-selection.md.
+    /// Staging changes disk state only. The running WebView keeps its current root until
+    /// activation.
     func installUpdate(packageHash: String, deploymentKey: String) throws {
         guard let binaryVersion = binaryVersion() else {
             throw NSError(domain: "CodemagicPatch", code: 1, userInfo: [NSLocalizedDescriptionKey: "binary version unavailable"])
@@ -349,8 +269,13 @@ enum CodemagicPatchBootSelection: Equatable {
         return key
     }
 
-    func setPackageDeploymentKey(packageHash: String, deploymentKey: String) throws {
-        try installer.setPackageDeploymentKey(packageHash: packageHash, deploymentKey: deploymentKey)
+    func setPackageDeploymentKey(packageHash: String, deploymentKey: String, label: String, releaseNotes: String?) throws {
+        try installer.setPackageDeploymentKey(
+            packageHash: packageHash,
+            deploymentKey: deploymentKey,
+            label: label,
+            releaseNotes: releaseNotes
+        )
     }
 
     func discardPendingUpdate(packageHash: String) throws {
@@ -367,24 +292,12 @@ enum CodemagicPatchBootSelection: Equatable {
         }
     }
 
-    /// State-only: what's actually rendered does not change here (see
-    /// specs/adr/0004-update-application-and-boot-selection.md), so — deliberately —
-    /// this does not touch the cached `bootSelection`. `currentRunningPackageHash()`
-    /// (read *before* the installer clears every pointer) is passed through so garbage
-    /// collection protects the package the WebView is still serving under the default
-    /// `ON_NEXT_RESTART` until `reloadBundle()`'s activation actually switches away
-    /// from it — see `garbageCollectAfterActivation()` and
-    /// `CodemagicPatchPackageInstaller.garbageCollectSupersededPackages`.
+    /// Reverting on disk must not change which bundle the WebView is still using.
     func stageEmbeddedRevert() throws {
         try installer.stageEmbeddedRevert(runningPackageHash: currentRunningPackageHash())
     }
 
-    /// Reclaims whatever package was running before the activation this call follows.
-    /// Call only *after* `bootSelection` has already been updated to the newly active
-    /// selection (i.e. after a fresh `resolveBootSelection` call) — otherwise this would
-    /// protect the package the activation just switched away from instead of releasing
-    /// it, which is the one thing `stageEmbeddedRevert()`/`installUpdate()`'s own
-    /// in-installer garbage collection already exists to avoid doing prematurely.
+    /// Collect old files only after boot selection reflects the new WebView root.
     func garbageCollectAfterActivation() {
         installer.garbageCollectSupersededPackages(runningPackageHash: currentRunningPackageHash())
     }

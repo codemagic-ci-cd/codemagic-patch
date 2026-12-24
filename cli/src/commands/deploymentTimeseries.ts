@@ -1,7 +1,3 @@
-// `cmpatch deployment timeseries`: the day-bucketed counters behind the
-// dashboard's deployment chart, from
-// `GET /v1/metrics/deployments/:deploymentId/timeseries`.
-
 import type {
   DeploymentTimeseriesCommand,
   TimeseriesRange,

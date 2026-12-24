@@ -1,8 +1,3 @@
-/**
- * Slack App Manifest + OAuth helpers for `cmpatch slack connect`.
- * No prompting and no user-facing copy.
- */
-
 import { access, readFile } from "node:fs/promises";
 import { join } from "node:path";
 

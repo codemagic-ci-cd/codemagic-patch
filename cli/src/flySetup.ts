@@ -1,9 +1,3 @@
-/**
- * The pure half of the Fly commands: names, toml documents and parsers for
- * install, and flyctl's JSON, the backup manifest and the recipes for upgrade,
- * backup and restore. No prompting and no processes here.
- */
-
 import { quoteShellValue } from "./remoteExec";
 import { stripAnsi } from "./selfhostPairing";
 
@@ -1023,10 +1017,6 @@ export function renderStepsPlain(steps: readonly Step[]): string[] {
   ]);
 }
 
-// ---------------------------------------------------------------------------
-// Fly backups
-// ---------------------------------------------------------------------------
-
 /** The manifest's `format` value; restore reads no other (plan D4). */
 export const FLY_BACKUP_FORMAT = "fly/1";
 /** Names inside a Fly backup directory. The ssh backups' `env.selfhost` is never one of them. */
@@ -1173,10 +1163,6 @@ export function pgDumpCommand(remotePath: string): string {
   // `-C` is split into words without a shell, so `&&` only works inside `sh -c '…'`.
   return `sh -c 'pg_dump -U postgres -d patch -Fc -f ${remotePath} && sha256sum ${remotePath}'`;
 }
-
-// ---------------------------------------------------------------------------
-// Fly restore
-// ---------------------------------------------------------------------------
 
 /**
  * How a restore replaces the database: sessions on `patch` ended, then the

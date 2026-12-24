@@ -2,7 +2,9 @@
 title: 'OTA rollout, promote, rollback & disable controls'
 sidebar_label: Production control
 pagination_label: Production control
-description: 'Roll out, promote, roll back, and disable OTA releases in Production.'
+description: >-
+  Control OTA releases in Production: gradual rollouts, mandatory updates,
+  rollback, disabling a bad release, and promoting a release from Staging.
 llmsDescription: 'Rollout %, mandatory flag, promote, rollback, disable releases.'
 ---
 
@@ -34,7 +36,7 @@ For the Staging → Production workflow, see [Releasing updates](/docs/using-pat
 
 ## Gradual rollout
 
-Rollouts deliver an update to only a percentage of eligible users first. To test a release with selected users before starting a Production rollout, see [Test a release in production with selected users](/docs/using-patch/preparing-for-production#test-with-selected-users).
+Rollouts deliver an update to only a percentage of eligible users first. To test a release with selected users before starting a Production rollout, see [Switching deployments](/docs/using-patch/switching-deployments).
 
 <SdkTabs>
   <TabItem value="react-native" label="React Native">
@@ -84,6 +86,44 @@ The rollout percentage can only be increased. `release patch` cannot change the 
 
   </TabItem>
 </SdkTabs>
+
+### Phased rollout
+
+Turn on **Phased rollout** in the destination deployment or run this command as an admin or owner. It is off by default.
+
+```bash
+cmpatch deployment setting --app MyApp-iOS --deployment Production --phased-rollout=true
+```
+
+Publish or promote without a percentage to start at **10%**. Patch checks the newest published release about every five minutes. It advances to **25%, 50%, then 100%**, waiting at least 6 hours at each step. With the default schedule, reaching 100% takes at least 18 hours. A manual increase restarts the wait. A release published or promoted with an explicit percentage starts at that percentage instead, including `--rollout-percentage 100` for a one-off full release. Rollbacks always start at 100%.
+
+By default, Patch needs at least 100 reports since publication, from the binary versions that currently receive the release. It divides crash rollbacks by the total of successful applies and crash rollbacks. A rate above 10% or an active auto-disable warning stops increases until health recovers.
+
+If you publish the same bundle again, its reports from earlier the same UTC day count toward the 100. Crash rollbacks from more than about eight days ago raise the rate but are not counted as reports, so a rollout can be blocked at a rate its report count does not explain.
+
+Change the rollout schedule and health requirements with `cmpatch deployment setting`:
+
+```bash
+cmpatch deployment setting --app MyApp-iOS --deployment Production \
+  --phased-rollout=true --phased-rollout-steps=5,25,100 \
+  --phased-rollout-soak=180 --phased-rollout-min-reports=200 \
+  --phased-rollout-max-crash-rollback-rate=0.05
+```
+
+Steps are increasing percentages, and soak time is in minutes. Minimum reports sets the report count required before advancing, and the maximum crash-rollback rate is a fraction from 0 to 1, so `0.05` is 5%. Omit the setting flags to view the current policy. You can change the same values in the **Phased rollout** settings on the deployment page. For Capacitor deployments (`cmpatch-capacitor` has no `deployment setting` command), configure phased rollout on the deployment page or pass `--deployment-id <id>` to `cmpatch deployment setting`.
+
+Use **Release details** to check progress, pause, resume, or release to all devices. The same controls work with `cmpatch-capacitor` for Capacitor.
+
+```bash
+cmpatch release show --release-id "$RELEASE_ID" --format json
+cmpatch release pause-rollout --release-id "$RELEASE_ID" --yes
+cmpatch release resume-rollout --release-id "$RELEASE_ID" --yes
+cmpatch release patch --release-id "$RELEASE_ID" --rollout-percentage 100 --yes
+```
+
+**A partial rollout blocks publish, promote into the deployment, and rollback**, even when paused or when the final scheduled step is below 100%. Finish the rollout or disable the release to unblock the deployment.
+
+Check that `release pause-rollout --help` works in the CLI you publish with. `cmpatch` through 0.14.0 and `cmpatch-capacitor` through 0.7.0 send 100% by default and bypass the schedule. Upgrade the CLI or specify the starting percentage explicitly.
 
 ### Rollout constraints
 
@@ -194,7 +234,7 @@ If you use [manual control](/docs/setup/manual-control) instead of `sync()`, you
 
 ## Auto-disable a bad release
 
-Auto-disable is off by default and set per deployment (admin role). The server checks the newest published release about every five minutes against recent precomputed daily aggregates (so detection typically trails incoming reports by up to ~10 minutes). Only about the last eight days of reports count.
+Auto-disable is off by default and set per deployment (admin role). About every five minutes, the server checks the release each binary version currently receives against recent precomputed daily aggregates (so detection typically trails incoming reports by up to ~10 minutes). Only about the last eight days of reports count.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
@@ -212,10 +252,11 @@ cmpatch deployment setting --app MyApp-iOS --deployment Production \
 
 Omit the flags to view current settings, pass `none` to clear a threshold (for example `--auto-disable-disable-threshold=none` for warning-only alerts), or change them on the deployment page. For Capacitor deployments (`cmpatch-capacitor` has no `deployment setting` command), configure auto-disable on the deployment page or pass `--deployment-id <id>` to `cmpatch deployment setting`.
 
-- Only crash rollbacks (`install_fail` with subtype `crash_rollback`) count; other failures such as network errors are excluded from both the rate and the report count. Set your thresholds above your usual crash-rollback rate. `cmpatch release metrics` and the release page show crash rollbacks per release.
+- Only crash rollbacks (`install_fail` with subtype `crash_rollback`) count; other failures such as network errors are excluded from both the rate and the report count. Set your thresholds above your usual crash-rollback rate. `cmpatch release metrics` and the release page show crash rollbacks per bundle, across all binary versions, so their counts can be higher than the ones judged here.
 - When both thresholds are configured and a release jumps past both in one check, Patch sends `release.health_alert` and disables the release.
 - Re-enabling an auto-disabled release checks it from that day's reports, including earlier ones. If it is still over the disable threshold, the next check disables it again. To keep it, raise the disable threshold or turn auto-disable off.
-- Releases whose bundle was already live in the deployment, such as rollbacks, are not judged.
+- A release is judged on its bundle's reports from the binary versions that currently receive it, so the same bundle published for another binary version is judged separately. When you publish a bundle again for the same version, that bundle's reports from earlier the same UTC day count too.
+- A rollback is judged like any other release. If it is disabled, devices move to the newest release still enabled for their binary version, which can be the one you rolled back from.
 
 ## Promote from Staging to Production
 

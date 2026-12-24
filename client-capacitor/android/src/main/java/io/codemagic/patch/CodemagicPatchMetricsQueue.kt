@@ -1,9 +1,5 @@
 // Adapted from codemagic-ci-cd/codemagic-patch@f22294f7c2599b79979b8620e5cb6db4bf3bdf0a
-// client/android/src/main/java/io/codemagic/patch/CodemagicPatchModule.kt's metrics-queue
-// methods (`commitMetricEvent`, `readCommittedMetricEvents`, `applyMetricMetadataSideEffect`)
-// (Apache-2.0). Same on-disk layout, cap, and retention window — see
-// client/specs/metrics/Spec.md § Native Queue Bridge Contract / § Queue Size Limit and
-// Eviction / § Retention Window.
+// client/android/src/main/java/io/codemagic/patch/CodemagicPatchModule.kt (Apache-2.0).
 package io.codemagic.patch
 
 import org.json.JSONObject
@@ -18,13 +14,7 @@ internal data class CodemagicPatchMetricEvent(
 )
 
 /**
- * The write-ahead log admits final download outcomes through the failure budget.
- * Other envelopes are stored verbatim, including unknown failure reasons.
- *
- * Called from two threads without a lock: [enqueue] on Capacitor's plugin-call thread,
- * [listPendingForFlush] and [remove] on the metrics executor. This class performs no
- * synchronization; client/specs/metrics/Spec.md § Thread Safety lists the properties that
- * make the interleaving safe.
+ * Only final download outcomes consume the failure budget. Preserve unknown failure reasons.
  */
 internal class CodemagicPatchMetricsQueue(
     private val storage: CodemagicPatchStorage,
@@ -36,11 +26,8 @@ internal class CodemagicPatchMetricsQueue(
     }
 
     /**
-     * Persists [eventJson] durably before any network attempt, applies the
-     * Active/Applied metadata side effect, and enforces the queue cap. Never throws —
-     * `enqueueMetricEvent()` must resolve after the attempt regardless of outcome
-     * (client/specs/metrics/Spec.md § Native Queue Bridge Contract: "a failed enqueue
-     * may drop that metric event, but it must not surface as INTEGRITY_ERROR").
+     * Persist before sending. A failed write may drop a metric but must never fail the SDK
+     * operation.
      */
     fun enqueue(eventJson: String) {
         try {
@@ -61,11 +48,7 @@ internal class CodemagicPatchMetricsQueue(
         }
     }
 
-    /**
-     * Committed events ready to send, oldest first, with corrupt or retention-expired
-     * entries deleted as a side effect (client/specs/metrics/Spec.md § Corruption
-     * Recovery on Read / § Retention Window — both scoped to flush time, not enqueue).
-     */
+    /** Prune expired or corrupt records at flush time. */
     fun listPendingForFlush(): List<CodemagicPatchMetricEvent> {
         val cutoffMs = System.currentTimeMillis() - RETENTION_MILLIS
         return storage
@@ -98,24 +81,8 @@ internal class CodemagicPatchMetricsQueue(
     private fun isSafeEventId(eventId: String): Boolean = eventId.isNotBlank() && !UNSAFE_EVENT_ID.containsMatchIn(eventId)
 
     /**
-     * Stamps `success_reported_at`/`last_active_reported_at` onto the target package's
-     * `update.json` when this event is an `Applied`/`Active` report — the persisted half
-     * of the once-ever / once-per-24h dedupe rule JS enforces in memory
-     * (src/protocol/events.ts, src/protocol/runtime.ts). Without this, a fresh process
-     * has no way to know a previous one already reported it, and `Applied`/`Active`
-     * would fire on every single launch.
-     *
-     * Code-review finding (critical): this checked for the pre-rename `Success` event
-     * name (PROTOCOL.md § Metric Lifecycle Names). JS now emits `Applied` — see
-     * src/protocol/notifyAppReady.ts — and this must recognize it, or a rename on the
-     * JS side alone would silently stop `success_reported_at` from ever being
-     * persisted again. The storage key itself stays `success_reported_at`/
-     * `successReportedAt`, per the protocol's own instruction to keep it stable across
-     * the rename.
-     *
-     * Only an event under the package's own deployment key stamps it: once a package has
-     * moved to another deployment, a queued report under the old key must not mark the
-     * new deployment as reported.
+     * Persist Applied and Active timestamps for deduplication across launches. Keep the
+     * legacy success_reported_at key and ignore reports queued under a previous deployment.
      */
     private fun applyMetricMetadataSideEffect(event: JSONObject) {
         val eventName = event.optString("event_name")

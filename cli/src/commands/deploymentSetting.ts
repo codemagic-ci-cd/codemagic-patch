@@ -51,12 +51,32 @@ export async function executeDeploymentSetting(
 
   const autoDisablePatch = buildAutoDisablePatch(command);
   const body: {
+    phased_rollout?: Record<string, unknown>;
     auto_disable?: Record<string, unknown>;
     protected?: boolean;
     require_promotion?: boolean;
     require_service_account?: boolean;
   } = {};
 
+  if (command.phasedRollout) {
+    const current = await authenticatedRequest(deps, {
+      init: { method: "GET" },
+      serverUrl: command.serverUrl,
+      token: command.token,
+      url,
+    }).catch((error: unknown) => {
+      if (error instanceof HttpStatusError && error.isMissingRoute()) return null;
+      throw error;
+    });
+    if (!isRecord(current) || !isRecord(current.deployment) || !isRecord(current.deployment.phased_rollout)) {
+      throw settingUnsupportedError(
+        command.serverUrl,
+        "Upgrade the server to configure phased rollout. Nothing was changed.",
+        "phased_rollout_unsupported",
+      );
+    }
+    body.phased_rollout = command.phasedRollout;
+  }
   if (autoDisablePatch !== undefined) {
     body.auto_disable = autoDisablePatch;
   }
@@ -157,7 +177,7 @@ export async function executeDeploymentSetting(
 
   if (hasGateFlags && isMissingRequestedGateFields(response, command)) {
     if (enablesGate) {
-      throw releaseGatesUnsupportedError(
+      throw settingUnsupportedError(
         command.serverUrl,
         RELEASE_GATES_UNSUPPORTED_IGNORED_MESSAGE,
       );
@@ -169,6 +189,13 @@ export async function executeDeploymentSetting(
   }
 
   const updated = isRecord(response) ? response.deployment : undefined;
+  if (command.phasedRollout && (!isRecord(updated) || !isRecord(updated.phased_rollout))) {
+    throw settingUnsupportedError(
+      command.serverUrl,
+      "The server did not confirm the phased rollout settings. Check the deployment before retrying.",
+      "phased_rollout_unsupported",
+    );
+  }
   if (hasProtected && isRecord(updated) && !deploymentHasProtectedField(updated)) {
     if (command.protected) {
       throw protectedUnsupportedError(
@@ -230,7 +257,7 @@ async function assertServerSupportsReleaseGatesForUpdate(
     });
   } catch (error) {
     if (error instanceof HttpStatusError && error.isMissingRoute()) {
-      throw releaseGatesUnsupportedError(
+      throw settingUnsupportedError(
         serverUrl,
         RELEASE_GATES_UNSUPPORTED_NO_CHANGE_MESSAGE,
       );
@@ -244,7 +271,7 @@ async function assertServerSupportsReleaseGatesForUpdate(
     !("require_promotion" in deployment) ||
     !("require_service_account" in deployment)
   ) {
-    throw releaseGatesUnsupportedError(
+    throw settingUnsupportedError(
       serverUrl,
       RELEASE_GATES_UNSUPPORTED_NO_CHANGE_MESSAGE,
     );
@@ -303,15 +330,16 @@ function isMissingRequestedGateFields(
   return false;
 }
 
-function releaseGatesUnsupportedError(
+function settingUnsupportedError(
   serverUrl: string,
   message: string,
+  reason = "release_gates_unsupported",
 ): ServerFeatureUnavailableError {
   return new ServerFeatureUnavailableError(
     new HttpProblemError(
       {
         detail: message,
-        reason: "release_gates_unsupported",
+        reason,
         status: 501,
         title: "Not supported by this server",
       },

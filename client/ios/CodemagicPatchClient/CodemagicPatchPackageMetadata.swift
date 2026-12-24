@@ -9,9 +9,17 @@ func codemagicPatchPackageDeploymentKey(_ metadata: [String: Any]?) -> String? {
   return key
 }
 
-/// Moves `metadata` to `deploymentKey`; `Active` is due again under that key.
-func codemagicPatchRestampPackageMetadata(_ metadata: inout [String: Any], deploymentKey: String) {
+/// Moves `metadata` to `deploymentKey` with the `label` and `releaseNotes` that deployment
+/// gives the package; `Active` is due again under that key.
+func codemagicPatchRestampPackageMetadata(
+  _ metadata: inout [String: Any],
+  deploymentKey: String,
+  label: String,
+  releaseNotes: String?
+) {
   metadata["deployment_key"] = deploymentKey
+  metadata["label"] = label
+  metadata["release_notes"] = releaseNotes ?? NSNull()
   metadata.removeValue(forKey: "last_active_reported_at")
 }
 

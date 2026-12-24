@@ -1,15 +1,3 @@
-// TanStack Query bindings for the dedicated metrics read endpoints.
-// Conventions as established in teams.ts: the deployment envelope
-// (`{ releases, pagination }`) is multi-field and returned as-is; the release
-// envelope (`{ release }`) unwraps to its `ReleaseMetricsEntry`. Counters are
-// hash-keyed server-side (releases sharing a target_package_hash report
-// identical counts); the server computes success rates and totals, and the
-// remaining derivation helpers (active-version distribution) live in
-// model/metrics.ts — these hooks only fetch.
-// The deployment query is also what the DeploymentTable's lazy metric cells
-// call with `limit: 1`: a cell failure propagates as
-// HttpProblemError so the cell renders "—" + retry without failing the table.
-
 import {
   keepPreviousData,
   useInfiniteQuery,
@@ -46,7 +34,6 @@ export interface DeploymentMetricsParams {
   offset?: number;
 }
 
-/** Query keys for the metrics domain, scoped by deployment / release. */
 export const metricsKeys = {
   all: ["metrics"] as const,
   deployment: (deploymentId: string, params: DeploymentMetricsParams) =>
@@ -79,11 +66,6 @@ export const metricsKeys = {
     ] as const,
 };
 
-/**
- * `GET /v1/metrics/deployments/:deploymentId?limit&offset`
- * (`release.view`) → `{ releases: [per-release counters], pagination }`.
- * Omitted params are not sent (server defaults apply).
- */
 export function useDeploymentMetrics(
   deploymentId: string,
   { limit, offset }: DeploymentMetricsParams = {},
@@ -104,13 +86,7 @@ export function useDeploymentMetrics(
   });
 }
 
-/**
- * `GET /v1/metrics/deployments/:deploymentId/timeseries` (`release.view`) —
- * day-bucketed adoption series. Omitted `rangeDays` uses the server default
- * (trailing 30 days). Derivation (zero-fill, partial-bucket detection,
- * in-range totals) lives in model/timeseries.ts. `keepPreviousData` holds the
- * last range on screen while a newly selected preset loads.
- */
+/** Omitting rangeDays selects the server's default window. */
 export function useDeploymentTimeseries(
   deploymentId: string,
   {
@@ -155,7 +131,6 @@ function fetchDeploymentTimeseries(
   }).then(fromDeploymentTimeseriesWire);
 }
 
-/** `GET /v1/metrics/releases/:releaseId` (`release.view`) — the release's counter entry plus its per-binary split. */
 export function useReleaseMetrics(releaseId: string) {
   return useQuery({
     queryKey: metricsKeys.release(releaseId),
@@ -177,17 +152,7 @@ export interface FailureScope {
   kind: "deployment" | "release";
 }
 
-/**
- * `GET /v1/metrics/{deployments|releases}/:id/failures?reason`
- * (`release.view`) — every `payload.code` under one reason, highest count
- * first.
- *
- * A plain query, not an infinite one. The code value space is the enumerable
- * set of HTTP statuses plus two sentinels (PROTOCOL.md §Metric Event `Failed`
- * Payload), so the list is bounded by the contract rather than by the data —
- * the same reason the counters return their reason breakdown whole. Disabled
- * until a reason is opened, so a visit that never drills in costs nothing.
- */
+/** The set of failure codes is bounded, so one page covers every code. */
 export function useFailureCodes(scope: FailureScope, reason: string | null) {
   const base = scope.kind === "deployment" ? "deployments" : "releases";
 
@@ -206,19 +171,8 @@ export function useFailureCodes(scope: FailureScope, reason: string | null) {
 }
 
 /**
- * `GET /v1/metrics/{deployments|releases}/:id/failures/distribution`
- * (`release.view`) — one code bucket's top `message` and
- * `android_previous_process_exit` values, plus the bucket total.
- *
- * A plain query, not an infinite one: the server caps each list to a handful
- * of bars and the reader never pages a chart. It aggregates the whole bucket
- * rather than the events already loaded below it, so opening it costs one
- * scan of the bucket and the bars do not move as the feed scrolls.
- *
- * `code: null` is the bucket of failures whose payload carried none. It rides
- * as an omitted parameter rather than a sentinel value: these endpoints never
- * address every code at once, so there is nothing for an absent `code` to be
- * confused with.
+ * The distribution covers the entire bucket, independent of pagination. Omit code for
+ * failures without one.
  */
 export function useFailureDistribution(
   scope: FailureScope,
@@ -245,18 +199,7 @@ export function useFailureDistribution(
   });
 }
 
-/**
- * `GET /v1/metrics/{deployments|releases}/:id/failures/events`
- * (`release.view`) — one code bucket's raw events, newest first.
- *
- * Keyset-paged rather than offset-paged. `metric_event` is written
- * continuously, so an offset shifts under the reader between requests: events
- * arriving mid-scroll would push rows across page boundaries and the feed
- * would repeat or skip them. The cursor encodes `(emitted_at, id)`, which
- * pins a boundary to a row instead of to a position.
- *
- * `code: null` travels as an omitted parameter, as in `useFailureDistribution`.
- */
+/** Use a cursor so new events cannot shift page boundaries while the feed is open. */
 export function useFailureEvents(
   scope: FailureScope,
   reason: string,

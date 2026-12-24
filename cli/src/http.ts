@@ -9,11 +9,8 @@ type FetchLike = typeof globalThis.fetch;
 type RequestInitLike = Parameters<FetchLike>[1];
 
 /**
- * Retry policy for idempotent requests (cli-tech-spec §Retry and Idempotency).
- *
- * Retries only apply to requests that carry an `Idempotency-Key` header, so each
- * attempt reuses the same key and the server replays the stored response instead
- * of re-executing the mutation.
+ * Reuse the same Idempotency-Key on retries so the server can replay the response without
+ * repeating the mutation.
  */
 export interface RequestRetryOptions {
   /** Sleep between attempts; injected so tests can run without real delays. */

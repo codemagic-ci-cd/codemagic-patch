@@ -1,6 +1,7 @@
 import NativeCodemagicPatch from "./NativeCodemagicPatch";
 import { clearSuspendActivationTimer, queueRunningPackageReport, state } from "./runtime";
 import { emitActiveIfDue } from "./events";
+import type { SelectedTarget } from "./manifest";
 
 async function discardStalePendingPackage(runningHash: string): Promise<boolean> {
   const pending = state.pendingPackage;
@@ -23,16 +24,17 @@ async function discardStalePendingPackage(runningHash: string): Promise<boolean>
 }
 
 /**
- * Runs when a check under `deploymentKey` names the running package as the
- * target: a different pending package would replace it at the next restart,
- * so it is discarded, and the running package moves to this deployment's
- * metrics (sdk-js-runtime Spec §Up to Date at the Running Package).
+ * Clear a different pending package so it cannot replace the intended running package on
+ * restart.
  */
-export function reconcileRunningPackage(deploymentKey: string): Promise<void> {
-  return queueRunningPackageReport(() => reconcile(deploymentKey));
+export function reconcileRunningPackage(
+  deploymentKey: string,
+  release: SelectedTarget,
+): Promise<void> {
+  return queueRunningPackageReport(() => reconcile(deploymentKey, release));
 }
 
-async function reconcile(deploymentKey: string): Promise<void> {
+async function reconcile(deploymentKey: string, release: SelectedTarget): Promise<void> {
   const running = state.runningPackage;
   if (!running || !(await discardStalePendingPackage(running.packageHash))) {
     return;
@@ -43,10 +45,15 @@ async function reconcile(deploymentKey: string): Promise<void> {
     return;
   }
 
+  // Labels are per deployment, so the package takes the new deployment's label and notes.
+  const label = release.releaseLabel;
+  const releaseNotes = release.releaseNotes ?? null;
   try {
     await NativeCodemagicPatch.setPackageDeploymentKey({
       packageHash: running.packageHash,
       deploymentKey,
+      label,
+      releaseNotes,
     });
   } catch {
     return;
@@ -54,6 +61,8 @@ async function reconcile(deploymentKey: string): Promise<void> {
   for (const slot of [running, state.confirmedPackage]) {
     if (slot?.packageHash === running.packageHash) {
       slot.deploymentKey = deploymentKey;
+      slot.label = label;
+      slot.releaseNotes = releaseNotes;
       slot.lastActiveReportedAt = null;
     }
   }

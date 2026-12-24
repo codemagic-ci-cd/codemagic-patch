@@ -1,19 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 
+import type { TeamUsageReport } from "../../model/teamUsage";
 import { authenticatedRequest } from "../client";
-
-interface TeamMau {
-  team_id: string;
-  team_name: string;
-  active_devices: number | null;
-}
-
-interface TeamMauReport {
-  month: string;
-  first_day: string | null;
-  data_through: string | null;
-  teams: TeamMau[];
-}
 
 const BASE_PATH = "/server/team-mau";
 const REPORT_KEY = ["team-mau", "report"];
@@ -39,7 +27,7 @@ export function useTeamMau(month: string) {
   return useQuery({
     queryKey: [...REPORT_KEY, month],
     queryFn: ({ signal }) =>
-      authenticatedRequest<TeamMauReport>({
+      authenticatedRequest<TeamUsageReport>({
         method: "GET",
         path: `${BASE_PATH}?month=${encodeURIComponent(month)}`,
         signal,

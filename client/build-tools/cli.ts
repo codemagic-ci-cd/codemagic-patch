@@ -1,12 +1,5 @@
-// Command-line adapter for the build tools: the `write` command a native build
-// step runs with Node (build-tools/native/). This file only parses arguments
-// and prints results.
-//
-// Every line that reports a problem starts with `error: ` or `warning: `, the
-// prefixes Xcode lists as issues, so the iOS phase passes the output through
-// unchanged and a Gradle log reads the same. Xcode fails a phase that prints
-// an `error: ` line even when it exits 0, so a failure that only warns prints
-// `warning: ` lines and nothing else.
+// Xcode fails a build phase on any line starting with `error:`, even on exit 0. Use
+// `warning:` on every line of a nonfatal diagnostic.
 
 import path from "node:path";
 import { parseArgs } from "node:util";
@@ -23,7 +16,7 @@ import {
 } from "./writer";
 import { xcodeBundleMode } from "./xcodeBundleMode";
 
-/** What `cmpatch` checks before it calls the calculator (specs/build-metadata.md §6.1 rule 5). */
+/** Keep the preflight checks in sync with the CLI. */
 export const BUILD_TOOLS_CONTRACT_VERSION = 1;
 
 const TAG = "[codemagic-patch build-tools]";
@@ -152,10 +145,9 @@ export async function runCli(
   // A non-zero exit never leaves an earlier record that looks current.
   const ownedOutput = metadataOutputPath(rest);
   const optedOut = isBuildMetadataOptedOut(env);
-  // A Metro-served development build only warns on a failure (spec §5.1 rule 4).
   let metroBuild = resolveBundleMode(rawOption(rest, "bundle-mode"), env) === "metro";
   try {
-    // The opt-out is read before the Node.js check (spec §5.1 rule 7).
+    // Check the opt-out before requiring Node.
     if (optedOut) {
       if (ownedOutput === undefined) {
         throw new UsageError(`--output must be a path to ${BUILD_METADATA_FILE_NAME}`);
@@ -239,7 +231,7 @@ export async function runCli(
       }
     }
     const removal = removeAfterFailure(ownedOutput);
-    // A failed build names its opt-out (spec §5.1 rule 4), which needs only a valid --output.
+    // The output path alone must be enough to print opt-out instructions on failure.
     const hint =
       ownedOutput !== undefined && !optedOut
         ? `${ERROR} hint: to build without this step, set ${SKIP_BUILD_FINGERPRINT_ENV}=1. The app then has no ${BUILD_METADATA_FILE_NAME}.\n`

@@ -1,28 +1,6 @@
-// Promote modal. Destination select comes
-// from useDeployments(appId) EXCLUDING the source deployment; Rollout
-// defaults to 100 with the "not inherited" hint (the destination rollout
-// is NOT copied from the source). Mandatory / release notes / target binary
-// version each carry an inherit/override toggle — un-overridden fields are
-// OMITTED from the body so the server inherits the source values; "Create as
-// disabled" maps to `disabled: true`. Submission goes through
-// usePromoteRelease, whose mutationFn calls createIdempotencyKey() per
-// mutate() — every press (Promote / Promote anyway / Retry) is a NEW
-// submission with a fresh Idempotency-Key (shared hooks convention; reusing a key
-// with the changed `no_duplicate_release_error` body would 422
-// idempotency-mismatch).
-// Error paths (error catalog): `409 duplicate-release` → inline notice
-// with a "Promote anyway" button that resubmits the same form body plus
-// `no_duplicate_release_error: true`; `409 release-conflict` → "An active
-// rollout blocks this" deep-linking to the offending release when the
-// problem extensions carry an id, else to the destination deployment; `400`
-// (signature-required / validation) surfaced inline with `errors[]`; `409
-// active-release-job` → blocking notice + manual Retry (no auto-retry); `409
-// platform-mismatch` → inline, worded from its extension members.
-// Success: toast + NAVIGATE to the new release detail route — ToastProvider
-// mounts outside RouterProvider (locked App.tsx contract), so toasts cannot
-// embed router Links; opening the new release directly is the equivalent of
-// "success toast links to the new release". Mounted only while a
-// source release is set so form/mutation state resets per open.
+import { firstStep } from "../../../model/deployment";
+// Omitted fields inherit from the source except rollout, which follows the destination policy. Overriding
+// a duplicate warning changes the body and requires a new idempotency key.
 
 import { useState } from "react";
 import { Link, useNavigate } from "react-router";
@@ -95,7 +73,7 @@ function PromoteModalContent({
   const navigate = useNavigate();
 
   const [destId, setDestId] = useState("");
-  const [rolloutText, setRolloutText] = useState("100");
+  const [rolloutOverride, setRolloutText] = useState<string>();
   const [overrideMandatory, setOverrideMandatory] = useState(false);
   const [mandatory, setMandatory] = useState(release.isMandatory);
   const [overrideNotes, setOverrideNotes] = useState(false);
@@ -114,6 +92,8 @@ function PromoteModalContent({
   const effectiveDestId = destId !== "" ? destId : (destinations[0]?.id ?? "");
 
   const busy = promoteMutation.isPending;
+  const start = firstStep(destinations.find(d => d.id === effectiveDestId)?.phasedRollout);
+  const rolloutText = rolloutOverride ?? String(start ?? 100);
   const rollout = parseWholePercent(rolloutText);
   const targetInvalid = overrideTarget && targetVersion.trim().length === 0;
   const formValid =
@@ -125,8 +105,7 @@ function PromoteModalContent({
     }
     const body: ReleasePromoteBody = {
       destination_deployment_id: effectiveDestId,
-      // Explicit even at the default — promote rollout is never inherited.
-      rollout_percentage: rollout,
+      ...(rolloutOverride === undefined ? {} : { rollout_percentage: rollout }),
       ...(overrideMandatory ? { is_mandatory: mandatory } : {}),
       ...(overrideNotes
         ? { release_notes: notes.trim().length === 0 ? null : notes }
@@ -340,7 +319,7 @@ function PromoteModalContent({
               className={`${INPUT} ${INPUT_STATE.normal} ${SELECT_EXTRA} select`}
               value={effectiveDestId}
               disabled={busy}
-              onChange={(event) => setDestId(event.currentTarget.value)}
+              onChange={(event) => { setDestId(event.currentTarget.value); setRolloutText(undefined); }}
             >
               {destinations.map((deployment) => (
                 <option key={deployment.id} value={deployment.id}>
@@ -367,7 +346,7 @@ function PromoteModalContent({
                 Enter a whole number between 1 and 100.
               </span>
             ) : (
-              <span className={FIELD_HINT}>Default 100 — not inherited.</span>
+              <span className={FIELD_HINT}>{start && rollout < 100 ? "Phased rollout increases this percentage automatically while healthy." : "Share of devices in the destination."}</span>
             )}
           </label>
           <OverrideField
@@ -530,8 +509,6 @@ function truncate(text: string, max: number): string {
   return text.length > max ? `${text.slice(0, max)}…` : text;
 }
 
-// --- release-conflict extension extraction (defensive key sweep) ------------
-
 const CONFLICT_RELEASE_ID_KEYS = [
   "release_id",
   "releaseId",
@@ -568,8 +545,6 @@ function conflictRolloutFrom(error: unknown): number | null {
   }
   return null;
 }
-
-// --- Problem presentation helpers (file-local per house convention) ---------
 
 function problemBehavior(error: unknown): ProblemBehavior | null {
   return error instanceof HttpProblemError ? classifyProblem(error) : null;

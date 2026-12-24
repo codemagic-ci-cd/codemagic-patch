@@ -1,15 +1,6 @@
 import { type ConfigPlugin, withAppDelegate } from 'expo/config-plugins';
 
-/**
- * Rewrites the host AppDelegate so the boot bundle URL prefers the OTA bundle
- * (`CodemagicPatch.bundleURL()`) and falls back to the embedded bundle. Handles both
- * the Objective-C(++) AppDelegate (Expo SDK <= 52) and the Swift AppDelegate
- * (Expo SDK >= 53). The DEBUG / Metro branch (`.expo/.virtual-metro-entry`) is
- * left untouched so local development keeps working.
- *
- * Mirrors the seam the bare-RN fixtures wire by hand; see
- * `client/ios/CodemagicPatchClient/CodemagicPatch.swift` `bundleURL()`.
- */
+/** Preserve the debug Metro branch. Only packaged builds need the OTA fallback. */
 
 // ObjC: forward-declare the CodemagicPatch class (same approach as the bare fixtures)
 // so we don't depend on the umbrella header import path.

@@ -1,13 +1,4 @@
-// The platform an app records, and how a release command settles on one.
-//
-// An app is for one platform. A command that publishes to an app's deployment
-// takes its platform from `--platform`, else from the app, else from project
-// config, else asks. A flag or config value that names the other platform is
-// refused before anything is built: the server would refuse the upload with
-// `409 platform-mismatch` anyway, after the bundle and fingerprint were paid for.
-//
-// A server that predates the field sends no `platform` key. Its apps record
-// nothing, and the hint to record one is left out: there is nowhere to put it.
+// An app's recorded platform takes precedence over local defaults.
 
 import type {
   AppPlatform,

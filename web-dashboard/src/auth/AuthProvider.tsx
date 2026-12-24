@@ -1,11 +1,3 @@
-// Session context for the SPA: exposes the credential store to
-// React via useSyncExternalStore and performs the boot-time session restore —
-// when a refresh token survived the reload but no access token is in memory,
-// exactly one refresh rotation (the client's shared single-flight
-// `refreshSession`) runs before `bootStatus` flips to "ready". Restore
-// failures clear the session, so RequireAuth then redirects to
-// /login.
-
 import {
   createContext,
   useContext,
@@ -84,13 +76,7 @@ export function useSession(): AuthSession {
   return value;
 }
 
-/**
- * At most one boot refresh rotation per page load: a no-op unless a refresh
- * token is stored without an in-memory access token. Reads the store live
- * (not the render snapshot) so a StrictMode remount joins the in-flight
- * single-flight rotation — or skips entirely once it landed — instead of
- * rotating twice. Never rejects; any failure clears the session.
- */
+/** Read the live store so a StrictMode remount can join an in-flight refresh. */
 async function restoreBootSession(): Promise<void> {
   if (getRefreshToken() === null || getAccessToken() !== null) {
     return;

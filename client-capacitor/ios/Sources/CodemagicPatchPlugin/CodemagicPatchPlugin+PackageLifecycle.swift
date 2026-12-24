@@ -1,12 +1,6 @@
 import Capacitor
 import Foundation
 
-/// Extracted out of `CodemagicPatchPlugin` itself purely to stay under SwiftLint's
-/// `file_length`/`type_body_length` limits (the same reason
-/// `CodemagicPatchPlugin+NetworkError.swift`/`+Signature.swift` exist) — this is still
-/// plugin-bridging glue for one coherent concern (installing, activating and reverting
-/// an OTA package), not a separate domain, so it stays an extension of the plugin class
-/// rather than moving to its own type.
 extension CodemagicPatchPlugin {
     /// State-only — see `CodemagicPatch.installUpdate`'s own doc comment for why this
     /// must never touch the WebView, for any install mode including `IMMEDIATE`.
@@ -41,12 +35,18 @@ extension CodemagicPatchPlugin {
 
     @objc func setPackageDeploymentKey(_ call: CAPPluginCall) {
         guard let packageHash = call.getString("packageHash"), !packageHash.isEmpty,
-              let deploymentKey = call.getString("deploymentKey"), !deploymentKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            call.reject("packageHash and deploymentKey are required", "INVALID_ARGUMENT")
+              let deploymentKey = call.getString("deploymentKey"), !deploymentKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let label = call.getString("label") else {
+            call.reject("packageHash, deploymentKey and label are required", "INVALID_ARGUMENT")
             return
         }
         do {
-            try implementation.setPackageDeploymentKey(packageHash: packageHash, deploymentKey: deploymentKey)
+            try implementation.setPackageDeploymentKey(
+                packageHash: packageHash,
+                deploymentKey: deploymentKey,
+                label: label,
+                releaseNotes: call.getString("releaseNotes")
+            )
         } catch {
             call.reject("setPackageDeploymentKey failed: \(error.localizedDescription)", "INTEGRITY_ERROR")
             return
@@ -83,20 +83,8 @@ extension CodemagicPatchPlugin {
         call.resolve()
     }
 
-    /// The real activation path — the only place the WebView is ever switched to a
-    /// different package, or back to the embedded bundle. Called by JS for `IMMEDIATE`
-    /// installs (right after `installUpdate()`), for a manual `restartApp()`, and on the
-    /// app-state transitions `observeAppStateChanges()` reports, for `ON_NEXT_RESUME`/
-    /// `ON_NEXT_SUSPEND`. Re-resolves the boot selection fresh against whatever
-    /// `state.json` says *right now* — never trusts a value computed earlier — so it
-    /// correctly picks up a package installed after this process's first resolution.
-    ///
-    /// `CapacitorBridge.reload()` (`self.getWebView()?.reload()`) is internal to the
-    /// Capacitor module and not callable from here; `webView` itself is exposed
-    /// publicly via `CAPBridgeProtocol`, so the same effect is reached directly through
-    /// WebKit's own standard `reload()` — needed explicitly here because, unlike
-    /// Android, iOS's `setServerBasePath` does not reload on its own (see
-    /// `applyBootSelection`'s doc comment).
+    /// Activate staged changes only on reload so deferred installs leave the running app
+    /// untouched.
     @objc func reloadBundle(_ call: CAPPluginCall) {
         guard let binaryVersion = implementation.binaryVersion() else {
             reloadWebView()
@@ -131,15 +119,7 @@ extension CodemagicPatchPlugin {
         }
     }
 
-    /// `setServerBasePath` fails silently on a missing path (Capacitor's own behaviour,
-    /// not ours to fix) — `resolveContentsDir` re-stats the directory rather than
-    /// trusting the selection is still valid, per the ADR's explicit instruction. Called
-    /// from `load()` (cold boot) and `reloadBundle()` (mid-session activation) — never
-    /// from `installUpdate()`, which must stay state-only for every install mode; see
-    /// `CodemagicPatch.installUpdate`'s own doc comment. Unlike Android's
-    /// `Bridge.setServerBasePath` (verified against the real source: it always posts its
-    /// own `webView.loadUrl`), iOS's does not reload on its own — `reloadBundle()` does
-    /// that explicitly afterward.
+    /// Capacitor silently ignores missing directories. Verify the path before switching.
     func applyBootSelection(_ packageHash: String) {
         guard let contentsDir = implementation.resolveContentsDir(packageHash) else {
             return
@@ -147,12 +127,7 @@ extension CodemagicPatchPlugin {
         bridge?.setServerBasePath(contentsDir.path)
     }
 
-    /// `applyBootSelection`'s counterpart for switching back to the embedded bundle
-    /// mid-session (a `stageEmbeddedRevert()` that has now been activated) — `load()`'s
-    /// own embedded case needs no equivalent because Capacitor already defaults to this
-    /// at cold start (see `load()`'s `.embedded -> break`). `embeddedAppLocation` is
-    /// captured once at `load()`, before any OTA path could ever overwrite it — see that
-    /// property's own doc comment for why there is no other way to recover it later.
+    /// A live revert needs an explicit switch back to bundled assets.
     func applyEmbeddedBootSelection() {
         guard let embeddedAppLocation else {
             return

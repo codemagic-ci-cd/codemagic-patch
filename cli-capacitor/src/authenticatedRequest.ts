@@ -1,11 +1,5 @@
-// Ported from cli/src/authenticatedRequest.ts (@codemagic/patch-cli 0.4.0): the same
-// precedence (--token, then CODEMAGIC_PATCH_TOKEN, then the stored sign-in), the same
-// one-shot refresh of an expired browser session, the same clearing of a stored
-// credential the server no longer accepts. Two differences. With nothing to
-// authenticate with, this fails here — naming the ways to fix it — instead of sending
-// a request the server can only answer with 401; `assertCanAuthenticate` lets a
-// command learn that before it asks the user anything. And the messages name this
-// CLI's `login`. See cli-capacitor-tech-spec › Provenance.
+// Ported from cli/src/authenticatedRequest.ts (0.4.0). Check credentials before prompting
+// for missing arguments.
 
 import {
   observeServerUpdateFetch,
@@ -124,10 +118,7 @@ export async function authenticatedRequest(
       });
     }
 
-    // Refresh tokens rotate, and presenting a used one makes the server revoke the
-    // whole session. Two runs of this CLI can overlap (a terminal and a CI step, two
-    // jobs on one machine), so refreshes take turns under the store's lock, and each
-    // first checks whether another run has already refreshed the session it read.
+    // Another process may have refreshed this session while we waited for the lock.
     const credential = authSource.credential;
     const refreshed = await withCredentialStoreLock({ env: deps.env }, async () => {
       const current = await loadStoredCredential(target.serverUrl, { env: deps.env });

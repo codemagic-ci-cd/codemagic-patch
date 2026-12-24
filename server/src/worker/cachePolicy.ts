@@ -1,10 +1,6 @@
 /**
- * Cache-Control for mutable delivery JSON (`manifest.json`, `meta.json`) when
- * no CDN sits in front of the origin — the `base-url` delivery adapter.
- *
- * `BaseUrlDeliveryAdapter.purge` is a no-op, so nothing can shorten a shared
- * cache's TTL after a publish, rollback, or disable. Every cache on the path
- * must revalidate instead.
+ * Without a purge-capable CDN, mutable manifests must revalidate so rollbacks and disables
+ * take effect.
  */
 export const DIRECT_MANIFEST_CACHE_CONTROL = "no-cache, must-revalidate";
 

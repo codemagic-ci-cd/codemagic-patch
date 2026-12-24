@@ -1,11 +1,5 @@
-// The app's Capacitor configuration as doctor reads it: statically, never executed
-// (specs/doctor/Spec.md › Capacitor discovery, 1). `capacitor.config.json` is data;
-// `capacitor.config.ts` / `.js` is parsed with @babel/parser and only literal values are
-// taken. Anything computed — an environment variable, an import, a call, a spread — is
-// `unresolved`, the way `cmpatch doctor` treats a dynamic Expo `app.config.js`.
-//
-// The file is chosen as Capacitor's own CLI chooses it (`loadExtConfig` in
-// @capacitor/cli's config.ts): `.ts`, else `.js`, else `.json`.
+// Never execute project code. Follow Capacitor's config precedence and leave dynamic values
+// unresolved.
 
 import { join } from "node:path";
 
@@ -124,16 +118,8 @@ export function isComputed(value: unknown): boolean {
 }
 
 /**
- * The default export (or `module.exports`) of a config module, as literal data. Throws
- * on a syntax error.
- *
- * A top-level variable is trusted only as far as doctor can see every use of it. Any
- * variable that is assigned to is computed. An object or array is computed too when it
- * is referenced anywhere the evaluation did not itself read it — passed to a call
- * (`Object.assign(config.plugins, ...)`), aliased (`const p = config.plugins`), assigned
- * through (`config.plugins.x = ...`) or deleted from — because any of those may change
- * what is exported. A primitive cannot be changed through a reference, so only
- * assignment counts for it.
+ * Aliasing an object can change its exported contents. Primitives only require checking
+ * reassignment.
  */
 function evaluateConfigModule(text: string, typescript: boolean): unknown {
   const ast = parse(text, {

@@ -1,16 +1,3 @@
-// Top-level render-crash boundary (cross-cutting error boundary). Class
-// component because React only delivers render/lifecycle errors through
-// getDerivedStateFromError/componentDidCatch. It wraps RouterProvider in
-// App.tsx, so every route element is covered, while data
-// errors never reach it (query failures surface through ErrorState, auth
-// failures through RequireAuth). The fallback is a full-page error card
-// built from the app grid > main > content column > .card.card-pad > .empty
-// (same utilities as AppShell — the sidebar column stays empty here) and
-// offers a hard reload — after a render crash React state is unreliable, so
-// re-rendering in place is deliberately not offered. role="alert" announces
-// the failure assertively; the icon inlines the `alert` path, the same
-// convention as ErrorState.
-
 import { Component } from "react";
 import type { ErrorInfo, ReactNode } from "react";
 import { buttonVariants } from "./ui/Button";

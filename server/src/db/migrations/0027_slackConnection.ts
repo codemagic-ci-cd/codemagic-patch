@@ -1,14 +1,6 @@
 import type { SqlMigration } from "./index";
 
-/**
- * Per-team Slack app for the `/patch` slash command
- * (`server/specs/server-tech-spec.md` → Slack `/patch` command).
- *
- * `slack_app_id` is unique: the public route finds the team from the
- * request's `api_app_id` before it can verify the signature.
- *
- * `slack.manage` goes to the same two roles as `webhook.manage`.
- */
+/** Slack's app ID must identify one team before the server can look up its signing secret. */
 export const slackConnectionMigration: SqlMigration = {
   name: "0027_slack_connection",
   sql: `

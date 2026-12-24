@@ -1,7 +1,5 @@
-// Copied verbatim from cli/src/packageHash.ts (@codemagic/patch-cli 0.4.0): the
-// package-hash contract the server recomputes on upload and a release signature
-// commits to. test/package-hash-conformance.test.ts pins this copy to the shared
-// test vectors. See cli-capacitor-tech-spec › Provenance.
+// Ported from cli/src/packageHash.ts (0.4.0). Both CLIs must hash identical contents
+// identically.
 
 import { createHash } from "node:crypto";
 import path from "node:path";

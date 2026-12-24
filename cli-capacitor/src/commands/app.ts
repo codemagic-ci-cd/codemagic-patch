@@ -1,9 +1,5 @@
-// app create | list | show | rename | setting | remove — cli/src/commands/app*.ts
-// (@codemagic/patch-cli 0.4.0): the same endpoints and bodies, and the same rule for
-// what needs confirmation (only `remove`), and `setting` without a flag showing the
-// settings, as in 0.7.0. The one difference is the `framework` that `create` states
-// (R34). `--platform` records the app's platform, and nothing else here does (R38).
-// See cli-capacitor-tech-spec › Provenance.
+// Adapted from cli/src/commands/app*.ts (0.4.0). Creation explicitly records the Capacitor
+// framework.
 
 import { APP_FRAMEWORK, teamAppsPath } from "../appFramework";
 import { isAppPlatform, parseAppPlatform } from "../appPlatform";

@@ -1,22 +1,6 @@
 /**
- * How the selfhost scripts' output reaches the user.
- *
- * The policy, one renderer for install / backup / restore / upgrade:
- *
- * - The scripts' own `[selfhost]` lines (common.sh's `log_selfhost` /
- *   `warn_selfhost` / `fail_selfhost`) are a de-facto stable contract. Known
- *   ones become the wizard's step labels; the phrases are pinned by test
- *   fixtures, so a script wording change fails a test instead of silently
- *   degrading the UX.
- * - Everything else — docker build output, container logs — repaints the
- *   *animating* line only, so a twenty-minute build never looks hung even
- *   while no milestone matches. Milestone mapping is a bonus, not a dependency.
- * - The complete raw output always goes to a log file, byte for byte. The view
- *   is summarized; the record never is.
- * - On failure the pretty layer steps aside: the script's own `FAIL:` message,
- *   the last raw lines verbatim, and the log path. Failures are never
- *   summarized — the pretty layer exists for the happy path, and diagnosis is
- *   exactly when it must not be in the way.
+ * Show milestones during normal operation. Failures need the original diagnostic lines and
+ * log path.
  */
 
 import { createWriteStream, type WriteStream } from "node:fs";

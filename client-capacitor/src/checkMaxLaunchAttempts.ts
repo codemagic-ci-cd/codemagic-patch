@@ -1,10 +1,3 @@
-// Standalone build-time check, alongside ./checkDeploymentKeys.ts (see
-// bin/check-deployment-keys.mjs). At runtime the native resolvers tolerate an invalid
-// `maxLaunchAttempts` by warning and falling back to the default of 2, so a typo can
-// never block boot — but silently ignoring what the developer wrote would hide the
-// mistake until a rollback happens at the wrong launch. Build time is the place to fail
-// loudly, as upstream's Expo config plugin does at prebuild.
-
 import type { DeploymentKeyCheckResult } from './checkDeploymentKeys';
 
 /** Largest value both native readers accept (Int32). */

@@ -2,372 +2,920 @@
 title: Release Notes
 sidebar_label: All releases
 description: >-
-  What shipped in Patch, newest first, with links to the full notes per
-  surface.
+  What shipped in the Patch server and dashboard, the CLIs, and the React
+  Native and Capacitor SDKs, newest first, with the latest version of each.
 llmsDescription: >-
-  Patch release notes index: latest version per surface, a short
-  compatibility policy, and a dated list of releases linking to the
-  per-surface notes.
+  Patch release notes: latest version per package, a short compatibility
+  note, and a dated feature entry per ship day.
 toc_max_heading_level: 3
 hide_send_to_ai: true
 ---
 
 # Release Notes
 
-Patch has five surfaces, each released as its own package with its own version
-and tag. Each surface has a page with its full notes. This page lists releases
-across all surfaces, newest first. Shorter summaries and install links are on
+Patch ships five packages, each with its own version. This page is what
+changed, newest first. Each package also has its own page. Shorter summaries
+and install links are on
 [GitHub Releases](https://github.com/codemagic-ci-cd/codemagic-patch/releases).
 For planned work, see the [Roadmap](/docs/roadmap).
 
-| Surface | Notes | Latest | Upgrade |
-| --- | --- | --- | --- |
-| React Native SDK | [React Native](/docs/releases/react-native) | 0.9.1 | `npm install @codemagic/react-native-patch@latest` |
-| CLI (`cmpatch`) | [CLI](/docs/releases/cli) | 0.14.0 | `npm install -g @codemagic/patch-cli@latest` |
-| Server and dashboard | [Server](/docs/releases/server) | 0.14.0 | [`cmpatch selfhost upgrade`](/docs/reference/cli-reference#self-hosting) |
-| Capacitor SDK | [Capacitor SDK](/docs/releases/capacitor-sdk) | 0.2.1 | `npm install @codemagic/capacitor-patch@latest` |
-| CLI for Capacitor (`cmpatch-capacitor`) | [CLI for Capacitor](/docs/releases/capacitor-cli) | 0.7.0 | `npm install -g @codemagic/capacitor-patch-cli@latest` |
+<p id="upgrade-order-and-compatibility">A newer server works with older SDKs and CLIs, so apps on an older SDK keep working after you upgrade the server. The reverse is not guaranteed.</p>
 
-## Compatibility {#upgrade-order-and-compatibility}
-
-A newer server works with older SDKs and CLIs, so apps on an older SDK keep
-working after you upgrade the server. The reverse is not guaranteed.
+| Surface | Latest | Upgrade |
+| --- | --- | --- |
+| React Native SDK | [0.10.0](/docs/releases/#24th-december-2026) | `npm install @codemagic/react-native-patch@latest` |
+| CLI (`cmpatch`) | [0.15.0](/docs/releases/#24th-december-2026) | `npm install -g @codemagic/patch-cli@latest` |
+| Server and dashboard | [0.15.0](/docs/releases/#24th-december-2026) | [`cmpatch selfhost upgrade`](/docs/reference/cli-reference#self-hosting) |
+| Capacitor SDK | [0.3.0](/docs/releases/#24th-december-2026) | `npm install @codemagic/capacitor-patch@latest` |
+| Capacitor CLI (`cmpatch-capacitor`) | [0.8.0](/docs/releases/#24th-december-2026) | `npm install -g @codemagic/capacitor-patch-cli@latest` |
 
 ## What shipped
 
+### 24th December 2026
+
+Server [0.15.0](https://github.com/codemagic-ci-cd/codemagic-patch/releases/tag/codemagic-patch-server-v0.15.0),
+CLI [0.15.0](https://github.com/codemagic-ci-cd/codemagic-patch/releases/tag/%40codemagic%2Fpatch-cli%400.15.0),
+React Native SDK [0.10.0](https://github.com/codemagic-ci-cd/codemagic-patch/releases/tag/%40codemagic%2Freact-native-patch%400.10.0),
+Capacitor SDK [0.3.0](https://github.com/codemagic-ci-cd/codemagic-patch/releases/tag/%40codemagic%2Fcapacitor-patch%400.3.0),
+and Capacitor CLI [0.8.0](https://github.com/codemagic-ci-cd/codemagic-patch/releases/tag/%40codemagic%2Fcapacitor-patch-cli%400.8.0).
+
+#### Roll out a release automatically while it stays healthy
+
+A deployment can start releases at 10% and raise them to 25%, 50%, and 100%,
+waiting at least 6 hours per step. It is off by default. Admins and owners
+turn on **Phased rollout** on the deployment page or with
+`cmpatch deployment setting`. Requires server 0.15.0.
+
+```bash
+cmpatch deployment setting --app MyApp-iOS --deployment Production \
+  --phased-rollout=true
+```
+
+Releases move up only while healthy: by default at least 100 reports and at
+most a 10% crash-rollback rate. A release published with an explicit
+percentage starts at that percentage instead of 10%. Both CLIs pause and
+resume releases with `release pause-rollout` and `release resume-rollout`.
+`cmpatch` through 0.14.0 and `cmpatch-capacitor` through 0.7.0 send 100% by
+default and skip the schedule. Update the CLI you publish with.
+
+See [Phased rollout](/docs/using-patch/production-control#phased-rollout).
+
+#### Auto-disable a bad release on every binary version
+
+Auto-disable judges the release each binary version currently receives, not
+only the deployment's newest release. A release still going to an older
+binary version is checked too. Requires server 0.15.0.
+
+Each release is judged on reports from the binary versions that receive it.
+Rollbacks and re-published bundles are judged the same way. If a rollback is
+disabled, devices move to the newest release still enabled for their binary
+version, which can be the one rolled back from. Existing thresholds stay as
+they are, with nothing new to configure.
+
+See [Auto-disable a bad release](/docs/using-patch/production-control#auto-disable-a-bad-release).
+
+#### Read which deployment the running bundle belongs to
+
+`getRunningBundleUpdateMetadata()` returns `deploymentKey` in the React
+Native SDK and the Capacitor SDK. It still returns `null` for the embedded
+bundle. An app that switches deployments, such as with a tester flag or a
+pull-request preview, can show which deployment the running bundle belongs
+to.
+
+```ts
+const running = await getRunningBundleUpdateMetadata();
+// { label: "v3", packageHash: "…", releaseNotes: "…", deploymentKey: "…" }
+```
+
+`label` and `releaseNotes` are no longer fixed at install. When a check under
+another deployment key finds that the running bundle is already that
+deployment's current release, `deploymentKey`, `label`, and `releaseNotes`
+move to that deployment together. `packageHash` does not change until the
+next reload.
+
+See [`getRunningBundleUpdateMetadata()`](/docs/reference/sdk-reference#getrunningbundleupdatemetadata)
+and [Switching deployments](/docs/using-patch/switching-deployments).
+
+#### Also in this release
+
+- `cmpatch release check` and `cmpatch-capacitor release check` print
+  `Permission: allowed` or `denied (reason)` in place of `Can deploy: yes` or
+  `no (reason)`, with JSON output unchanged.
+- `cmpatch release check` no longer prints status colours in its check table
+  as literal escape text.
+- `release-react --dry-run`, `release create --dry-run`, and
+  `cmpatch-capacitor release create --dry-run` show the starting rollout
+  percentage, reported in JSON as `uploadSettings.rolloutPercentage` and
+  `uploadSettings.rolloutSource`.
+- The `release.updated` webhook includes `data.phased_rollout` with `rate`
+  and `reports` when phased rollout advances a release on its own. Requires
+  server 0.15.0.
+- Every failure reason row in the dashboard opens, including failures such as
+  iOS crash rollbacks that carry no code, message, or process exit.
+- The React Native SDK test fake accepts `server.releases` for per-deployment
+  server responses and `deploymentKey` on `running` and `previous`, while
+  `server.release` keeps working.
+
 ### 14th December 2026
 
-- **Server [0.14.0](/docs/releases/server#v0-14-0)**
-  - Adds app-scoped `viewer` and `developer` role bindings and invitations so
-    members and CI service accounts can be limited to one app, managed on the
-    dashboard Members page or with `cmpatch member add`, `invite`, and
-    `provision --app`
-  - Adds protected deployments and the `deployment.manage` permission so team
-    `developer` accounts can create, rename, and delete unprotected deployments
-    (such as per-pull-request deployments), while `Staging`, `Production`,
-    existing deployments, and `--protected` deployments stay restricted to
-    admins and owners (`403 deployment-protected`)
-  - Fixes Bitbucket Cloud and GitLab invitation acceptance to match any
-    confirmed email address on the account, matching GitHub
-- **CLI [0.14.0](/docs/releases/cli#v0-14-0)**
-  - Interactive `cmpatch init` and `cmpatch login` prompt to choose between the
-    hosted service and a self-hosted server when no server URL is configured
-  - Prints a one-line notice on stderr when a self-hosted server has a newer
-    release available (requires server 0.14.0; disable with
-    `CMPATCH_NO_UPDATE_CHECK=1` or server-side `SERVER_UPDATE_CHECK=false`)
-- **React Native SDK [0.9.1](/docs/releases/react-native#v0-9-1)**
-  - Reports one `Failed` metric event on the third consecutive retryable
-    download failure per release and device instead of every transient drop,
-    while keeping immediate app errors and non-retryable failure reporting
-    unchanged
-  - Verified on React Native 0.89.0 on Android and iOS
-- **Capacitor SDK [0.2.1](/docs/releases/capacitor-sdk#v0-2-1)**
-  - Reports one `Failed` metric event on the third consecutive retryable
-    download failure per release and device instead of every transient drop,
-    while keeping immediate app errors and non-retryable failure reporting
-    unchanged
-- **CLI for Capacitor [0.7.0](/docs/releases/capacitor-cli#v0-7-0)**
-  - Interactive `cmpatch-capacitor login` prompts to choose between the hosted
-    service and a self-hosted server when no server URL is configured, saving
-    the chosen URL as the default
-  - Adds `deployment create --protected` and prints a one-line notice on stderr
-    when a self-hosted server has a newer release available. Requires server
-    0.14.0
+Server [0.14.0](/docs/releases/server#v0-14-0), CLI [0.14.0](/docs/releases/cli#v0-14-0),
+React Native SDK [0.9.1](/docs/releases/react-native#v0-9-1), Capacitor SDK
+[0.2.1](/docs/releases/capacitor-sdk#v0-2-1), and Capacitor CLI
+[0.7.0](/docs/releases/capacitor-cli#v0-7-0).
+
+#### Limit a user to one app
+
+A member or CI service account can hold `viewer` or `developer` on a single
+app. `admin` and `owner` stay team-wide. Requires server 0.14.0.
+
+```bash
+cmpatch member provision --email ci-bot@example.com \
+  --role developer --app MyApp-iOS
+```
+
+`member add`, `invite`, and `provision` take `--app` or `--app-id`. The
+dashboard **Members** page has an **Access** picker for the same choice. A
+developer on that app can publish its releases. Other apps, team settings,
+and the member list stay out of reach.
+
+See [Team access and roles](/docs/using-patch/security#team-access-and-roles).
+
+#### Open a deployment per pull request
+
+Team developers can create, rename, and delete unprotected deployments, such
+as one per pull request. `Staging`, `Production`, and deployments that already
+exist stay protected. Changing the protected flag stays with admins and
+owners. Requires server 0.14.0.
+
+```bash
+cmpatch deployment create --app MyApp-iOS --name pr-123
+cmpatch deployment setting --app MyApp-iOS --deployment Production \
+  --protected=true
+```
+
+`cmpatch-capacitor deployment create` accepts the same `--protected` flag. A
+developer who changes a protected deployment gets `403 deployment-protected`.
+The dashboard shows a **Protected** badge, and the **Protected** toggle is
+admin-only.
+
+See [Protected deployments](/docs/using-patch/release-gates#protected-deployments)
+and [Per-pull-request deployments](/docs/using-patch/ci-integration#per-pull-request-deployments).
+
+#### Avoid recording flaky network errors
+
+The React Native SDK and the Capacitor SDK send one `Failed` metric on the
+third consecutive retryable download failure for the same release and device.
+A single dropped connection does not emit that event.
+
+HTTP `408`, `429`, `502`, `503`, and `504`, plus timeouts and lost
+connections, count toward that streak. HTTP `403` and other non-retryable
+errors still report on the first failure. The app still receives every error
+from `sync()` or `downloadUpdate()` immediately.
+
+See [Analytics and metrics](/docs/using-patch/analytics).
+
+#### Also in this release
+
+- `cmpatch init`, `cmpatch login`, and `cmpatch-capacitor login` ask whether
+  to use the hosted service or a self-hosted server when no server URL is
+  configured yet. Choosing a server saves that URL as the default.
+- Self-hosted `cmpatch` and `cmpatch-capacitor` print a one-line notice on
+  stderr when a newer server is available, including the
+  `cmpatch selfhost upgrade` command. Requires server 0.14.0.
+- Bitbucket Cloud and GitLab invitation acceptance matches any confirmed
+  email on the account, the same as GitHub.
 
 ### 7th December 2026
 
-- **Server [0.13.0](/docs/releases/server#v0-13-0)**
-  - Adds per-deployment release gates (`require_promotion` and
-    `require_service_account`) to require releases to arrive via `promote` and
-    restrict creates and promotes to team service accounts, configured with
-    `cmpatch deployment setting` or `deployment create`
-  - Adds `POST /v1/deployments/:deploymentId/release-preview`, a lock-free
-    endpoint (`release.view`) that checks release eligibility, release gates,
-    active rollouts, signing, duplicate hashes, and three-state native
-    compatibility without uploading a bundle
-- **CLI [0.13.0](/docs/releases/cli#v0-13-0)**
-  - Adds `cmpatch release check` (including `--native-only` for CI routing
-    between OTA updates and native store builds) and runs `release-preview`
-    before bundling on `release-react` and `release create`. Requires server
-    0.13.0
-  - Breaking: when credentials are available, `release-react --dry-run` and
-    `release create --dry-run` now contact the server, fail on network or
-    server errors, and exit `1` when blocked (adding `serverCheck` to
-    `--format json`)
-- **CLI for Capacitor [0.6.0](/docs/releases/capacitor-cli#v0-6-0)**
-  - Adds `cmpatch-capacitor release check` and runs `release-preview` before
-    archiving on `release create`. Requires server 0.13.0
-  - Breaking: when credentials are available, `release create --dry-run` now
-    contacts the server, fails on network or server errors, and exits `1` when
-    blocked (adding `serverCheck` to `--format json`)
-  - Adds interactive pickers, missing-flag and rollout prompts, `Using:`
-    replay, interactive `login` and 401 sign-in prompts, and
-    `--non-interactive`, matching `cmpatch`
+Server [0.13.0](/docs/releases/server#v0-13-0), CLI [0.13.0](/docs/releases/cli#v0-13-0),
+and Capacitor CLI [0.6.0](/docs/releases/capacitor-cli#v0-6-0).
+
+#### Define the allowed release process
+
+Each deployment can require promotion, a team service account, or both.
+Existing deployments stay open until an admin or owner turns a gate on.
+Requires server 0.13.0.
+
+```bash
+cmpatch deployment setting --app MyApp-iOS --deployment Production \
+  --require-promotion=true --require-service-account=true
+```
+
+With promotion required, a direct upload is refused and the release has to be
+promoted. With a service account required, a personal login or personal API
+token cannot create or promote. Rollbacks, release updates, binary
+registration, and clearing a deployment stay available.
+
+See [Release gates](/docs/using-patch/release-gates).
+
+#### Catch a blocked release before the build
+
+`cmpatch release check` reports whether a release would be blocked, including
+native compatibility, without building or uploading. `release-react` and
+`release create` run the same check before Metro or the archive. Requires
+server 0.13.0.
+
+```bash
+cmpatch release check --platform ios --deployment Staging
+cmpatch release check --native-only --platform ios --deployment Production
+```
+
+A read-only token can run the check. It exits 1 when blocked. `--native-only`
+compares the project with registered store builds and ignores release-policy
+blockers. CI uses that result to choose an OTA update or a native store build.
+`cmpatch-capacitor release check` reports whether a release would be blocked,
+without archiving. It does not take `--native-only`.
+
+See [Check and rehearse before releasing](/docs/using-patch/releasing-updates#check-and-rehearse-before-releasing)
+and [Route between OTA updates and native store builds](/docs/using-patch/ci-integration#route-between-ota-updates-and-native-store-builds).
+
+#### Stop a dry run from passing a blocked release
+
+When credentials are available, `release-react --dry-run` and
+`release create --dry-run` contact the server. They exit 1 when the release
+is blocked, and they fail if the server cannot be reached.
+`cmpatch-capacitor release create --dry-run` does the same.
+
+A dry run with `--deployment-id` and no credentials stays offline.
+
+#### Also in this release
+
+- `cmpatch-capacitor` prompts for missing flags and the rollout percentage on
+  an interactive terminal.
 
 ### 30th November 2026
 
-- **Server [0.12.0](/docs/releases/server#v0-12-0)**
-  - Adds opt-in deployment auto-disable: configure warning and disable
-    crash-rollback thresholds per deployment on the dashboard or with
-    `cmpatch deployment setting`, with `release.health_alert` webhook alerts
-  - Adds binary version registration and embedded bundle diffs: register a
-    store build's fingerprint and embedded bundle with `cmpatch binary register`
-    or `cmpatch-capacitor binary register` so the first OTA update is a patch
-    instead of a full bundle, and view embedded-patch metrics per release
-  - Adds per-team Slack `/patch` release digests, set up with
-    `cmpatch slack connect`
-  - Records an optional platform (`ios` or `android`) per app and refuses
-    uploads, promotions, or binary registrations for the other platform
-  - Precomputes recent daily metrics in the background, batches concurrent
-    metric writes, and isolates metric reads on a dedicated connection pool so
-    high-volume deployments stay responsive
-  - Adds failure subtypes (`failure_subtypes`) to release and deployment
-    metrics, server health verdicts on the status endpoint, and
-    `GET /v1/teams/:teamId/access`
-  - Runs migrations `0024` through `0033` and updates the base image to
-    Node.js 22.23.5 with patched Fastify, `fflate`, and `react-router`
-- **CLI [0.12.0](/docs/releases/cli#v0-12-0)**
-  - Builds Hermes releases with the store build's flags so first-OTA patches
-    from a registered embedded bundle stay small
-  - Adds `cmpatch team access`, `cmpatch role list`, `cmpatch server auth`,
-    `cmpatch logout --all`, `cmpatch app list --all-frameworks`, and
-    `release rollback --dry-run` (most require server 0.12.0)
-  - Reports server and stored-credential errors as `{ "error": ... }` JSON
-    whenever output is JSON, including piped stdout
-- **React Native SDK [0.9.0](/docs/releases/react-native#v0-9-0)**
-  - Breaking: `sync()` now resolves to `{ status, failure }` instead of a
-    status string, so release builds can inspect why a sync failed.
-    `Patch.wrap()` adds `onSyncComplete`
-  - Adds a per-call `deploymentKey` option to `sync()`, `wrap()`, and
-    `checkForUpdate()` to switch deployments at runtime
-  - Requests the first OTA update as a diff from the store build's embedded
-    bundle when registered on server 0.12.0 or later
-  - Records build time at build and skips releases published before the
-    installed binary was built. Requires server 0.12.0
-- **Capacitor SDK [0.2.0](/docs/releases/capacitor-sdk#v0-2-0)**
-  - Writes a build record with the embedded web bundle hash and build time
-    during `npx cap sync`
-  - Requests the first OTA update as a diff from the embedded web bundle when
-    registered on server 0.12.0 or later
-  - Adds a per-call `deploymentKey` option to `start()`, `sync()`, and
-    `checkForUpdate()` to switch deployments at runtime
-- **CLI for Capacitor [0.5.0](/docs/releases/capacitor-cli#v0-5-0)**
-  - Adds `cmpatch-capacitor binary register`, `list`, and `remove`, plus
-    build-record checks in `doctor`. Requires server 0.12.0 and Capacitor SDK
-    0.2.0
-  - Adds `release rollback --dry-run` to preview rollback targets and reports
-    server and stored-credential errors as `{ "error": ... }` JSON whenever
-    output is JSON
+Server [0.12.0](/docs/releases/server#v0-12-0), CLI [0.12.0](/docs/releases/cli#v0-12-0),
+React Native SDK [0.9.0](/docs/releases/react-native#v0-9-0), Capacitor SDK
+[0.2.0](/docs/releases/capacitor-sdk#v0-2-0), and Capacitor CLI
+[0.5.0](/docs/releases/capacitor-cli#v0-5-0).
+
+#### Auto-disable a release based on a crash threshold
+
+A deployment can turn a release off after enough crash rollbacks, or only
+send a warning. It stays off until you set a threshold. Requires server 0.12.0.
+
+```bash
+cmpatch deployment setting --app MyApp-iOS --deployment Production \
+  --auto-disable=true --auto-disable-disable-threshold=0.5
+```
+
+Only crash rollbacks count. Network errors do not. The warning threshold
+sends one `release.health_alert` webhook. The disable threshold turns the
+release off. The release page shows the rate and the report count.
+
+See [Auto-disable a bad release](/docs/using-patch/production-control#auto-disable-a-bad-release).
+
+#### Send the first update as a patch of the store build
+
+Register a store build, and the first OTA update for that binary is a patch
+from the embedded bundle instead of a full download. Requires server 0.12.0.
+React Native needs SDK 0.9.0. Capacitor needs SDK 0.2.0, which writes the
+embedded bundle hash during `npx cap sync`.
+
+```bash
+cmpatch binary register --artifact build/MyApp.ipa --yes
+```
+
+`cmpatch-capacitor binary register` reads the same kind of artifact for a
+Capacitor app. `cmpatch` builds a Hermes release with the store build's flags,
+so that first patch stays small. A release warns when no store build is
+registered for the target version.
+
+See [Register each store build](/docs/using-patch/fingerprinting#register-each-store-build).
+
+#### Leave a newer store build on the bundle it shipped with
+
+The React Native SDK records when the binary was built and skips an OTA
+release published before that. A newer store build does not download or boot
+an older release, including when it is outside a partial rollout. Requires
+server 0.12.0.
+
+#### Read why a bundle install failed
+
+`sync()` in the React Native SDK resolves to `{ status, failure }` instead of
+a status string. Code that compared the result to a string reads `status`
+instead.
+
+```tsx
+const { status, failure } = await sync();
+```
+
+When `status` is `"error"`, `failure` is `{ code, message }`. Otherwise
+`failure` is null. `Patch.wrap()` calls `onSyncComplete` with the same result.
+
+See [Why a sync failed](/docs/setup/checking-for-updates#why-a-sync-failed).
+
+#### Ask Slack for a release digest
+
+Connect a Slack app and `/patch` posts the team's latest releases and
+metrics. Requires server 0.12.0.
+
+```bash
+cmpatch slack connect
+```
+
+Admins and owners manage the connection from the dashboard or with
+`cmpatch slack`.
+
+See [Slack](/docs/reference/cli-reference#slack).
+
+#### Also in this release
+
+- `sync()`, `Patch.wrap()`, and `checkForUpdate()` take a `deploymentKey` for
+  that call, and a package downloaded for one key does not install under
+  another.
+- `cmpatch app setting --platform` records an app as iOS or Android, and a
+  release, promotion, or binary registration for the other platform is
+  refused (requires server 0.12.0).
+- `cmpatch` and `cmpatch-capacitor` report server errors and rejected stored
+  credentials as JSON when output is JSON, including a pipe.
+- `cmpatch team access`, `role list`, `server auth`, `logout --all`, and
+  `app list --all-frameworks` read the team, the session, and every app.
+- `release rollback --dry-run` on both CLIs prints the target and does not
+  change it. Requires server 0.12.0.
+- `cmpatch release metrics` prints a failure subtype breakdown. Requires
+  server 0.12.0.
+- Passing `--release-notes ""` clears release notes on `release patch` and
+  `release promote`.
+- Set `PUBLIC_API_URL` when the CLI and SDKs reach the API on a different
+  origin from the dashboard.
 
 ### 19th November 2026
 
-- **Server [0.11.0](/docs/releases/server#v0-11-0)**
-  - Adds webhooks: the server sends a signed `POST` to your URL when a release
-    goes live, changes, or fails. Manage them on the dashboard or with
-    `cmpatch webhook`
-  - `POST /v1/teams` accepts an `owner`, also from an API token
-- **CLI [0.11.0](/docs/releases/cli#v0-11-0)**
-  - Adds `cmpatch fingerprint --artifact`, which prints the fingerprint,
-    bundle hash, and binary version of an `.ipa`, `.xcarchive`, `.apk`, or
-    `.aab`
-  - Prints a notice when a newer `cmpatch` is on npm.
-    `CMPATCH_NO_UPDATE_CHECK=1` turns it off
-- **React Native SDK [0.8.0](/docs/releases/react-native#v0-8-0)**
-  - Records the native fingerprint and bundle hash in every build. After
-    upgrading, run `cmpatch wire` again and ship a new binary version
-- **CLI for Capacitor [0.4.0](/docs/releases/capacitor-cli#v0-4-0)**
-  - Prints a notice when a newer `cmpatch-capacitor` is on npm.
-    `CMPATCH_NO_UPDATE_CHECK=1` turns it off
+Server [0.11.0](/docs/releases/server#v0-11-0), CLI [0.11.0](/docs/releases/cli#v0-11-0),
+React Native SDK [0.8.0](/docs/releases/react-native#v0-8-0), and Capacitor CLI
+[0.4.0](/docs/releases/capacitor-cli#v0-4-0).
+
+#### Receive release notifications via webhook
+
+Register a URL and the server sends a signed `POST` when a release goes live,
+changes, or fails. Requires server 0.11.0.
+
+```bash
+cmpatch webhook create --url https://example.com/hooks/patch
+```
+
+The signature follows [Standard Webhooks](https://www.standardwebhooks.com/).
+A failed delivery retries for about a day. The URL has to be public `https`,
+unless the self-hosted server sets `WEBHOOK_ALLOW_PRIVATE_TARGETS=true`.
+Creating or rotating a webhook needs a browser login. Admins and owners
+manage them on the **Webhooks** page or with `cmpatch webhook`.
+
+See [Webhooks](/docs/using-patch/webhooks).
+
+#### Carry the next store build's fingerprint in the app
+
+React Native SDK 0.8.0 records the native fingerprint and the embedded bundle
+hash at build time. Installing the package does not change the native
+project. Update `cmpatch` to 0.11.0, run `cmpatch wire` again in a bare
+project (or `npx expo prebuild` in an Expo project), and ship a new binary
+version. The fingerprint engine changes, so a release to a binary version
+that already has one is blocked as a mismatch.
+
+See the [upgrade steps](/docs/releases/react-native#v0-8-0-upgrade).
+
+#### Also in this release
+
+- `cmpatch fingerprint --artifact` prints the fingerprint, embedded bundle
+  hash, and binary version of an `.ipa`, `.xcarchive`, `.apk`, or `.aab`,
+  with no checkout or login.
+- `cmpatch` and `cmpatch-capacitor` print a one-line notice on a terminal
+  when a newer package is on npm. `CMPATCH_NO_UPDATE_CHECK=1` turns it off.
+  The check does not run in CI, when output is piped, or with `--format json`.
+- `POST /v1/teams` accepts an `owner` and invites that person, including from
+  an API token. A server older than 0.11.0 ignores the field.
 
 ### 17th November 2026
 
-- **Server [0.10.0](/docs/releases/server#v0-10-0)**
-  - API tokens can no longer grant access. Creating tokens, adding or
-    inviting members, changing roles, and transferring apps need a browser
-    sign-in (breaking for CI that does these with a token)
-  - `selfhost install` and `upgrade` pull a published x86 and ARM server
-    image instead of building on your server. Update `cmpatch` before you
-    upgrade
-  - Adds sign out everywhere: the dashboard ends every session and deletes
-    every API token on your account. Sign-ins last at most 90 days
-  - Adds service account token rotation, from the Members page or with
-    `cmpatch member rotate-token`
-- **CLI [0.10.0](/docs/releases/cli#v0-10-0)**
-  - `selfhost upgrade` shows its plan and asks before it runs, so scripts
-    need `--yes` (breaking for scripts). It refuses a database newer than
-    the release before anything changes
-- **React Native SDK [0.7.0](/docs/releases/react-native#v0-7-0)**
-  - Adds SwiftPM mode: the package ships a `Package.swift`, so apps on
-    React Native 0.88 or later can link the SDK as a Swift package instead
-    of a pod. `cmpatch wire` in CLI 0.10.0 sets them up without
-    `pod install`
-  - Fixes an Android crash with a missing `ExpoApplication` error when an
-    update is applied on Expo SDK 58
-- **CLI for Capacitor [0.3.1](/docs/releases/capacitor-cli#v0-3-1)**
-  - `deployment timeseries` prints the range's totals and success rate.
-    Requires server 0.10.0
+Server [0.10.0](/docs/releases/server#v0-10-0), CLI [0.10.0](/docs/releases/cli#v0-10-0),
+React Native SDK [0.7.0](/docs/releases/react-native#v0-7-0), and Capacitor CLI
+[0.3.1](/docs/releases/capacitor-cli#v0-3-1).
+
+#### Stop an API token from granting access
+
+An API token can no longer create tokens, add or invite members, change
+roles, provision or rotate a service account, or transfer an app. Those need
+a browser sign-in. A token still manages apps, deployments, and releases, and
+it can still remove members, invitations, and tokens. Access already granted
+stays until you remove it.
+
+`cmpatch-capacitor token create` has the same limit. The CLI tells you to
+drop the token and run `login`.
+
+See [API tokens](/docs/using-patch/security#api-tokens-ci-and-automation).
+
+#### See the upgrade plan before it changes the server
+
+`cmpatch selfhost upgrade` prints its plan and asks before it runs. A script
+or any run that cannot ask needs `--yes`. Before it asks, it refuses a
+database that has applied a migration this release does not know.
+
+#### Also in this release
+
+- `cmpatch selfhost install` and `selfhost upgrade` pull the published server
+  image for x86 and ARM instead of building it on the server.
+- A sign-in ends 90 days after the provider login, and the API tokens page
+  can end every session on the account and delete every API token.
+- `cmpatch member rotate-token` prints a new token once and stops the old one
+  immediately, so update the CI secret that held it (requires server 0.10.0
+  and a browser login).
+- The React Native SDK ships a `Package.swift`, and `cmpatch wire` skips
+  CocoaPods when an app on React Native 0.88 or later links the SDK as a
+  Swift package.
+- `cmpatch deployment timeseries` and `cmpatch-capacitor deployment timeseries`
+  print the range totals and the success rate under the table. Requires
+  server 0.10.0. Output against an older server is unchanged.
+- `cmpatch selfhost install --ngrok` on an ephemeral address stops and asks
+  for the account's dev domain (`--ngrok-domain`).
+- Applying an update on Expo SDK 58 no longer crashes Android with a missing
+  `ExpoApplication` error.
+
+#### Upgrading a self-hosted server
+
+Update `cmpatch` to 0.10.0 before you upgrade. An older CLI leaves the server
+checkout on the default branch, and this upgrade refuses that checkout
+without changing anything. The server has to reach `ghcr.io` to pull the
+image.
+
+A sign-in older than 90 days fails at the next refresh. Sign in again.
+
+See [Upgrades](/docs/setup/ongoing-maintenance#upgrades).
 
 ### 3rd November 2026
 
-- **Server [0.9.0](/docs/releases/server#v0-9-0)**
-  - Adds a daily usage report: anonymous aggregate counts go to Codemagic
-    for public statistics only, never the licence MAU limit. On by default;
-    `SERVER_TELEMETRY=false` turns it off
-  - Fixes `SERVER_UPDATE_CHECK=false` in `.env.selfhost`, which Compose
-    ignored. It now disables the GitHub release lookup
-- **CLI [0.9.0](/docs/releases/cli#v0-9-0)**
-  - `selfhost install --database-url` installs against a Postgres you
-    already run, for backups and point-in-time recovery. It checks
-    connectivity from the server before writing anything
-  - `release promote` picks deployments from a list. It and
-    `release-react` ask for the rollout percentage instead of silently
-    using 100%
+Server [0.9.0](/docs/releases/server#v0-9-0) and CLI [0.9.0](/docs/releases/cli#v0-9-0).
+
+#### Use a Postgres database you already run
+
+On a first install, the wizard can point at a Postgres you run, for backups
+and point-in-time recovery. The default is still the bundled database. The
+wizard checks from the server that the user can connect and create tables.
+The choice is fixed once `.env.selfhost` is written.
+
+```bash
+cmpatch selfhost install --database-url "postgres://USER:PASSWORD@db.example:5432/patch?sslmode=require"
+```
+
+The string has to end in `sslmode=require`.
+
+See [Run the installer](/docs/install#run-the-installer).
+
+#### Also in this release
+
+- On a terminal, `release promote` and `release-react` ask for the rollout
+  percentage, and Enter keeps 100.
+- The server sends anonymous aggregate counts to Codemagic once a day unless
+  `SERVER_TELEMETRY=false` or `DO_NOT_TRACK=1` is set, or the install used
+  `--no-telemetry`.
+- `SERVER_UPDATE_CHECK=false` in `.env.selfhost` now turns off the GitHub
+  release lookup. Compose used to drop that line.
 
 ### 28th October 2026
 
-- **Server [0.8.0](/docs/releases/server#v0-8-0)**
-  - Keeps raw events 8 days, then folds them into daily totals kept
-    indefinitely, so Postgres grows slower and charts stay accurate. The
-    upgrade builds a metrics index first; ingest waits for it
-- **CLI [0.8.0](/docs/releases/cli#v0-8-0)**
-  - Adds `selfhost install --fly`, which deploys Patch on Fly.io with
-    Tigris storage, without a VPS, DNS, or certificates. `upgrade`,
-    `backup`, and `restore` work on that install
-  - Adds `selfhost install --ngrok`, which runs the stack on this machine
-    behind an ngrok address, for trying Patch on a real device without a
-    domain
-- **React Native SDK [0.6.0](/docs/releases/react-native#v0-6-0)**
-  - Adds Jest and Vitest fakes (`/jest`, `/vitest`) for running suites in
-    CI without a native binary
-  - Android background boots no longer count as launches toward crash
-    rollback
-  - Lowers the default launch attempts before rollback from 3 to 2
-- **Capacitor SDK [0.1.2](/docs/releases/capacitor-sdk#v0-1-2)**
-  - Lowers the default launch attempts before rollback from 3 to 2
-- **CLI for Capacitor [0.3.0](/docs/releases/capacitor-cli#v0-3-0)**
-  - `token revoke` confirms before it runs, unless `--yes` (breaking for
-    scripts)
-  - Adds deployment timeseries and failure drill-down, matching the
-    dashboard
+Server [0.8.0](/docs/releases/server#v0-8-0), CLI [0.8.0](/docs/releases/cli#v0-8-0),
+React Native SDK [0.6.0](/docs/releases/react-native#v0-6-0), Capacitor SDK
+[0.1.2](/docs/releases/capacitor-sdk#v0-1-2), and Capacitor CLI
+[0.3.0](/docs/releases/capacitor-cli#v0-3-0).
+
+#### Run Patch on Fly.io
+
+`cmpatch selfhost install --fly` deploys Patch on Fly.io with Tigris storage,
+from this machine, without a VPS, DNS records, or certificates. It can create
+Postgres or use a database you run. `selfhost upgrade`, `backup`, and
+`restore` work on that install.
+
+```bash
+cmpatch selfhost install --fly
+```
+
+See [Install on Fly.io](/docs/install#fly).
+
+#### Reach a phone from your local stack
+
+`cmpatch selfhost install --ngrok` runs the stack on this machine, at your
+ngrok `https://` address, so a real device can try Patch without a domain or
+open ports. Apps keep the address they were built with.
+
+```bash
+cmpatch selfhost install --ngrok
+```
+
+See [Reach a real phone with ngrok](/docs/local-quickstart#ngrok).
+
+#### Keep a background launch from spending a rollback attempt
+
+On Android, a process the OS starts in the background still boots a pending
+package, and it does not spend a launch attempt unless someone opens the app
+in that process. A package that crashes only in the background is not rolled
+back by the budget.
+
+#### Choose how soon a broken update rolls back
+
+The default launch budget is 2 on Android and iOS, for the React Native SDK
+and the Capacitor SDK. A broken package rolls back on its third launch. Set
+the value explicitly to keep 3.
+
+#### Confirm before revoking a Capacitor token
+
+`cmpatch-capacitor token revoke` shows the token and asks before it revokes
+it. Anything still using the token, such as CI, stops working once it is
+revoked. A run that cannot ask exits 2. Add `--yes` in a script.
+
+#### Also in this release
+
+- The React Native SDK ships a Jest and Vitest fake so a suite can run the
+  SDK and set OTA states without a native binary.
+- Raw metric events stay for 8 days, so the per-event failure list covers
+  those days only while charts keep the daily totals.
+- `cmpatch-capacitor deployment timeseries` and the failure commands match
+  `cmpatch`, including the binary version filter on `release list`.
+- Android release builds no longer strip the `CodemagicPatch` strings that
+  the app needs to find updates. The Capacitor SDK keeps its `strings.xml`
+  overrides the same way.
+- Two `cmpatch` or `cmpatch-capacitor` runs that share a login no longer
+  sign each other out when they refresh an expired token at the same time.
+
+#### Upgrading a self-hosted server
+
+The upgrade builds a metrics index before it folds history, and ingest waits
+for that index. On a large history this takes a while. Reads keep working.
+
+An older server reads raw events only, so days already folded disappear from
+its charts. Roll back by restoring the pre-upgrade backup.
+
+See [Upgrades](/docs/setup/ongoing-maintenance#upgrades).
 
 ### 19th October 2026
 
-- **Server [0.7.0](/docs/releases/server#v0-7-0)**
-  - Deployment and release pages fetch only the selected chart range
-    instead of all four
-  - Migration `0018` drops an unused column, so an older image after the
-    upgrade breaks metrics ingest. Do not roll back the image alone;
-    restore the pre-upgrade backup instead
-- **CLI [0.7.0](/docs/releases/cli#v0-7-0)**
-  - `member remove`, `member update`, `member invite-revoke`, and
-    `token revoke` ask before changing access, unless `--yes` (breaking for
-    scripts)
-  - Adds `server status`, `team list` / `show`, and `app transfer`
-  - Adds deployment timeseries and failure drill-down
-- **React Native SDK [0.5.1](/docs/releases/react-native#v0-5-1)**
-  - Supports React Native 0.88 and Expo SDK 58
-  - Metrics uploads that hang no longer block update checks, downloads, or
-    other SDK calls
-- **Capacitor SDK [0.1.1](/docs/releases/capacitor-sdk#v0-1-1)**
-  - Metrics uploads that hang no longer block plugin calls or update
-    downloads
-- **CLI for Capacitor [0.2.0](/docs/releases/capacitor-cli#v0-2-0)**
-  - Stdout is JSON when piped (breaking for scripts that read text)
-  - Adds `cmpatch-capacitor doctor`, which checks the SDK setup
+Server [0.7.0](/docs/releases/server#v0-7-0), CLI [0.7.0](/docs/releases/cli#v0-7-0),
+React Native SDK [0.5.1](/docs/releases/react-native#v0-5-1), Capacitor SDK
+[0.1.1](/docs/releases/capacitor-sdk#v0-1-1), and Capacitor CLI
+[0.2.0](/docs/releases/capacitor-cli#v0-2-0).
+
+#### Confirm before you change someone's access
+
+`cmpatch member remove`, `member update`, `member invite-revoke`, and
+`token revoke` show the change and ask before they run. A run that cannot
+ask exits 2. Add `--yes` in a script.
+
+#### Read JSON when you pipe the Capacitor CLI
+
+`cmpatch-capacitor` prints JSON when stdout is piped or redirected. A
+terminal still prints text. A script that reads the text from a pipe passes
+`--format text`.
+
+#### Also in this release
+
+- `cmpatch app transfer` moves an app and its deployments to another team you
+  belong to, and it asks unless you pass `--yes`.
+- `cmpatch deployment timeseries` prints a deployment's counters per day, and
+  `deployment failures` and `release failures` list the codes and messages
+  under a reason.
+- The React Native SDK supports React Native 0.88 and Expo SDK 58, on Android
+  and iOS, with the New Architecture.
+- A slow metrics upload no longer holds up update checks or downloads, in
+  the React Native SDK or the Capacitor SDK.
+- `cmpatch-capacitor doctor` checks sign-in, the server, deployment keys, and
+  the native project, and exits 1 when a check fails.
+- `cmpatch server status` prints the server's own view of its database,
+  storage, disk, download URL, and version, the same checks as the **Status**
+  page.
+- `cmpatch team list` and `team show` print the teams you can see.
+  `cmpatch-capacitor` has the same two commands.
+- Deployment and release pages load the chart range you selected, instead of
+  all four ranges at once.
+
+#### Upgrading a self-hosted server
+
+An older server still writes a column this upgrade removes, so metrics ingest
+fails if you only switch the image back. Roll back by restoring the
+pre-upgrade backup.
+
+See [Upgrades](/docs/setup/ongoing-maintenance#upgrades).
 
 ### 6th October 2026
 
-- **Capacitor SDK [0.1.0](/docs/releases/capacitor-sdk#v0-1-0)**
-  - First published version: OTA web-asset updates for Capacitor and
-    Ionic, on the same protocol and server as the React Native SDK
-- **CLI for Capacitor [0.1.0](/docs/releases/capacitor-cli#v0-1-0)**
-  - First published version: `cmpatch-capacitor` publishes and manages
-    Capacitor releases. Requires server 0.6.0
-- **Server [0.6.0](/docs/releases/server#v0-6-0)**
-  - Stores each app's framework and shows the matching release commands
-    for Capacitor or React Native
-  - Adds a binary version filter for adoption charts and release history,
-    by one version or group
-- **CLI [0.6.0](/docs/releases/cli#v0-6-0)**
-  - App lists, pickers, `init`, and `doctor` hide Capacitor apps, so
-    `cmpatch` covers React Native only. Manage Capacitor apps with
-    `cmpatch-capacitor`
+Capacitor SDK [0.1.0](/docs/releases/capacitor-sdk#v0-1-0), Capacitor CLI
+[0.1.0](/docs/releases/capacitor-cli#v0-1-0), Server
+[0.6.0](/docs/releases/server#v0-6-0), and CLI
+[0.6.0](/docs/releases/cli#v0-6-0).
+
+#### Ship web updates for a Capacitor app
+
+The Capacitor SDK applies an over-the-air update to the web assets of a
+Capacitor or Ionic app, on the same server as React Native. `cmpatch-capacitor`
+publishes those assets. It does not need `cmpatch` installed. Requires server
+0.6.0. Flags may still change before 1.0.
+
+```bash
+cmpatch-capacitor release create --bundle-path www \
+  --app MyApp-Android --deployment Staging \
+  --target-binary-version 1.4.0 --yes
+```
+
+The bundle needs `index.html` at its top level. There is no native
+fingerprint. `--target-binary-version` ties the release to a native build.
+The dashboard shows this command for a Capacitor app. `cmpatch` lists React
+Native apps only. Manage Capacitor apps with `cmpatch-capacitor`.
+
+See [Native setup for Capacitor](/docs/setup/native-setup-capacitor).
+
+#### Also in this release
+
+- The deployment page **Binary version** menu filters adoption and release
+  history to one version, or to a group such as `1.x`.
 
 ### 2nd October 2026
 
-- **Server [0.5.1](/docs/releases/server#v0-5-1)**
-  - Bundled object storage switches from MinIO to PGSTY Silo, because the
-    old MinIO images are gone
+Server [0.5.1](/docs/releases/server#v0-5-1).
+
+#### Also in this release
+
+- The bundled object store is PGSTY Silo, because the MinIO images this stack
+  used to pull are no longer published, and existing storage volumes stay
+  compatible.
+- A backup restarts the server only. It no longer recreates object storage
+  or the database before you confirm.
 
 {/* Preserve links to headings on the former single-page release notes. */}
 
 ### 23rd September 2026 {#version-050}
 
-- <span id="cli-050" /><span id="wire-the-sdk-with-one-command" /><span id="gitlab-and-bitbucket-in-the-self-host-wizard" />**CLI [0.5.0](/docs/releases/cli#v0-5-0)**
-  - Adds `cmpatch wire`, which installs and configures the SDK in one
-    command
-  - The self-host wizard offers GitLab and Bitbucket sign-in alongside
-    GitHub
-  - `release-react` supports React Native 0.87
-- <span id="react-native-sdk-050" /><span id="integrate-with-patchwrap" /><span id="configure-the-rollback-launch-budget" />**React Native SDK [0.5.0](/docs/releases/react-native#v0-5-0)**
-  - Adds `Patch.wrap(App)` as the integration entry point
-  - Makes the number of launch attempts before crash rollback
-    configurable
-  - Renames the lifecycle events to `Ready` and `Applied`. Requires server
-    0.5.0; upgrade the server before shipping an app build with this SDK
-- <span id="server-and-dashboard-050" /><span id="gitlab-sign-in" /><span id="find-your-way-around-the-dashboard" />**Server [0.5.0](/docs/releases/server#v0-5-0)**
-  - Adds GitLab sign-in for operators
-  - Adds adoption charts that show how releases spread across devices
-  - Migration `0016` rebuilds a metrics index, so the upgrade can take a
-    while on a large history
+CLI [0.5.0](/docs/releases/cli#v0-5-0), React Native SDK
+[0.5.0](/docs/releases/react-native#v0-5-0), and Server
+[0.5.0](/docs/releases/server#v0-5-0).
+
+<span id="cli-050" />
+<span id="wire-the-sdk-with-one-command" />
+
+#### Wire the SDK in one command
+
+`cmpatch wire` installs the SDK and configures it: deployment key, server
+URLs, native hooks, and `Patch.wrap` around the root component. `cmpatch init`
+runs it. Pass `--skip-wire` to connect the app and stop there.
+
+```bash
+cmpatch wire --dry-run --diff
+```
+
+Wiring does not run while CodePush or `expo-updates` is still in the project.
+
+See [Native setup](/docs/setup/native-setup#install-the-sdk).
+
+<span id="gitlab-and-bitbucket-in-the-self-host-wizard" />
+
+#### Offer GitLab and Bitbucket when you install
+
+`cmpatch selfhost install` can set up GitHub, GitLab, or Bitbucket Cloud
+sign-in. For a self-managed GitLab, pass its address.
+
+```bash
+cmpatch selfhost install --gitlab-oauth-base-url https://gitlab.example.com
+```
+
+<span id="react-native-sdk-050" />
+<span id="integrate-with-patchwrap" />
+
+#### Let the app render while the first check runs
+
+`Patch.wrap` runs an update check after the root component mounts. The app
+renders without waiting for that check.
+
+```tsx
+import * as Patch from "@codemagic/react-native-patch";
+
+export default Patch.wrap(App);
+```
+
+Pass `checkFrequency: CheckFrequency.ON_APP_RESUME` to check again when the
+app returns to the foreground. If startup has to finish an async step first,
+call `sync()` after that step instead.
+
+See [SDK reference](/docs/reference/sdk-reference#wraproot-options).
+
+#### Report an update as ready, then applied
+
+The SDK reports `Ready` when an update is prepared for the next launch, and
+`Applied` when that update is running. Those names replace `Installed` and
+`Success`. Requires server 0.5.0. Upgrade the server before you ship an app
+build with this SDK. An older server drops the events.
+
+#### Also in this release
+
+<span id="configure-the-rollback-launch-budget" />
+
+- `CodemagicPatchMaxLaunchAttempts` sets how many launches a pending update
+  may make before rollback, and the default stays 3.
+
+<span id="server-and-dashboard-050" />
+<span id="gitlab-sign-in" />
+
+- A self-hosted server accepts GitLab sign-in, on gitlab.com or a
+  self-managed instance when `GITLAB_OAUTH_BASE_URL` is set.
+
+<span id="find-your-way-around-the-dashboard" />
+
+- The dashboard command palette (⌘K / Ctrl+K) opens apps, releases, and teams,
+  and the deployment page shows how a release spreads across devices.
+- `cmpatch release-react` works on React Native 0.87.
+
+#### Upgrading a self-hosted server
+
+The upgrade rebuilds a metrics index while holding a lock on that table. On a
+large history it takes longer. Reads and writes to that table wait.
+
+See [Upgrades](/docs/setup/ongoing-maintenance#upgrades).
 
 ### 14th September 2026 {#version-040}
 
-- <span id="cli-040" /><span id="try-an-ota-update-with-a-guided-demo" /><span id="diagnose-setup-before-your-first-release" /><span id="configure-external-storage-and-dns-from-the-wizard" />**CLI [0.4.0](/docs/releases/cli#v0-4-0)**
-  - Adds `cmpatch demo`, which runs an OTA update on a simulator before you
-    wire your own app
-  - Adds `cmpatch doctor`, which validates the SDK integration before the
-    first release
-  - The install wizard sets up R2, S3, GCS, and DNS
-- <span id="react-native-sdk-040" /><span id="know-when-an-update-is-ready-to-activate" />**React Native SDK [0.4.0](/docs/releases/react-native#v0-4-0)**
-  - Adds `isNextVersionReady()`, which reports whether the next version can
-    activate
-  - Embedded revert honors the install mode you configured
-- <span id="server-and-dashboard-040" />**Server [0.4.0](/docs/releases/server#v0-4-0)**
-  - Adds `S3_INTERNAL_BUCKET`, a private upload bucket the public never
-    sees
-  - Allows a localhost install over HTTP without TLS, for local trials
+CLI [0.4.0](/docs/releases/cli#v0-4-0), React Native SDK
+[0.4.0](/docs/releases/react-native#v0-4-0), and Server
+[0.4.0](/docs/releases/server#v0-4-0).
+
+<span id="cli-040" />
+<span id="try-an-ota-update-with-a-guided-demo" />
+
+#### Try an update before you integrate Patch
+
+With the local evaluation stack running, `cmpatch demo` publishes a fix to a
+bundled demo app on a simulator or emulator. You do not wire your own app.
+
+```bash
+cmpatch demo
+```
+
+<span id="configure-external-storage-and-dns-from-the-wizard" />
+
+#### Point a new install at R2, S3, GCS, and DNS
+
+`cmpatch selfhost install` can use Cloudflare R2, Amazon S3, or Google Cloud
+Storage, and it can set up DNS through Cloudflare or Domain Connect. It
+verifies a public download and that private objects stay private. This
+applies to a new install. It does not move storage you already have.
+
+#### Also in this release
+
+<span id="diagnose-setup-before-your-first-release" />
+
+- `cmpatch doctor` checks the React Native or Expo integration on iOS and
+  Android, including native config, sign-in, and the deployment.
+
+<span id="react-native-sdk-040" />
+<span id="know-when-an-update-is-ready-to-activate" />
+
+- `isNextVersionReady()` reports that a different package is installed and
+  waiting for the next reload.
+
+<span id="server-and-dashboard-040" />
+
+- Set `S3_INTERNAL_BUCKET` to a private bucket for uploads and worker
+  artifacts, and leave it unset to keep a single bucket.
+- Returning to the embedded bundle follows the install mode you configured.
+- `scripts/selfhost/install.sh --allow-http` runs a localhost trial over
+  HTTP, without TLS. Ports bind to loopback. OAuth setup is still required.
 
 ### 7th September 2026 {#version-030}
 
-- <span id="self-host-install-wizard" /><span id="improved-cli-setup-for-local-eval" />**CLI [0.3.0](/docs/releases/cli#v0-3-0)**
-  - Adds the `cmpatch selfhost install` wizard for production installs
-  - `cmpatch selfhost local-eval` starts the local evaluation stack from
-    the CLI alone, without cloning the repo
-- **React Native SDK [0.3.0](/docs/releases/react-native#v0-3-0)**
-  - Rolls back a bad update after three failed launches
-  - Adds diagnostic details to install failures
-- <span id="cloudfront-in-front-of-storage" /><span id="drill-into-why-installs-failed" /><span id="successful-installs-stop-counting-as-failures" /><span id="server-status-in-the-dashboard" />**Server [0.3.0](/docs/releases/server#v0-3-0)**
-  - Supports CloudFront in front of object storage
-  - The dashboard shows why installs failed
-  - A later successful install clears the failure count
-  - After upgrading behind Cloudflare, remove the old `.json` Cache Rule;
-    see the [server notes](/docs/releases/server#v0-3-0)
+CLI [0.3.0](/docs/releases/cli#v0-3-0), React Native SDK
+[0.3.0](/docs/releases/react-native#v0-3-0), and Server
+[0.3.0](/docs/releases/server#v0-3-0).
+
+<span id="self-host-install-wizard" />
+
+#### Install a production server from your machine
+
+`cmpatch selfhost install` pairs with a host over SSH, checks it, and can
+install Docker and Git after you agree. It then sets up domains, DNS, GitHub
+sign-in, and optional Cloudflare or CloudFront. The same CLI runs backup,
+restore, and upgrade.
+
+```bash
+cmpatch selfhost install
+```
+
+If you have no server URL yet, `cmpatch init` offers to run the install, then
+continues with sign-in and app creation.
+
+See [Install](/docs/install).
+
+<span id="improved-cli-setup-for-local-eval" />
+
+#### Start the local stack without cloning the repo
+
+`cmpatch selfhost local-eval` keeps its own copy of the evaluation stack and
+updates it on later runs. If Docker is missing, it asks before installing or
+starting it.
+
+```bash
+cmpatch selfhost local-eval
+```
+
+See [Local quickstart](/docs/local-quickstart).
+
+<span id="drill-into-why-installs-failed" />
+
+#### See the error behind a failed install
+
+A failed install reports the HTTP status, the origin or platform message, and
+on Android 11 or later the previous process exit reason. On the metrics view,
+open a failure reason, then a code, to see those values. Before this, the
+dashboard showed a `network` count only.
+
+See [Analytics and metrics](/docs/using-patch/analytics).
+
+#### Give a pending update three launches
+
+A pending package gets three launches to call `notifyAppReady()` before the
+SDK rolls it back and reports `Failed`.
+
+#### Also in this release
+
+<span id="cloudfront-in-front-of-storage" />
+
+- Devices can fetch artifacts from CloudFront as well as from Cloudflare or
+  the origin, and the install wizard checks the distribution before DNS moves.
+
+<span id="successful-installs-stop-counting-as-failures" />
+
+- Once a device installs a package, its earlier `Failed` events for that
+  package are dropped.
+
+<span id="server-status-in-the-dashboard" />
+
+- The dashboard **Status** page shows API and database health, whether the
+  download URL is reachable, disk use on a bundled install, and the running
+  version next to the latest GitHub release.
+
+#### Upgrading a self-hosted server
+
+If the download host is behind Cloudflare, delete the two-hour Cache Rule for
+`.json` after the upgrade, and remove any `MANIFEST_CACHE_CONTROL` line from
+`.env.selfhost`. That rule stretches a five-minute stale window to two hours.
+See [CDN settings](/docs/reference/cdn#add-cache-rules).
+
+The upgrade also builds indexes on the metrics table and blocks writes there
+while it does. On a large history, allow extra time.
+
+See [Upgrades](/docs/setup/ongoing-maintenance#upgrades).
 
 ### 25th August 2026 {#version-020}
 
-- <span id="interactive-cli" /><span id="fingerprint-mismatch-blocks-the-release" />**CLI [0.2.0](/docs/releases/cli#v0-2-0)**
-  - Prompts for missing flags instead of failing immediately
-  - Asks before publishing on a fingerprint mismatch, when the binary
-    target looks wrong
-- <span id="failure-reasons-on-each-release" /><span id="external-postgres-and-object-storage" />**Server [0.2.0](/docs/releases/server#v0-2-0)**
-  - Adds `block_on_fingerprint_mismatch` on uploads, which refuses
-    mismatched binaries at publish
-  - Adds per-release `failure_reasons` to the metrics API
-  - Supports external Postgres and object storage, outside Compose
+CLI [0.2.0](/docs/releases/cli#v0-2-0) and Server
+[0.2.0](/docs/releases/server#v0-2-0).
+
+<span id="fingerprint-mismatch-blocks-the-release" />
+
+#### Refuse a release for the wrong binary unless you allow it
+
+The CLI compares the release fingerprint with the one already recorded for
+that deployment and binary version. When they differ, it shows both and lets
+you cancel or continue. On server 0.2.0 or later a mismatch creates no
+release unless the client overrides it.
+
+```bash
+cmpatch release-react \
+  --deployment Production \
+  --allow-fingerprint-mismatch \
+  --yes
+```
+
+Pass `--allow-fingerprint-mismatch` in CI only after you have checked the
+target.
+
+See [Fingerprinting](/docs/using-patch/fingerprinting).
+
+<span id="external-postgres-and-object-storage" />
+
+#### Use Postgres and object storage you already run
+
+Compose can use a managed Postgres and an S3-compatible bucket instead of the
+bundled database and object store. The default install still creates the
+bundled stack. The default backup does not copy an external database or
+bucket. Use the provider's backups for those.
+
+See [Infrastructure](/docs/setup/infrastructure).
+
+#### Also in this release
+
+<span id="failure-reasons-on-each-release" />
+
+- Each release breaks `failed` down by category, and `cmpatch release metrics`
+  prints those categories.
+
+<span id="interactive-cli" />
+
+- When a flag is missing, `cmpatch` asks for it, and a script still has to
+  pass the flags.
 
 ### 22nd August 2026
 
-- <span id="see-which-ota-bundle-is-running" />**React Native SDK [0.2.0](/docs/releases/react-native#v0-2-0)**
-  - Adds `getRunningBundleUpdateMetadata()`, which reports the running OTA
-    bundle
+React Native SDK [0.2.0](/docs/releases/react-native#v0-2-0).
+
+#### Also in this release
+
+<span id="see-which-ota-bundle-is-running" />
+
+- `getRunningBundleUpdateMetadata()` returns the label, package hash, and
+  release notes for the OTA release in this process, and returns null on the
+  embedded store binary.

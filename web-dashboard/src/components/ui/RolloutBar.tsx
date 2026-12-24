@@ -1,11 +1,3 @@
-// Rollout percentage bar (release rows). Visual contract: the `.rollout`
-// markup — track + fill (solid blue, solid green at 100%) + the mono numeric
-// label, ported to utility literals. The literals are exported because
-// ReleaseDetailPage and RolloutModal render bespoke track/fill geometry
-// (custom height, slider echo) that a fixed component can't carry.
-// A11y: the track is a `role="progressbar"` carrying aria-valuenow; the
-// visible `%` label is aria-hidden so the value is announced exactly once.
-
 export const ROLLOUT = "flex min-w-[130px] items-center gap-2.5";
 
 export const ROLLOUT_COMPACT =
@@ -19,7 +11,6 @@ export const ROLLOUT_TRACK_COMPACT =
 
 export const ROLLOUT_FILL = "h-full rounded-pill bg-blue";
 
-/** 100%-rollout fill (legacy `.rollout__fill.full`) — swaps to the status green. */
 export const ROLLOUT_FILL_FULL = "h-full rounded-pill bg-green";
 
 export interface RolloutBarProps {

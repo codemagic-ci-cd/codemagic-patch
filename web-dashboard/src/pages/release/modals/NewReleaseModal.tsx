@@ -1,8 +1,3 @@
-// New-release wizard: pick Via CLI or Bundle upload, then follow that path
-// inside one modal. Replaces the separate header upload button + inline CLI
-// builder on the deployment detail page. What the wizard offers depends on the
-// app's framework — see offersBundleUpload.
-
 import { useState } from "react";
 import type { ReactNode } from "react";
 
@@ -32,6 +27,7 @@ function cliBuilderFramework(framework: string): CliBuilderFramework | null {
 
 export interface NewReleaseModalProps {
   open: boolean;
+  phasedStart?: number;
   deploymentId: string;
   deploymentName: string;
   /** The app's framework; an unknown value gets neutral guidance. */
@@ -47,6 +43,7 @@ export interface NewReleaseModalProps {
 
 export function NewReleaseModal({
   open,
+  phasedStart,
   deploymentId,
   deploymentName,
   framework,
@@ -62,6 +59,7 @@ export function NewReleaseModal({
   }
   return (
     <NewReleaseModalContent
+      phasedStart={phasedStart}
       deploymentId={deploymentId}
       deploymentName={deploymentName}
       framework={framework}
@@ -76,6 +74,7 @@ export function NewReleaseModal({
 }
 
 function NewReleaseModalContent({
+  phasedStart,
   deploymentId,
   deploymentName,
   framework,
@@ -92,6 +91,7 @@ function NewReleaseModalContent({
   const [step, setStep] = useState<Step>(canChoose ? "choose" : "cli");
 
   const uploadForm = useUploadArtifactForm({
+    phasedStart,
     deploymentId,
     deploymentName,
     appPlatform,
@@ -196,6 +196,7 @@ function NewReleaseModalContent({
           </p>
         ) : (
           <CliCommandBuilder
+            phasedStart={phasedStart}
             framework={builderFramework}
             serverUrl={serverUrl}
             appName={appName}

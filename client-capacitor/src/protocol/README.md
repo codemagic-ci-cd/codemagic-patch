@@ -28,7 +28,7 @@ more than threading a type guard through code this is meant to be verifiably ide
 | `manifest.ts` | `client/src/manifest.ts` | Ported verbatim |
 | `parser.ts` | `client/src/parser.ts` | Ported verbatim |
 | `runtime.ts` | `client/src/runtime.ts` | Adapted — app state comes from this plugin's own native event, not React Native's `AppState` |
-| `events.ts` | `client/src/events.ts` | Adapted — platform string, SDK version source, native call target |
+| `events.ts` | `client/src/events.ts` | Adapted — platform string (`"capacitor"`), native call target |
 | `failurePayload.ts` | `client/src/failurePayload.ts` | Adapted — native rejection shape (`error.data.*`, not `error.userInfo.*`) |
 | `checkForUpdate.ts` | `client/src/checkForUpdate.ts` | Adapted — unwraps this plugin's object-wrapped native return shapes; records `Failed` on a rejected manifest fetch |
 | `downloadUpdate.ts` | `client/src/downloadUpdate.ts` | Adapted — `CodemagicPatch.addListener()`, not `DeviceEventEmitter` |

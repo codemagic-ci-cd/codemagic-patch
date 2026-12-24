@@ -47,16 +47,18 @@ export type PromptableFlag =
  */
 export class MissingFlagError extends UsageError {
   readonly flag: PromptableFlag;
+  readonly rolloutDefault?: number;
   readonly teams?: ReadonlyArray<{ id: string; name: string }>;
 
   constructor(
     flag: PromptableFlag,
     message: string,
-    options?: { teams?: ReadonlyArray<{ id: string; name: string }> },
+    options?: { rolloutDefault?: number; teams?: ReadonlyArray<{ id: string; name: string }> },
   ) {
     super(message);
     this.name = "MissingFlagError";
     this.flag = flag;
+    this.rolloutDefault = options?.rolloutDefault;
     this.teams = options?.teams;
   }
 }

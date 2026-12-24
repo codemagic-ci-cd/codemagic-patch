@@ -1,18 +1,3 @@
-/**
- * JobQueueAdapter — worker job dispatch abstraction.
- *
- * Determines how `reconcileRelease(jobId)` is invoked. The worker
- * function code is identical across all adapters; only the dispatch
- * mechanism changes.
- *
- * Implementations:
- *   - InProcessJobQueue (MODE=all): calls reconcileRelease() via
- *     setImmediate() in the same process.
- *   - Push-based adapter (MODE=api+worker): enqueues a message to
- *     Cloud Tasks / SQS / Azure Queue, which POSTs to the worker
- *     service's HTTP endpoint.
- */
-
 import type { ReleaseJobId } from "../domain/types";
 
 export interface EnqueueOptions {
@@ -23,10 +8,6 @@ export interface EnqueueOptions {
    */
   delayMs?: number;
 }
-
-// ---------------------------------------------------------------------------
-// Core interface
-// ---------------------------------------------------------------------------
 
 export interface JobQueueAdapter {
   /**

@@ -1,9 +1,3 @@
-/**
- * The process boundary every Fly command shares: finding and running flyctl,
- * the Tigris CLI and git, the organization lookup and the waits. Each run
- * opens one `FlyContext`; nothing here is module state.
- */
-
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -446,18 +440,7 @@ export function noPublishedImageNotice(tag: string): string {
   return `No published server image yet; building on Fly's remote builder from ${tag}.`;
 }
 
-/**
- * What a deploy runs, never under a tag older than the live marker (an
- * upgrade's; an install has none).
- *
- * - `--image`: that image, under `--tag`, else the newest image-install tag
- *   from `git ls-remote`, else the live tag; matching the two is the
- *   operator's call.
- * - `--build-from-source`: a remote build of `--tag` or the newest tag.
- * - Otherwise the newest release's published image. `--tag` naming another
- *   release builds that tag remotely, since only the newest release's image
- *   is resolved; so does the first cycle, before any release has an image.
- */
+/** Never deploy under a tag older than the live marker. */
 export async function chooseServerSource(
   fly: FlyContext,
   input: {

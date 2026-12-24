@@ -36,16 +36,7 @@ export type SetupContext = {
 
 export const suffix = () => randomBytes(4).toString("hex");
 
-/**
- * A setup step that failed. `approved` says whether the user had already
- * approved provisioning when it did: before that point nothing exists in the
- * account and the step can simply be tried again with other credentials;
- * after it, whatever was created is named and kept. `cleanup` revokes the
- * attempt's disposable setup credential; a pre-approval failure hands it to
- * the caller instead of running it, so a credential that was not the cause
- * of the failure survives into the retry, and the caller revokes it when the
- * storage step ends.
- */
+/** After approval the account may contain provisioned resources that need cleanup. */
 export class StorageSetupError extends UsageError {
   constructor(
     message: string,
@@ -196,16 +187,8 @@ export async function approveSetup(
   ctx.signal.throwIfAborted();
 }
 /**
- * Polls `check` until it answers, the cap passes, or — for a stoppable wait —
- * the user presses Ctrl+C.
- *
- * The press is the wait's own: the hook registered here is the innermost
- * one, so it stops this wait and nothing else; the step's shared abort
- * signal, which cancels every request in flight and ends the whole storage
- * step, stays untouched. The press takes effect once the request in flight
- * has answered. A wait that runs inside provisioning, with no correction
- * menu to return to, is not stoppable: the press then reaches the step's own
- * hook and ends the step, as the spinner line says.
+ * A stoppable wait owns Ctrl+C until it finishes, then returns control to the surrounding
+ * phase.
  */
 export async function waitReady<T>(
   ctx: SetupContext,
@@ -245,15 +228,8 @@ export async function waitReady<T>(
   }
 }
 /**
- * The error a provisioning step ends with.
- *
- * The provider's own message is kept whatever kind of error it was — a
- * profile that does not exist, a key file that cannot be read, an expired
- * SSO session — because a generic "the request failed; its outcome may be
- * uncertain" sends the user to the console looking for a request that was
- * never made. Response bodies never reach these messages (`ProviderHttpError`
- * carries a status and a validated code only), so there is no secret to
- * keep out.
+ * Keep provider diagnostics so a local credential failure doesn't look like an uncertain
+ * cloud operation. HTTP errors omit response bodies.
  */
 export function setupFailure(
   ctx: SetupContext,

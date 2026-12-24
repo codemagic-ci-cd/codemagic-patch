@@ -22,12 +22,8 @@ export interface WebhookSendInput {
 export type WebhookSender = (input: WebhookSendInput) => Promise<WebhookSendResult>;
 
 /**
- * One POST. Connects to the addresses that were checked rather than resolving
- * the host again, so the name cannot be re-pointed between the check and the
- * connection; the host name is still what TLS verifies. When the host has
- * several addresses Node tries them in turn, so one that cannot be connected
- * to (a stale AAAA record, say) does not fail the attempt. Redirects are not
- * followed, and the response body is discarded unread.
+ * Connect to the validated addresses to prevent DNS rebinding while preserving hostname
+ * verification for TLS. Never follow redirects.
  */
 export const sendWebhookRequest: WebhookSender = (input) => {
   const timeoutMs = input.timeoutMs ?? WEBHOOK_REQUEST_TIMEOUT_MS;

@@ -2,7 +2,9 @@
 title: 'Verify a test OTA release on device or simulator'
 sidebar_label: Verify a test release
 pagination_label: Verify a test release
-description: Confirm a published update reaches a device or simulator before moving on.
+description: >-
+  Confirm that a published OTA update reaches a device or simulator: publish a
+  change, trigger an update check, and see what to check if nothing updates.
 llmsDescription: 'Device OTA verification loop — native build, publish, confirm SDK pickup.'
 ---
 
@@ -70,7 +72,7 @@ Where the app runs determines which server URLs work. Two common setups:
 You do not need separate guides for each path; the test loop is the same. Only the URLs and how you install the binary differ.
 
 :::tip
-For Staging on a public install, most teams ship an internal or TestFlight build with the **Staging** deployment key embedded, then OTA against `https://updates.example.com`. To test a release with selected users on the Production binary instead, see [Test a release in production with selected users](/docs/using-patch/preparing-for-production#test-with-selected-users).
+For Staging on a public install, most teams ship an internal or TestFlight build with the **Staging** deployment key embedded, then OTA against `https://updates.example.com`. To test a release with selected users on the Production binary instead, see [Switching deployments](/docs/using-patch/switching-deployments).
 :::
 
 ## The test loop
@@ -223,7 +225,7 @@ When QA is satisfied on Staging, follow [Preparing for production](/docs/using-p
 1. [Promote](/docs/using-patch/releasing-updates#step-3-promote-to-production) the release to Production with no rebuild required, or publish a new release directly to Production when ready
 2. Use [Production control](/docs/using-patch/production-control) for rollouts and rollbacks on live users
 
-Production devices must use a native binary built with the **Production** deployment key. By default, Staging updates do not reach them. To test a release with selected users on the store binary at runtime, see [Test a release in production with selected users](/docs/using-patch/preparing-for-production#test-with-selected-users).
+Production devices must use a native binary built with the **Production** deployment key. By default, Staging updates do not reach them. To test a release with selected users on the store binary at runtime, see [Switching deployments](/docs/using-patch/switching-deployments).
 
 ## Related
 

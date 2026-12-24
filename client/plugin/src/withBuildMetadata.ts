@@ -2,11 +2,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { type ConfigPlugin, WarningAggregator, withAppBuildGradle, withXcodeProject } from 'expo/config-plugins';
 
-/**
- * Inserts the "Codemagic Patch build metadata" step (client/specs/build-integration/Spec.md)
- * into the generated native projects. Prebuild only inserts the step; the step
- * computes and writes CodemagicPatchBuild.json during each native build.
- */
+/** Prebuild installs the step. Each native build writes its own CodemagicPatchBuild.json. */
 
 type BuildIntegration = {
   ios: {
@@ -113,12 +109,8 @@ function maskGradle(text: string): string {
 }
 
 /**
- * Returns the app module's build script with the build-metadata line, by the
- * rule `cmpatch wire` follows: a line that applies a script of the SDK package
- * is rewritten where it stands, and a new line goes at the end of the script,
- * which is after every `react { }` block (whose Node.js setting the line
- * reads) and after the React Native plugin is applied. Where wire leaves more
- * than one such line to the developer, prebuild keeps one, at the end.
+ * Replace an existing SDK line in place. Append new or deduplicated lines after the React
+ * Native plugin and its Node configuration.
  */
 function addAndroidBuildMetadataLine(contents: string, language: string): string {
   const { android } = readBuildIntegration();

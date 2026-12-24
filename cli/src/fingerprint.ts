@@ -35,20 +35,8 @@ export type ProjectFingerprintComputer = (
 ) => Promise<NativeFingerprint>;
 
 /**
- * Files Xcode writes into a React Native SwiftPM-mode app on a developer's
- * machine. None of them reaches a CI clone or the npm tarball, so opening or
- * building the app locally must not change the hash
- * (wiki/discussions/FINGERPRINT_DISCUSSION.md has the measurements):
- * - `Package.resolved`, written when Xcode resolves the Swift packages and
- *   gitignored by React Native's SwiftPM setup;
- * - per-user IDE state (`xcuserdata`), written as soon as the project is
- *   opened, both in the app's `.xcodeproj` and in the `.swiftpm/xcode` folder
- *   of every local package Xcode shows, the SDK's package root in
- *   `node_modules` included. The leading `**\/` also matches a hoisted
- *   package reached through `../`.
- * @expo/fingerprint's own `**\/ios/**\/project.xcworkspace` ignore does not
- * reach files below that directory. A `!` line in `.fingerprintignore` puts a
- * file back: those lines are applied after these.
+ * Exclude local SwiftPM artifacts so opening an Xcode project cannot change its fingerprint
+ * relative to CI.
  */
 export const SWIFTPM_FINGERPRINT_IGNORES: readonly string[] = [
   "ios/**/xcshareddata/swiftpm/Package.resolved",

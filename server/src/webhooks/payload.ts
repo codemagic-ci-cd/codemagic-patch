@@ -1,9 +1,6 @@
 import type { TeamId, WebhookEndpointId, WebhookEventType } from "../domain";
 
-/**
- * Event bodies (`server/specs/webhooks-tech-spec.md`, Payload). A body is
- * built once and stored as text, so every attempt sends the same bytes.
- */
+/** Reuse the stored body byte for byte across delivery attempts. */
 
 interface WebhookEnvelope {
   data: Record<string, unknown>;
@@ -54,6 +51,7 @@ export interface ReleaseEventPayloadInput {
   changes: Record<string, { from: unknown; to: unknown }> | null;
   deployment: { id: string; name: string };
   /** Present on `release.disabled` when the server disabled the release. */
+  phasedRollout?: { rate: number; reports: number };
   autoDisable: { reports: number; rate: number } | null;
   /** Present on `release.failed` only. */
   failure: { operation: WebhookFailureOperation; reason: string; stage: string } | null;
@@ -95,6 +93,7 @@ export function buildReleaseEventPayload(input: ReleaseEventPayloadInput): strin
       },
       ...(input.changes ? { changes: input.changes } : {}),
       ...(input.failure ? { failure: input.failure } : {}),
+      ...(input.phasedRollout ? { phased_rollout: input.phasedRollout } : {}),
       ...(input.autoDisable ? { auto_disable: input.autoDisable } : {}),
       requested_by: input.requestedBy === null ? null : { id: input.requestedBy },
     },

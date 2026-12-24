@@ -59,15 +59,7 @@ export class HomePage implements OnInit {
 
   private async refreshRunningUpdate(): Promise<void> {
     this.runningUpdate = await this.patch.runningUpdate();
-    // Capacitor's native plugin bridge resolves its promises outside Angular's zone on
-    // Android (a known Capacitor/Ionic interop gap — see capacitorjs.com/docs/guides/angular's
-    // own NgZone.run() guidance). NgZone.run() alone was verified NOT sufficient here (a
-    // real device test confirmed NgZone.isInAngularZone() still reads false even inside
-    // its callback, likely the documented esbuild/zone.js duplicate-instance bundling
-    // defect — angular/angular-cli#25972 — rather than anything under this app's
-    // control), so this calls detectChanges() directly instead: it walks this
-    // component's view and updates the DOM immediately, independent of whatever zone
-    // the assignment above actually ran in.
+    // Android bridge promises can settle outside Angular's zone. Re-enter it for UI updates.
     this.changeDetectorRef.detectChanges();
   }
 }

@@ -1,8 +1,4 @@
-// What a command is, to the parser, the help text and the runner alike. cmpatch
-// describes its commands three times over (commandSpecs.ts, commandParsers.ts,
-// commandTypes.ts — some 8,000 lines); here one definition per command carries its
-// flags, their help and its behaviour, and help, parsing and dispatch are all read
-// off the same list (registry.ts), so none of them can name a flag the others lack.
+// Keep parsing, help and dispatch on the same command definition.
 
 import { resolveServerUrl } from "./api";
 import type { ApiTarget } from "./authenticatedRequest";
@@ -193,10 +189,6 @@ export const BINARY_VERSION_FILTER_FLAGS: readonly FlagSpec[] = [
   },
 ];
 
-// ---------------------------------------------------------------------------
-// Reading flag values
-// ---------------------------------------------------------------------------
-
 /** Which server, and the `--token` flag if one was given (see authenticatedRequest.ts). */
 export function readApiTarget(values: FlagValues, deps: CliDeps): ApiTarget {
   const token = readString(values, "token");
@@ -309,31 +301,6 @@ export function requireString(values: FlagValues, name: string): string {
   }
 
   return value;
-}
-
-/**
- * Rollout percentage (1-100). Optional with default 100 in non-interactive runs
- * and under `--dry-run`, but asked interactively on publishing/promoting runs
- * when `deps.prompt` is present so operators consciously choose rollout %.
- */
-export function readRolloutPercentage(
-  values: FlagValues,
-  deps: Pick<CliDeps, "prompt">,
-  dryRun = false,
-): number {
-  const rollout = readInteger(values, "rollout-percentage", { max: 100, min: 1 });
-  if (rollout !== undefined) {
-    return rollout;
-  }
-
-  if (deps.prompt !== undefined && !dryRun) {
-    throw new MissingFlagError(
-      "rollout-percentage",
-      "Missing required flag --rollout-percentage",
-    );
-  }
-
-  return 100;
 }
 
 /** The server's `binary_version` / `binary_version_prefix` query pair, as cmpatch sends it. */
@@ -449,10 +416,6 @@ export function readMandatory(values: FlagValues): boolean | undefined {
 
   return readBoolean(values, "not-mandatory") ? false : undefined;
 }
-
-// ---------------------------------------------------------------------------
-// Selectors
-// ---------------------------------------------------------------------------
 
 export function readAppSelector(values: FlagValues): AppSelector {
   const appId = readString(values, "app-id");
@@ -602,10 +565,6 @@ export function describeSelector(
 
   return selector.team === undefined ? selector.app : `${selector.team}/${selector.app}`;
 }
-
-// ---------------------------------------------------------------------------
-// Usage fragments for the selectors above
-// ---------------------------------------------------------------------------
 
 export const APP_USAGE = "(--app <name> | --app-id <id>)";
 export const DEPLOYMENT_USAGE = `(${APP_USAGE} --deployment <name> | --deployment-id <id>)`;

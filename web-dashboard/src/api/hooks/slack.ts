@@ -1,6 +1,4 @@
-// TanStack Query binding for the team's Slack `/patch` connection. The
-// dashboard only reads it; `cmpatch slack connect` creates and replaces it.
-// The route needs `slack.manage`, so callers gate the query on it.
+// Only callers with slack.manage can read the connection. The CLI handles setup.
 
 import { useQuery } from "@tanstack/react-query";
 

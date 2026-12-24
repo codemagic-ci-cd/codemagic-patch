@@ -113,11 +113,8 @@ function applyStoreUpdateMetadata(metadata: StoreUpdateMetadata): void {
 }
 
 /**
- * Verify code signing per Spec §Enforcement Rules (4-way matrix):
- * - key ✓ + sig ✓ → verify (NativeCodemagicPatch.verifyJwtSignature)
- * - key ✓ + sig ✗ → reject (missing signature)
- * - key ✗ + sig ✓ → skip (warning only)
- * - key ✗ + sig ✗ → proceed normally
+ * Configuring a public key makes signatures mandatory. Without a key, a supplied signature
+ * can only trigger a warning.
  */
 async function getManifestSignatureError(
   signature: string | null | undefined,
@@ -200,7 +197,8 @@ async function evaluateManifest(
     (state.pendingPackage ? "" : context.embeddedPackageHash ?? "");
 
   if (isNoOp(manifest, runningHash)) {
-    await reconcileRunningPackage(deploymentKey);
+    // The root release; a null target returned above.
+    await reconcileRunningPackage(deploymentKey, selectTarget(manifest, true)!);
     return upToDateResult();
   }
 
@@ -225,7 +223,7 @@ async function evaluateManifest(
   }
 
   if (target.isPreviousFallback && target.packageHash === runningHash) {
-    await reconcileRunningPackage(deploymentKey);
+    await reconcileRunningPackage(deploymentKey, target);
     return upToDateResult();
   }
 

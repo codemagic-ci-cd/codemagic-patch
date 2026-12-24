@@ -1,8 +1,3 @@
-// `cmpatch app transfer`: move an app, with its deployments, to another team
-// through `POST /v1/apps/:appId/transfer`, the route behind the dashboard's
-// Transfer action. Where the dashboard asks for confirmation in a dialog, the
-// CLI's mutation confirm (or --yes) is that stop; nothing is typed.
-
 import type { AppTransferCommand } from "../commandTypes";
 import { authenticatedRequest } from "../authenticatedRequest";
 import { isRecord } from "../output";

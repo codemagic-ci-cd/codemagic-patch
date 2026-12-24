@@ -1,15 +1,3 @@
-// Persistent local-evaluation banner (HOST-NEW-01 lesson: a convenience
-// default must be loudly visible, not discoverable). Renders a slim,
-// non-dismissable strip above the app-shell grid whenever the signed-in
-// account came from the local evaluation stack's fake identity provider;
-// renders nothing for GitHub-provider sessions or while whoami is
-// loading/failed — the banner is advisory chrome, never a gate.
-//
-// Height contract: exactly EVAL_BANNER_HEIGHT_PX (single line, truncated on
-// overflow; height and line-height are driven from the constant below).
-// AppShell subtracts the same value from the shell grid so the banner and
-// chrome tile the viewport without a second scrollbar.
-
 import { useIsLocalDevSession } from "../../api/hooks/me";
 
 /** Kept in sync with AppShell's `--eval-banner-h` reservation. */

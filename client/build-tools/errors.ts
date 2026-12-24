@@ -16,7 +16,6 @@ export type BuildToolsErrorCode =
   | "CALCULATOR_FAILED"
   /** The selected embedded tree is missing, unreadable or not representable. */
   | "INVALID_TREE"
-  /** The build resolved a bundle file name other than the platform default (spec §5.2 rule 6). */
   | "UNSUPPORTED_BUNDLE_NAME"
   /** CodemagicPatchBuild.json could not be written, replaced or removed. */
   | "WRITE_FAILED"

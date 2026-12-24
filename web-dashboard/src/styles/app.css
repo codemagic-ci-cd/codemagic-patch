@@ -1,29 +1,4 @@
-/* ============================================================================
-   Codemagic Patch — Web Dashboard
-   Single CSS entrypoint (Tailwind v4, CSS-first config).
-
-   Preflight is deliberately NOT imported: base.css remains the reset so the
-   Tailwind adoption itself is visually inert (the e2e screenshot suite is the
-   proof). The one preflight rule v4 utilities depend on — `border:0 solid` on
-   every element — lives in base.css.
-
-   Layer semantics: `utilities` is declared last so converted components win
-   over any remaining legacy rules; during the migration no element carries a
-   legacy class and a conflicting utility at the same time (conversion is
-   wholesale per component).
-
-   Theme notes:
-   - --color-fg* renames the legacy --text* (avoids `text-text`); --color-canvas
-     renames --bg (avoids `bg-bg`).
-   - --radius-* / --shadow-* intentionally shadow the Tailwind defaults of the
-     same names (this design system's scale wins for rounded-sm/md/lg/xl).
-   - Tailwind's stock color palette stays available underneath — convention:
-     design-system tokens only (plus white/black); review catches strays.
-   - --animate-* tokens and @keyframes migrate here per stage, together with
-     their consumers, to avoid duplicate keyframe definitions meanwhile.
-   - --maxw / --sb-w stay plain :root vars (below) — NOT @theme: --sb-w is
-     mutated by `.app.collapsed`, it is not a static theme token.
-   ============================================================================ */
+/* base.css supplies the reset and solid border defaults that Tailwind utilities need. */
 
 @layer theme, base, components, utilities;
 
@@ -34,27 +9,13 @@
 @import "./fonts.css";
 @import "./base.css" layer(base);
 
-/* Layout vars — deliberately plain :root, NOT @theme: --sb-w is runtime-mutated
-   by `.app.collapsed` (the sidebar collapse), so it is not a static design
-   token. --maxw is the content max-width. Both are read via arbitrary values
-   (grid-cols-[var(--sb-w)_1fr], max-w-[var(--maxw)]) on the shell. */
+/* The sidebar width changes at runtime when collapsed. */
 :root {
   --maxw: 1320px;
   --sb-w: 248px;
 }
 
-/* ============================================================================
-   COMPONENT KEEP-LIST (final residue of the verbatim mockup component library)
-   These rules are the escapes that cannot be a Tailwind utility string: layered
-   gradients, ::before/::after pseudo-elements, data-URI backgrounds, and the
-   ::-webkit-slider-thumb / ::-moz-range-thumb vendor pseudos. Everything else
-   from the legacy components.css was converted to utilities / ui/*.ts literals
-   over Stages 0–11. Token refs are the @theme names (var(--color-*) /
-   var(--shadow-*) / var(--radius-*)); var(--accent…) is injected inline at the
-   call site (stat.ts STAT marker) and so stays a bare custom property.
-   ============================================================================ */
 @layer components {
-  /* Sidebar art: subtle vertical wash on light chrome (star-field removed). */
   .sb-art {
     background-image: linear-gradient(
       180deg,
@@ -79,12 +40,7 @@
     opacity: 0.9;
   }
 
-  /* toggle — NOT converted: inside the modal grid the legacy `.track` <span>
-     renders collapsed (its width is shrunk away in the inline-flex/grid
-     nesting), and the visual-contract baseline (modal-promote) captured that
-     exact rendering; a `w-[42px] flex-none` utility literal paints a full pill
-     instead and breaks parity. Kept legacy verbatim until a baseline re-capture
-     is on the table (a post-migration design decision). */
+  /* Forcing a fixed track width changes how the toggle shrinks inside modal grids. */
   .toggle {
     position: relative;
     display: inline-flex;
@@ -167,24 +123,97 @@
     cursor: pointer;
   }
 
-  /* Auth screens — homepage wireframe wash + soft card elevation. */
+  /* Auth screens — the Patch homepage's language in dashboard colors: a "+"
+     grid wash (5px marks every 24px), a flat card with a hairline border,
+     square corners and cut-corner buttons. */
   .auth-backdrop {
-    background: #f7f8fb;
+    /* Square corners for every control inside (card, callouts, inputs,
+       buttons): rounded-* utilities read these tokens. */
+    --radius-xs: 0px;
+    --radius-sm: 0px;
+    --radius-md: 0px;
+    --radius-lg: 0px;
+    --radius-control: 0px;
+    background-color: #f7f8fb;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24'%3E%3Cpath d='M12.5 10v5M10 12.5h5' stroke='%23d3d8e2'/%3E%3C/svg%3E");
+    background-size: 24px 24px;
   }
   :root[data-theme="dark"] .auth-backdrop {
-    background: #0e1116;
+    background-color: #0e1116;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24'%3E%3Cpath d='M12.5 10v5M10 12.5h5' stroke='%23ffffff' stroke-opacity='.1'/%3E%3C/svg%3E");
   }
   .auth-card {
     /* Background lives here (not `bg-surface`) so dark can override it;
        utilities win over this components layer. */
     background: #ffffff;
-    box-shadow:
-      0 1px 2px rgba(17, 40, 91, 0.04),
-      0 6px 16px rgba(17, 40, 91, 0.06);
   }
   :root[data-theme="dark"] .auth-card {
     background: #161b22;
-    box-shadow: none;
+  }
+  /* Bottom-right corner cut at 45deg (the homepage's 10px corner-cut). The
+     clip hides an outside focus ring, so the ring is drawn inside, in the
+     label color (white on blue, ink on grey). */
+  .auth-cut {
+    clip-path: polygon(
+      0 0,
+      100% 0,
+      100% calc(100% - 10px),
+      calc(100% - 10px) 100%,
+      0 100%
+    );
+  }
+  .auth-cut:focus-visible {
+    outline-color: currentColor;
+    outline-offset: -5px;
+  }
+  .auth-cta {
+    position: relative;
+  }
+  /* flex: 1 fills the button, so the label sits on the left whatever the
+     button's own justify-content. */
+  .auth-cta-label {
+    display: inline-flex;
+    flex: 1;
+    align-items: center;
+    gap: 8px;
+    margin-right: 28px; /* room for the 16px arrow + 12px gap */
+    transition: transform 0.35s ease;
+  }
+  .auth-cta-icon {
+    position: absolute;
+    top: 50%;
+    left: calc(100% - 22px - 16px);
+    width: 16px;
+    height: 16px;
+    transform: translateY(-50%);
+    transition: left 0.35s ease;
+  }
+  .auth-cta-icon svg {
+    display: block;
+    width: 100%;
+    height: 100%;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2;
+    stroke-linecap: square;
+  }
+  .auth-cta-tail {
+    transform-box: fill-box;
+    transform-origin: right center;
+    transform: scaleX(0);
+    transition: transform 0.35s ease;
+  }
+  .auth-cta:hover .auth-cta-label,
+  .auth-cta:focus-visible .auth-cta-label {
+    transform: translateX(calc(-100% - 22px));
+  }
+  .auth-cta:hover .auth-cta-icon,
+  .auth-cta:focus-visible .auth-cta-icon {
+    left: calc(50% - 8px);
+  }
+  .auth-cta:hover .auth-cta-tail,
+  .auth-cta:focus-visible .auth-cta-tail {
+    transform: scaleX(1);
   }
 
   /* Spinner — NOT converted: the border-color / border-top-color split (a full
@@ -299,12 +328,7 @@
   --breakpoint-cols: 1080px;
   --breakpoint-shell: 760px;
 
-  /* animation — migrated with their Stage-2/3 consumers (status led, skeleton,
-     overlay, modal/toast). `led-pulse` is named to not collide with Tailwind's
-     own `pulse` keyframes. `rise` keeps its legacy name: the keep-list
-     `.stagger` block above references it by name, and Modal's `animate-rise`
-     consumes the same keyframes — they stay defined once here to avoid a
-     duplicate definition. */
+  /* Use led-pulse to avoid a collision with Tailwind's pulse keyframes. */
   --animate-led-pulse: led-pulse 1.4s ease-in-out infinite;
   --animate-shimmer: shimmer 1.3s infinite;
   --animate-fade: fade 0.15s ease;

@@ -1,20 +1,34 @@
 ---
-title: 'Migrate from CodePush to self-hosted React Native OTA'
+title: 'Migrate from CodePush to Codemagic Patch'
 sidebar_label: Migrating from CodePush
 pagination_label: Migrating from CodePush
 description: >-
-  Move from a CodePush-compatible fork or hosted successor to Codemagic Patch.
+  Move a React Native app from a CodePush fork or hosted successor to
+  Codemagic Patch. Use hosted Patch, free up to 100,000 MAU, or self-host.
 llmsDescription: >-
   CodePush forks to Patch: SDK swap, deployment keys, server URL, CLI mapping.
-  Self-host by default; Codemagic can host.
+  Use hosted Patch or self-host.
+llmsAppendix: |
+  Install the Patch skill, then ask your coding agent to migrate this app from CodePush.
+
+  ```text
+  Install the patch-react-native-setup skill from codemagic-ci-cd/codemagic-skills
+  ```
 sidebar_custom_props:
   sdk: react-native
 ---
 
 import SdkTabs from '@site/src/components/SdkTabs';
 import TabItem from '@theme/TabItem';
+import LlmsAppendix from '@site/src/components/LlmsAppendix';
+import PatchSkillInstall from '@site/src/components/PatchSkillInstall';
 
 # Migrating from CodePush
+
+You can migrate to Patch using the [hosted service](/docs/hosted-quickstart), or by self-hosting the server.
+
+- The hosted service is free up to 100,000 monthly active users, then $99/month per further 100k
+- Self hosting requires a Linux machine or Fly.io account, and is free up to a million users
 
 Patch keeps the familiar apps / deployments / `sync()` model of CodePush, but adds extra capabilities, including:
 
@@ -22,9 +36,7 @@ Patch keeps the familiar apps / deployments / `sync()` model of CodePush, but ad
 - A dashboard for release management and adoption metrics
 - Update checks that go to the CDN instead of the server
 
-Not all CodePush forks are the same, but the steps below map the usual concepts and walk the cutover. For the full trade-off table, see [How Patch compares](/docs/introduction/comparison#vs-codepush-forks).
-
-Patch is designed to be simple to self-host, but if you would prefer us to host it then email [sales@codemagic.io](mailto:sales@codemagic.io).
+Not all CodePush forks are the same, but the steps below map the usual concepts and walk the cutover. For the full trade-off table, see [How Patch compares](/docs/introduction/comparison#vs-hosted-codepush-forks).
 
 <SdkTabs>
   <TabItem value="react-native" label="React Native">
@@ -81,55 +93,16 @@ Install modes (`ON_NEXT_RESTART`, `IMMEDIATE`, `ON_NEXT_RESUME`, `ON_NEXT_SUSPEN
   </TabItem>
 </SdkTabs>
 
-## 1. Stand up Patch
+## 1. Get started with the Skill.md
 
-Follow [Install](/docs/install) (or the [Local quickstart](/docs/local-quickstart) to try the stack locally first). If Codemagic hosts your instance, skip Install and use the URLs you were given. You need:
+Paste this to your coding agent, then ask it to migrate the app from CodePush:
 
-<SdkTabs>
-  <TabItem value="react-native" label="React Native">
+<LlmsAppendix />
+<PatchSkillInstall />
 
-- API URL → `CodemagicPatchApiUrl`
-- Download base URL → `CodemagicPatchDownloadBaseUrl`
+The skill asks whether to use hosted Patch or self-host. Hosted creates an account, or signs you into an existing team. Self-host sets up a server. It then creates the apps and wires the SDK.
 
-Create apps to mirror your CodePush layout (one app per platform is the usual pattern). From your project root, `cmpatch init` connects to the server, signs you in, creates one app per platform (recording the platform on each app it creates), and links the project. If you share a single app across both platforms, leave its platform not recorded.
-
-```bash
-cmpatch init
-cmpatch deployment list --app MyApp-iOS --format table
-```
-
-  </TabItem>
-  <TabItem value="capacitor" label="Capacitor">
-
-- API URL → `apiUrl`
-- Download base URL → `downloadBaseUrl`
-
-Create one app per platform with `cmpatch-capacitor`. Recording the platform lets the server refuse binary registrations or promotions meant for the other platform. To install the CLI, see [Native setup](/docs/setup/native-setup-capacitor#install-the-cli-and-the-sdk).
-
-```bash
-cmpatch-capacitor login --server-url https://updates.example.com
-cmpatch-capacitor app create --name MyApp-iOS --platform ios --server-url https://updates.example.com
-cmpatch-capacitor app create --name MyApp-Android --platform android --server-url https://updates.example.com
-cmpatch-capacitor deployment list --app MyApp-iOS --server-url https://updates.example.com
-```
-
-  </TabItem>
-</SdkTabs>
-
-Copy each deployment key into config when you integrate the SDK:
-
-<SdkTabs>
-  <TabItem value="react-native" label="React Native">
-
-`Info.plist` / `strings.xml`, or the Expo config plugin. See [Native setup](/docs/setup/native-setup).
-
-  </TabItem>
-  <TabItem value="capacitor" label="Capacitor">
-
-`capacitor.config.ts` under `plugins.CodemagicPatch.ios` / `.android`. See [Native setup](/docs/setup/native-setup-capacitor).
-
-  </TabItem>
-</SdkTabs>
+To do the same steps yourself, follow the [Hosted quickstart](/docs/hosted-quickstart) or [Install](/docs/install).
 
 ## 2. Replace the client SDK
 
@@ -240,7 +213,7 @@ The legacy HOC discovered methods on the wrapped class component; these were not
 | `updateDialog` | Show your own confirmation UI before download or installation using [manual control](/docs/setup/manual-control). |
 | `codePushOnBinaryVersionMismatch` | Use `checkForUpdate()` and its store-version fields; see [store updates](/docs/setup/checking-for-updates#binary-version-mismatch-and-store-updates). `sync()`'s result has no store-version fields. |
 | Custom static properties on the wrapped component | `wrap()` does not hoist them. Keep the original component where consumers need its statics, or explicitly expose the properties your integration requires. |
-| Per-call `deploymentKey` override | Pass `deploymentKey` to `sync({ deploymentKey })`, `Patch.wrap(App, { deploymentKey })`, or `checkForUpdate(deploymentKey)`. The SDK does not store `deploymentKey` between calls, so pass the same key on every update check. Keep a default key in native config. Disabling the latest release serves the previous enabled release for that binary version. Unlike CodePush, which kept the installed package when every release was disabled, Patch reverts devices to the embedded bundle when every release for that binary version in that deployment is disabled. See [Test a release in production with selected users](/docs/using-patch/preparing-for-production#test-with-selected-users). |
+| Per-call `deploymentKey` override | Pass `deploymentKey` to `sync({ deploymentKey })`, `Patch.wrap(App, { deploymentKey })`, or `checkForUpdate(deploymentKey)`. The SDK does not store `deploymentKey` between calls, so pass the same key on every update check. Keep a default key in native config. Disabling the latest release serves the previous enabled release for that binary version. Unlike CodePush, which kept the installed package when every release was disabled, Patch reverts devices to the embedded bundle when every release for that binary version in that deployment is disabled. See [Switching deployments](/docs/using-patch/switching-deployments). |
 | `ignoreFailedUpdates` / `rollbackRetryOptions` | No equivalent `sync()` options. Patch's `sync()` skips packages marked `previouslyFailed`; it does not provide CodePush's configurable rollback retry policy. |
 
 Use one owner for automatic checks. When replacing the wrapper with manual lifecycle code, remove `Patch.wrap()` rather than adding a second `sync()` call to observe its work: overlapping calls resolve with status `"sync-in-progress"` and do not attach callbacks to the running operation.
@@ -248,7 +221,7 @@ Use one owner for automatic checks. When replacing the wrapper with manual lifec
   </TabItem>
   <TabItem value="capacitor" label="Capacitor">
 
-There is no wrapper component. `start()` marks the running bundle as healthy when called, so call it after the first screen renders, or after asynchronous initialization completes. If you replace `start()` with a manual flow, call `notifyAppReady()` on every successful startup. Progress UI, confirmation dialogs, and store update prompts use the same [manual APIs](/docs/setup/manual-control) as React Native. To check another deployment at runtime, pass `deploymentKey` to `start({ deploymentKey })`, `sync({ deploymentKey })`, or `checkForUpdate(deploymentKey)`. The key in `capacitor.config.ts` remains required as the default. See [Test a release in production with selected users](/docs/using-patch/preparing-for-production#test-with-selected-users).
+There is no wrapper component. `start()` marks the running bundle as healthy when called, so call it after the first screen renders, or after asynchronous initialization completes. If you replace `start()` with a manual flow, call `notifyAppReady()` on every successful startup. Progress UI, confirmation dialogs, and store update prompts use the same [manual APIs](/docs/setup/manual-control) as React Native. To check another deployment at runtime, pass `deploymentKey` to `start({ deploymentKey })`, `sync({ deploymentKey })`, or `checkForUpdate(deploymentKey)`. The key in `capacitor.config.ts` remains required as the default. See [Switching deployments](/docs/using-patch/switching-deployments).
 
   </TabItem>
 </SdkTabs>
@@ -349,7 +322,7 @@ See [CI integration](/docs/using-patch/ci-integration).
 
 <div>
 
-- [ ] Patch server running with HTTPS and an OAuth sign-in provider configured
+- [ ] Hosted Patch account, or a self-hosted server with HTTPS and OAuth sign-in
 - [ ] Apps and deployments created; keys copied into native config
 - [ ] CodePush package and native wiring removed; Patch SDK integrated
 - [ ] `Patch.wrap()`, `sync()`, or manual APIs replace CodePush sync/HOC
@@ -366,7 +339,7 @@ See [CI integration](/docs/using-patch/ci-integration).
 
 <div>
 
-- [ ] Patch server running with HTTPS and an OAuth sign-in provider configured
+- [ ] Hosted Patch account, or a self-hosted server with HTTPS and OAuth sign-in
 - [ ] One Capacitor app per platform created; keys copied into `capacitor.config.ts`
 - [ ] `@codemagic/capacitor-patch` installed and `npx cap sync` run
 - [ ] `start()`, `sync()`, or manual APIs replace CodePush-style sync

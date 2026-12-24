@@ -33,12 +33,7 @@ export async function enforceMutationSafety(
     );
   }
 
-  // Interactive fallback: in a real TTY (and not forced non-interactive — JSON
-  // output forces it upstream via withJsonNonInteractiveMode), confirm instead
-  // of hard-failing. The stderr check matters: the confirm renders to stderr,
-  // so with `2>file` we fail fast instead of blocking on an invisible prompt.
-  // Explicit decline → DeclinedError (exit 1); Ctrl-C during the prompt still
-  // raises PromptAbortError → "Aborted." with exit 130.
+  // The confirmation renders on stderr. Fail fast if redirection would hide the prompt.
   const canPrompt = canPromptOnStderr(deps, input.nonInteractive);
 
   if (canPrompt && deps.confirm !== undefined) {

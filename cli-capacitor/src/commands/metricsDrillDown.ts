@@ -1,8 +1,4 @@
-// deployment timeseries, and deployment | release failures | failure-events —
-// cli/src/commands/{deploymentTimeseries,failures}.ts (@codemagic/patch-cli 0.7.0): the
-// numbers behind the dashboard's deployment chart and its failure dialog, with the same
-// endpoints, queries, validation and table columns. A server without the feature (501)
-// gets one sentence instead of a problem record. See cli-capacitor-tech-spec › Provenance.
+// Adapted from cli/src/commands/{deploymentTimeseries,failures}.ts (0.4.0).
 
 import { withUnavailableFeatureMessage } from "../api";
 import { authenticatedRequest, type ApiTarget } from "../authenticatedRequest";

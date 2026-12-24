@@ -12,9 +12,6 @@ export default defineConfig({
       exclude: ['src/protocol/**/*.test.ts', 'src/protocol/testing.ts', 'src/protocol/testMocks.ts'],
       reporter: ['text', 'html'],
       thresholds: {
-        // Phase 1 acceptance criterion (specs/IMPLEMENTATION-PLAN.md): >=90% line
-        // coverage on src/protocol/. Enforced, not just reported — a coverage run
-        // that quietly drops below this should fail loudly, not scroll past.
         lines: 90,
       },
     },

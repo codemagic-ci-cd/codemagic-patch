@@ -1,12 +1,3 @@
-// Last-visited-team persistence (the `/` route redirects to the last
-// team via `localStorage lastTeamId`, else resolves one). Shared contract:
-// AppShell syncs the route's `:teamId` once it confirms the caller belongs to
-// it (so deep links count but stale/foreign ids do not), the `/` redirect reads
-// it through teamResolution.resolveHomeTeamId (which re-validates), and an
-// unvisitable id is dropped via clearLastTeamId. localStorage access is wrapped
-// so blocked storage (private mode, disabled site data) degrades to "no last
-// team" instead of throwing.
-
 export const LAST_TEAM_STORAGE_KEY = "codemagic-patch.dashboard.lastTeamId";
 
 /** Returns the persisted team id, or null when unset/unavailable. */

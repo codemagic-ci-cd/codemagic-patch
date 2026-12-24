@@ -1,36 +1,6 @@
 // Adapted from codemagic-ci-cd/codemagic-patch@b41c6f556e13346ff9b666eb82490900672f1dd9
-// client/src/failurePayload.ts (Apache-2.0). One change from upstream, documented in
-// specs/UPSTREAM-DIVERGENCE.md and verified against ionic-team/capacitor@main rather than
-// assumed: where a rejected native call carries extra structured detail, RN nests it
-// under `error.userInfo.<key>`; Capacitor nests it under `error.data.<key>` instead.
-//
-// Verified by reading the actual bridge code on both platforms:
-//   - Android `PluginCall.reject(msg, code, ex, data)` — PluginCall.java —
-//     `errorResult.put("data", data)`, i.e. nested under a `data` key, not flattened.
-//   - iOS `CAPPluginCallError.init(message:code:error:data:)` — PluginCallResult.swift —
-//     `resultData = .dictionary(["data": data])`, same nesting.
-//   - The JS-side native bridge (`native-bridge.ts`) copies every key of the arriving
-//     `result.error` object onto a `new cap.Exception('')` — so a Capacitor plugin
-//     rejection surfaces in JS as an Error/Exception whose own `.data` property is
-//     whatever dictionary the native `reject()` call passed, unchanged.
-//
-// This is a Phase 4 concern in practice (native downloadUpdate()/fetchManifest() are
-// still `UNIMPLEMENTED` stubs as of Phase 1) but is ported now so the contract is fixed
-// before Phase 4's native implementations are written against it: whoever implements
-// downloadUpdate() on each platform must reject with `data: { detail_code, detail_message }`
-// to satisfy this file. That obligation is recorded in
-// specs/PROTOCOL-CONFORMANCE.md and specs/OPEN-QUESTIONS.md.
-//
-// `Failed(reason=network)` payload construction — the download-failure payload
-// defined in PROTOCOL.md §Metric Event `Failed` Payload.
-//
-// `code` is the HTTP status of the failed response, or `"0"` when the request
-// produced no HTTP response at all. Native knows the status and hands it back
-// through the rejection's `data.detail_code`; the public
-// `CodemagicPatchError.code` an app catches is deliberately left alone.
-// Anything that does not arrive as a plain status becomes `"0"` rather than a
-// freely invented value, so the aggregation key space stays the enumerable set
-// of HTTP statuses.
+// client/src/failurePayload.ts (Apache-2.0). Capacitor nests native rejection details under
+// error.data. Use HTTP status 0 when no response is available.
 
 import { state } from './runtime';
 import type { MetricsFailurePayload } from './types';
@@ -38,15 +8,7 @@ import type { MetricsFailurePayload } from './types';
 /** Native's HTTP-status channel on a rejected plugin call — see the file header. */
 const DETAIL_CODE_KEY = 'detail_code';
 
-/**
- * The failure text destined for the payload, carried separately from the
- * rejection's own `message`. The two have different jobs: the rejection message
- * is host-facing and may prepend context a developer wants in a stack trace —
- * iOS prefixes the requested URL — while PROTOCOL.md asks the payload to relay
- * what the platform or origin reported and nothing else. Keeping them apart is
- * what stops that URL, deployment key and all, from riding into telemetry on
- * text the SDK was only supposed to pass through.
- */
+/** Keep the aggregation message separate from the app-facing error. */
 const DETAIL_MESSAGE_KEY = 'detail_message';
 
 /** PROTOCOL.md: no HTTP response was received. */
@@ -91,16 +53,6 @@ export function networkFailurePayload(error: unknown): MetricsFailurePayload {
   };
 }
 
-/**
- * Reads a string field off a rejected native call's `error.data`. Exported so
- * other call sites can read a native rejection's own `data` fields the same
- * way this file does for `detail_code`/`detail_message`, without duplicating
- * this same defensive unwrapping — see `checkForUpdate.ts`'s use for
- * `deployment_key`/`binary_version`, attached to a rejected `fetchManifest()`
- * call so its `Failed(reason=network)` event can carry them even though
- * the key this fetch used is not known to JS and `state.binaryVersion` has no
- * other source before a manifest fetch first succeeds.
- */
 export function readDataString(error: unknown, key: string): string | null {
   if (typeof error !== 'object' || error === null) {
     return null;

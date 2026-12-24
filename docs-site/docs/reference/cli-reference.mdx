@@ -2,7 +2,9 @@
 title: 'OTA CLI reference: cmpatch & cmpatch-capacitor'
 sidebar_label: CLI command reference
 pagination_label: CLI command reference
-description: 'Reference for cmpatch and cmpatch-capacitor commands, flags, and release workflows.'
+description: >-
+  Commands and flags for cmpatch and cmpatch-capacitor: sign-in, self-hosting,
+  apps and deployments, OTA releases, metrics, and webhooks.
 llmsDescription: 'cmpatch commands and flags (init, selfhost, demo, release-react, promote, rollback, doctor), plus cmpatch-capacitor for Capacitor apps.'
 ---
 
@@ -216,6 +218,8 @@ Replacing storage keys later is a manual edit of `.env.selfhost`. See
 | `cmpatch app create \| list \| show \| rename \| remove \| setting \| transfer` | Manage apps; `app create --platform ios\|android` optionally records a platform; `app list` shows React Native apps (`--platform ios\|android` filters by platform, `--all-frameworks` lists every app in the team); `app setting` shows or updates `--platform ios\|android` (`--platform ""` clears it) and `--require-code-signing=<true\|false>`; move an app to another team with `--dest-team` (confirms unless `--yes`) |
 | `cmpatch deployment create \| list \| rename \| setting \| remove \| clear` | Manage deployments; `deployment create` accepts `--require-promotion`, `--require-service-account` and `--protected`; `deployment list` shows protection and active guardrails in `PROTECTION`; `deployment setting` shows or updates [protection](/docs/using-patch/release-gates#protected-deployments) (`--protected=<true\|false>`), [release gates](/docs/using-patch/release-gates) (`--require-promotion=<true\|false>`, `--require-service-account=<true\|false>`) and [auto-disable](/docs/using-patch/production-control#auto-disable-a-bad-release) (`--auto-disable=<true\|false>`, `--auto-disable-warning-threshold=<0-1\|none>`, `--auto-disable-disable-threshold=<0-1\|none>`, `--auto-disable-min-reports=<n>`, `--auto-disable-min-age=<minutes>`) |
 
+To configure [phased rollout](/docs/using-patch/production-control#phased-rollout), use `cmpatch deployment setting` with `--phased-rollout=true` or `=false`. Set increasing percentages with `--phased-rollout-steps=10,25,50,100`, minutes per step with `--phased-rollout-soak=360`, and health requirements with `--phased-rollout-min-reports=100` and `--phased-rollout-max-crash-rollback-rate=0.1` (10%). Omit the setting flags to read the policy. Both CLIs expose progress and blockers in `release show --format json`.
+
 An app's recorded platform is optional (`ios`, `android`, or not recorded), can be set, changed, or cleared at any time, and is shown by `app list`, `app show`, and `app setting` (`platform` in `--format json`, `null` when not recorded). When an app records a platform, the server refuses a release upload, binary registration, or promote for the other platform with `409 platform-mismatch`. Linking an existing app in `cmpatch init` never changes its platform: an app with no platform recorded prints an `app setting` hint, and an app recorded for the other platform is refused. Against an older server that does not record platforms, `app create --platform` succeeds with a warning and `app setting --platform` fails saying the server is too old.
 
 `cmpatch-capacitor` has no transfer command. To move a Capacitor app, find its ID with `cmpatch-capacitor app list`, then run `cmpatch app transfer --app-id <id> --dest-team-id <id> --yes`. `cmpatch` does not use `cmpatch-capacitor`'s sign-in, so run `cmpatch login --server-url <url>` first.
@@ -230,6 +234,7 @@ An app's recorded platform is optional (`ios`, `android`, or not recorded), can 
 | `cmpatch release create` | Publish a pre-built bundle / `.cmpatch` |
 | `cmpatch release list \| show \| inspect` | Browse releases; `list --binary-version <version>` or `--binary-version-prefix <prefix>` keeps releases that target that version; `inspect --wait` to poll |
 | `cmpatch release patch \| enable \| disable` | Edit metadata / toggle availability |
+| `cmpatch release pause-rollout \| resume-rollout` | Pause or resume [phased rollout](/docs/using-patch/production-control#phased-rollout) for one release. Use `--release-id <id> --yes` in CI. |
 | `cmpatch release promote` | Copy a release to another deployment |
 | `cmpatch release rollback` | Preview with `--dry-run`, or publish the previous release for the same explicit binary version. Use `--label` to choose a target |
 
@@ -251,7 +256,9 @@ After a release is created, `release-react` and `release create` add the warning
 
 `release check` requires only `release.view` permission, never builds or reads a bundle, and exits `1` on deployment eligibility blockers (actor deploy permission and `require_service_account` are reported in `can_deploy` without failing read-only checks; with `--native-only`, it exits `1` when `native_compatibility.status` is `no` or `unsure`, or on a platform mismatch). `release-react --dry-run` checks the server before bundling (skipping the build and exiting `1` if blocked); when clear, `release-react --dry-run` and `release create --dry-run` run the bundle/archive, sign, `package_hash` duplicate check, and server preview without uploading, include `serverCheck` in `--format json`, and exit `1` on eligibility or deploy-actor blockers (`--deployment-id --dry-run` without credentials skips the server check).
 
-`release create --dry-run` with a `.cmpatch` checks the artifact and uploads nothing. Its JSON reports `artifact.bundleSize` (the bundle that is uploaded) next to `artifact.fileSize` (the `.cmpatch` file), the `bundler` and `hermes` the artifact was built with, `uploadSettings` (the rollout, mandatory, disabled, and notes values the upload would send once the artifact's defaults and your flags are applied), and `serverCheck`.
+Both CLIs show the predicted starting percentage in a dry run. In JSON, `uploadSettings.rolloutPercentage` gives the percentage and `uploadSettings.rolloutSource` identifies an explicit flag, the deployment policy, or an artifact default. Without a flag, an offline preview or an older server that omits the policy reports `unknown` and leaves out the percentage. The deployment policy can change before upload.
+
+`release create --dry-run` with a `.cmpatch` checks the artifact and uploads nothing. Its JSON reports `artifact.bundleSize` (the bundle that is uploaded) next to `artifact.fileSize` (the `.cmpatch` file), the `bundler` and `hermes` the artifact was built with, `uploadSettings` (the rollout preview, mandatory flag, disabled flag, and notes), and `serverCheck`.
 
 Releases name their author as a user ID, `created_by`. To show a name, look the ID up in `cmpatch member list --format json`, which needs permission to manage the team's members; without it, show the ID, as the dashboard does:
 
@@ -452,6 +459,7 @@ CLI for Capacitor and Ionic apps. Install it with `npm install -g @codemagic/cap
 | `cmpatch-capacitor deployment monthly-active-devices` | A deployment's estimated active devices per UTC month. Codemagic-hosted Patch only |
 | `cmpatch-capacitor deployment failures \| failure-events`, `release failures \| failure-events` | Break failures down by reason and code, and list single failure events, as the dashboard's failure dialog does |
 | `cmpatch-capacitor release list \| show \| inspect \| metrics` | View releases and metrics. `release list --binary-version` / `--binary-version-prefix` narrows the list; `inspect --wait` waits for processing to finish |
+| `cmpatch-capacitor release pause-rollout \| resume-rollout` | Pause or resume automatic percentage increases for one release. |
 | `cmpatch-capacitor release patch \| disable \| enable \| promote \| rollback` | Change rollout, availability, or metadata, promote, or roll back. Add `--dry-run` to preview a rollback |
 | `cmpatch-capacitor binary register \| list \| remove` | Register the web bundle a store build embeds, list a deployment's binary versions, remove one. See [below](#cmpatch-capacitor-binary) |
 | `cmpatch-capacitor doctor` | Diagnose why the app may not receive updates; `--verify-delivery` also checks what is published. Exits 1 when a check fails. Its `server-sdk-config` check reads the server's SDK configuration |
@@ -466,7 +474,7 @@ CLI for Capacitor and Ionic apps. Install it with `npm install -g @codemagic/cap
 | Binary version | `--target-binary-version` is required and must be exact. No native fingerprint. See [Binary version compatibility](/docs/using-patch/binary-version-capacitor) |
 | App lookup | Names resolve only to Capacitor apps. IDs (`--app-id`, `--deployment-id`, `--release-id`) skip the lookup and are recommended in CI |
 | Output | `--format text` or `--format json` (raw server response); without `--format`, text on a terminal and JSON when output is piped. `table` is not accepted. Errors follow the same format, as [above](#json-errors); `login` and `logout` print text |
-| Not included | Server management (`cmpatch selfhost`, `server status`/`auth`), team and access commands (`member`, `role list`, `team access`, `logout --all`), `webhook`, `slack`, `deployment setting` (for auto-disable, use the dashboard or `cmpatch deployment setting --deployment-id <id>`; for release gates, which have no dashboard UI yet, use `cmpatch deployment setting --deployment-id <id>` or `PATCH /v1/deployments/:id`), `deployment create` release-gate flags, `app transfer`, `app list --all-frameworks`, and `wire`/`demo`. `doctor` has no `--fix` |
+| Not included | Server management (`cmpatch selfhost`, `server status`/`auth`), team and access commands (`member`, `role list`, `team access`, `logout --all`), `webhook`, `slack`, `deployment setting` (for auto-disable and phased rollout, use the dashboard or `cmpatch deployment setting --deployment-id <id>`; for release gates, which have no dashboard UI yet, use `cmpatch deployment setting --deployment-id <id>` or `PATCH /v1/deployments/:id`), `deployment create` release-gate flags, `app transfer`, `app list --all-frameworks`, and `wire`/`demo`. `doctor` has no `--fix` |
 
 Credentials are resolved in this order: `--token`, `CODEMAGIC_PATCH_TOKEN`, then the stored sign-in in `~/.codemagic-patch/credentials-capacitor.json`.
 

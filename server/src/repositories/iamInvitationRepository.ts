@@ -737,13 +737,7 @@ async function getPendingInvitationCandidatesForUser(
 }
 
 /**
- * Share-locks, in id order, the apps a set of invitations name, before any of
- * those invitation rows is locked. Moving or deleting an app locks the app
- * and then its invitations, so every path that locks both an app and an app
- * invitation takes the app first; the two then never wait on each other.
- * Paths that write a single invitation and take no app lock afterwards
- * (resolve, revoke, the role-binding SET NULL) cannot close a wait cycle and
- * skip it.
+ * Lock apps in ID order before invitations to match moves and deletes and avoid lock cycles.
  */
 async function lockAppsOfInvitations(
   pool: Queryable,

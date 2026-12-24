@@ -1,13 +1,4 @@
-/**
- * Local evaluation entrypoint — the ONLY way to run the server with local
- * (authentication-disabled) sign-in. The stock image CMD stays dist/main.js;
- * the dev compose selects this file via a `command:` override, so a
- * production self-host structurally cannot enable local auth.
- *
- * Resolves the normal runtime config, then injects the local-dev adapters
- * through the same embedder seam (ServerRuntimeOptions) the Codemagic
- * integration uses — one seam, two consumers.
- */
+/** Keep authentication-free sign-in confined to the local evaluation entrypoint. */
 
 import { trimTrailingSlash } from "../app/githubApi";
 import { resolveRuntimeConfig } from "../runtime/config";

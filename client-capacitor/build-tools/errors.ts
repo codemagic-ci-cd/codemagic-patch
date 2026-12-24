@@ -1,10 +1,4 @@
-// Ported from client/build-tools/errors.ts at a91334717c3e925095746946c6ce768bf36bb34a,
-// without the codes of the fingerprint calculator, which Capacitor does not have, and
-// of the Node.js floor, which the Capacitor CLI already enforces
-// (specs/UPSTREAM-DIVERGENCE.md).
-//
-// Errors raised by the SDK build tools. Callers switch on `code`; the message is
-// for humans.
+// Adapted from a91334717c3e925095746946c6ce768bf36bb34a client/build-tools/errors.ts.
 
 export type BuildToolsErrorCode =
   /** The hook was run without what the Capacitor CLI gives a hook, or with a value it does not allow. */

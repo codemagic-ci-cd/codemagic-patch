@@ -1,19 +1,9 @@
 // Adapted from codemagic-ci-cd/codemagic-patch@f22294f7c2599b79979b8620e5cb6db4bf3bdf0a
-// client/ios/CodemagicPatchPackageInstaller.swift (Apache-2.0), including the check of
-// the installUpdate request's key against download.json's "deployment_key" before it is
-// relayed into update.json. Uses this package's own vendored bridge (CodemagicPatchBundleOps/CodemagicPatchHashing,
-// native/libs/UPSTREAM.md) in place of upstream's identically-named RN bridge classes.
-//
-// Storing the download record's release time as `update.json.released_at_ms` is ported
-// from client/ios/CodemagicPatchClient/CodemagicPatchPackageInstaller.swift at the
-// internal monorepo's commit a91334717c3e925095746946c6ce768bf36bb34a (CMP-176).
+// client/ios/CodemagicPatchPackageInstaller.swift (Apache-2.0). Release timestamps from
+// client/ios/CodemagicPatchClient/CodemagicPatchPackageInstaller.swift at
+// a91334717c3e925095746946c6ce768bf36bb34a.
 import Foundation
-// SPM builds CodemagicPatchHashing/CodemagicPatchBundleOps into their own module
-// (CodemagicPatchObjCBridge — see Package.swift's 3-target split, specs/UPSTREAM-
-// DIVERGENCE.md); this Swift file needs an explicit import to see them there. The
-// podspec (CocoaPods) compiles everything into one pod target, so no such module
-// exists — the same classes are simply visible without an import, same-module. This
-// conditional import is what makes the one source file work under both.
+// SwiftPM builds the Objective-C bridge as a separate module.
 #if canImport(CodemagicPatchObjCBridge)
 import CodemagicPatchObjCBridge
 #endif
@@ -125,11 +115,7 @@ final class CodemagicPatchPackageInstaller {
             }
         }
 
-        // Code-review finding: Android already cleans up tmp/{hash} on this exact
-        // failure (its own validateContentsTree check); this didn't, only the later
-        // hash-mismatch check in install() did. Bounded either way — the next install
-        // attempt of the same hash clears tmp/{hash} again before it starts (see the
-        // removeItem above) — but no reason to leave the asymmetry.
+        // Remove the temporary tree after validation fails so the next attempt starts clean.
         do {
             try runArtifactOperation("unsafe package contents") {
                 CodemagicPatchBundleOps.validateContentsTree(tmpContents.path)
@@ -193,24 +179,11 @@ final class CodemagicPatchPackageInstaller {
             }
             state.pending = CodemagicPatchPackagePointer(packageHash: context.packageHash)
             state.clearPendingLaunchTracking()
-            // A fresh install supersedes any earlier crash-rollback record — the JS
-            // layer already assumes this (installUpdate.ts sets `state.failedInstall =
-            // null` on every successful install), but that in-memory belief is
-            // meaningless unless native's own persisted state agrees, since
-            // getBootState() re-hydrates JS from here on every launch. Without this,
-            // re-installing the same package hash that once rolled back (e.g. after a
-            // false-positive crash-loop trigger like a low-memory kill) would boot
-            // eligibility-check it against its own stale failure record forever
-            // (`pending != failed` in resolveBootSelection) — permanently stuck on the
-            // previous package with no error surfaced anywhere.
+            // A new install supersedes the previous rollback record.
             state.failedInstall = nil
         }
-        // A new install can push the *previous* previous package out of
-        // current/previous/pending entirely (e.g. a third install while a second is
-        // still pending) — reclaim it rather than let packages/ grow unbounded.
-        // context.runningPackageHash protects whatever the WebView is still serving
-        // (relevant when this install's own mode defers activation) from being
-        // reclaimed in the same sweep — see garbageCollectSupersededPackages.
+        // Repeated installs can orphan older packages. Protect the running package when
+        // activation is deferred and the WebView still needs it.
         garbageCollectSupersededPackages(runningPackageHash: context.runningPackageHash)
     }
 
@@ -224,14 +197,17 @@ final class CodemagicPatchPackageInstaller {
         }
     }
 
-    /// Moves an installed package to the deployment whose manifest now names it, so its
-    /// metrics go there: `Active` is due again under the new key.
-    func setPackageDeploymentKey(packageHash: String, deploymentKey: String) throws {
+    /// Moves an installed package to the deployment whose manifest now names it, with the
+    /// label and notes that deployment gives it, so its metrics go there: `Active` is due
+    /// again under the new key.
+    func setPackageDeploymentKey(packageHash: String, deploymentKey: String, label: String, releaseNotes: String?) throws {
         let path = "packages/\(packageHash)/update.json"
         guard var metadata = storage.packageMetadata(packageHash), metadata["package_hash"] as? String == packageHash else {
             throw makeError("package metadata missing")
         }
         metadata["deployment_key"] = deploymentKey
+        metadata["label"] = label
+        metadata["release_notes"] = releaseNotes ?? NSNull()
         metadata.removeValue(forKey: "last_active_reported_at")
         try storage.writeJson(path, metadata)
     }
@@ -248,15 +224,8 @@ final class CodemagicPatchPackageInstaller {
         }
     }
 
-    /// `runningPackageHash` is read by the caller *before* the pointers below are
-    /// cleared, and passed through to garbage collection so the package the WebView is
-    /// still serving under the default `ON_NEXT_RESTART` (every pointer that would
-    /// otherwise reach it is being cleared right here) survives until `reloadBundle()`'s
-    /// activation actually switches away from it. Without this, an immediately-following
-    /// garbage-collection sweep would delete the live running package's own contents
-    /// directory out from under the still-rendering WebView — see
-    /// CodemagicPatchPlugin.swift's `reloadBundle()` and
-    /// `garbageCollectSupersededPackages`.
+    /// Capture the running hash before clearing pointers so collection preserves the live
+    /// WebView.
     func stageEmbeddedRevert(runningPackageHash: String?) throws {
         try storage.mutateState { state in
             state.current = nil
@@ -269,18 +238,8 @@ final class CodemagicPatchPackageInstaller {
         garbageCollectSupersededPackages(runningPackageHash: runningPackageHash)
     }
 
-    /// Deletes every `packages/{hash}/` directory not referenced by `current`,
-    /// `previous` or `pending` — the three pointers that `state.json` (and therefore
-    /// this SDK) can ever reach a package through — *and* not equal to
-    /// `runningPackageHash`, the package the WebView is still actually serving right
-    /// now, which can differ from all three pointers while an install's activation is
-    /// deferred (`ON_NEXT_RESTART` and friends). Never touches any of those, so the
-    /// previous package always survives for rollback, per this phase's own deliverable
-    /// ("garbage-collect superseded packages, keeping the previous one for rollback" —
-    /// specs/IMPLEMENTATION-PLAN.md Phase 3) — and the live one always survives until
-    /// activation has actually moved off it (code-review finding: it previously did
-    /// not, and got deleted out from under a still-running WebView on every
-    /// `stageEmbeddedRevert()`).
+    /// Retain rollback and pending packages as well as the WebView's active files, which may
+    /// outlive their state pointers.
     func garbageCollectSupersededPackages(runningPackageHash: String?) {
         var reachable = Set(storage.readState().packageHashes)
         if let runningPackageHash {

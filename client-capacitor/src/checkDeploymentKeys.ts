@@ -1,10 +1,3 @@
-// Standalone build-time check, not part of the runtime plugin surface (see bin/check-
-// deployment-keys.mjs and specs/adr/0003-configuration-via-capacitor-config.md's "Warn if
-// both platforms resolve to the same deploymentKey"). `PROTOCOL.md`'s manifest path
-// carries no platform segment, so a deploymentKey shared between iOS and Android lets
-// one platform's release silently overwrite the other's manifest — this is checkable
-// entirely from the plugin config object, with no native code or running app involved,
-// so it runs at build time instead of waiting to surface as a runtime bug report.
 export interface DeploymentKeyCheckResult {
   ok: boolean;
   /** Present only when {@link DeploymentKeyCheckResult.ok} is `false`. */

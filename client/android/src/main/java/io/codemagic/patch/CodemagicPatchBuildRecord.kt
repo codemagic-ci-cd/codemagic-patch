@@ -7,10 +7,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.InputStreamReader
 
-/**
- * `buildTime` from the app's `CodemagicPatchBuild.json` asset (specs/build-metadata.md),
- * read at most once per process: at boot when `state.json` has a pointer, and at install.
- */
+/** Read the build time lazily, at most once per process. */
 internal object CodemagicPatchBuildRecord {
   private const val ASSET_NAME = "CodemagicPatchBuild.json"
 
@@ -113,7 +110,7 @@ internal fun codemagicPatchIsSafeEmbeddedPath(path: String): Boolean {
 }
 
 private const val MAX_SAFE_INTEGER = 9_007_199_254_740_991L
-// The last instant an ISO 8601 date can express (specs/build-metadata.md §3.1 rule 6).
+// Maximum supported date in the build record.
 private const val MAX_BUILD_TIME = 8_640_000_000_000_000L
 private val POSITIVE_INTEGER_LITERAL = Regex("^[1-9][0-9]{0,15}$")
 

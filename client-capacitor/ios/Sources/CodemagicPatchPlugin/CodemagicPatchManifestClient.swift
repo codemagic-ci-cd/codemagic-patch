@@ -1,12 +1,6 @@
 // Adapted from codemagic-ci-cd/codemagic-patch@f22294f7c2599b79979b8620e5cb6db4bf3bdf0a
-// client/ios/CodemagicPatchModule.swift's fetchManifest() (Apache-2.0) — same URL
-// construction, parallel meta.json fetch, and primary/fallback 404 handling. Uses plain
-// `URLSession` data tasks (matching upstream), synchronised with a semaphore the same
-// way this project's own `CodemagicPatchDownloader`/upstream's synchronous iOS style
-// already does — safe because Capacitor's own plugin-call dispatch queue is a
-// dedicated background queue, never the main thread (verified against
-// `CapacitorBridge.swift`'s `dispatchQueue`, a serial queue distinct from
-// `DispatchQueue.main`).
+// client/ios/CodemagicPatchModule.swift (Apache-2.0). Synchronous waits require Capacitor's
+// background dispatch queue.
 import Foundation
 
 final class CodemagicPatchManifestClient {
@@ -58,16 +52,7 @@ final class CodemagicPatchManifestClient {
         self.scheduleMetaFetch = scheduleMetaFetch
     }
 
-    /// `PROTOCOL.md` § Manifest Path Rule: try the primary path
-    /// (`{deploymentKey}/{binaryVersion}/{runningPackageHash}/manifest.json`) when a
-    /// package is currently running; on a 404 there (or when there is no running
-    /// package to try a primary path for at all), fall back to
-    /// `{deploymentKey}/{binaryVersion}/manifest.json`. On the embedded bundle with a
-    /// usable embedded hash, the primary path is asked at that hash, unless the memory
-    /// says it was missing and the binary-version answer has not changed since.
-    /// `meta.json` is fetched in parallel and is informational only — any failure there
-    /// yields `nil` and never fails or delays this call (`PROTOCOL-CONFORMANCE.md` M5).
-    /// `deploymentKey` replaces the configured key for this fetch and its memory.
+    /// A missing package-specific manifest falls back to the binary version.
     func fetchManifest(
         binaryVersion: String,
         runningPackageHash: String?,
@@ -110,23 +95,7 @@ final class CodemagicPatchManifestClient {
             source = "binary-version"
         }
 
-        // Code-review finding (critical): this used to wait up to metaTimeout (10s)
-        // *after* the manifest had already resolved, so a stalled meta.json origin
-        // delayed every OTA check by up to 10 extra seconds — directly contradicting
-        // this method's own doc comment and PROTOCOL-CONFORMANCE.md's M5 row (both
-        // already claimed "never fails or delays this call", which the code didn't
-        // actually do). meta.json is informational-only and fetched in parallel
-        // specifically so a slow origin can never hold up the manifest path — so this
-        // now polls with a zero timeout: use metaResult only if it is *already*
-        // available the instant the manifest request completes, otherwise fall back to
-        // nil immediately, exactly as an outright meta.json failure already does.
-        //
-        // Reading metaResult is still safe to do unconditionally here: a
-        // DispatchGroup's leave() happens-before any wait() that observes the group
-        // reach zero (.success), which `.now()` still relies on — the only case that
-        // changed is that a *not-yet-arrived* result is now treated identically to a
-        // *timed-out* one (both nil), removing the need to reason about the
-        // .timedOut-without-happens-before case this comment used to warn about.
+        // Metadata is optional. A stalled meta.json request must not delay the manifest.
         let metaJson = metaGroup.wait(timeout: .now()) == .success && metaResult?.status == 200
             ? metaResult?.body
             : nil

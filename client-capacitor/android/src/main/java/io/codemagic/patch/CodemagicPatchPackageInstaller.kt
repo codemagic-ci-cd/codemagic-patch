@@ -1,11 +1,6 @@
 // Adapted from codemagic-ci-cd/codemagic-patch@f22294f7c2599b79979b8620e5cb6db4bf3bdf0a
 // client/android/src/main/java/io/codemagic/patch/CodemagicPatchPackageInstaller.kt
-// (Apache-2.0), including the check of the installUpdate request's key against
-// download.json's "deployment_key" before it is relayed into update.json.
-//
-// Storing the download record's release time as `update.json.released_at_ms` is ported
-// from the same upstream file at the internal monorepo's commit
-// a91334717c3e925095746946c6ce768bf36bb34a (CMP-176).
+// (Apache-2.0). Release timestamps from a91334717c3e925095746946c6ce768bf36bb34a.
 package io.codemagic.patch
 
 import android.system.Os
@@ -101,24 +96,11 @@ internal class CodemagicPatchPackageInstaller(
             }
             state.pending = CodemagicPatchPackagePointer(context.packageHash)
             state.clearPendingLaunchTracking()
-            // A fresh install supersedes any earlier crash-rollback record — the JS
-            // layer already assumes this (installUpdate.ts sets `state.failedInstall =
-            // null` on every successful install), but that in-memory belief is
-            // meaningless unless native's own persisted state agrees, since
-            // getBootState() re-hydrates JS from here on every launch. Without this,
-            // re-installing the same package hash that once rolled back (e.g. after a
-            // false-positive crash-loop trigger like a low-memory kill) would boot
-            // eligibility-check it against its own stale failure record forever
-            // (`pending != failed` in resolveBootSelection) — permanently stuck on the
-            // previous package with no error surfaced anywhere.
+            // A new install supersedes the previous rollback record.
             state.failedInstall = null
         }
-        // A new install can push the *previous* previous package out of
-        // current/previous/pending entirely (e.g. a third install while a second is
-        // still pending) — reclaim it rather than let packages/ grow unbounded.
-        // context.runningPackageHash protects whatever the WebView is still serving
-        // (relevant when this install's own mode defers activation) from being
-        // reclaimed in the same sweep — see garbageCollectSupersededPackages.
+        // Repeated installs can orphan older packages. Protect the running package when
+        // activation is deferred and the WebView still needs it.
         garbageCollectSupersededPackages(context.runningPackageHash)
     }
 
@@ -157,16 +139,22 @@ internal class CodemagicPatchPackageInstaller(
     }
 
     /**
-     * Moves an installed package to the deployment whose manifest now names it, so its
-     * metrics go there: `Active` is due again under the new key.
+     * Moves an installed package to the deployment whose manifest now names it, with the
+     * label and notes that deployment gives it, so its metrics go there: `Active` is due
+     * again under the new key.
      */
     fun setPackageDeploymentKey(
         packageHash: String,
         deploymentKey: String,
+        label: String,
+        releaseNotes: String?,
     ) {
         val metadata = storage.packageMetadata(packageHash)?.takeIf { it.optString("package_hash") == packageHash }
         requireNotNull(metadata) { "package metadata missing" }
-        storage.writeJson("packages/$packageHash/update.json", codemagicPatchRestampedUpdateJson(metadata, deploymentKey))
+        storage.writeJson(
+            "packages/$packageHash/update.json",
+            codemagicPatchRestampedUpdateJson(metadata, deploymentKey, label, releaseNotes),
+        )
     }
 
     /**
@@ -183,14 +171,8 @@ internal class CodemagicPatchPackageInstaller(
     }
 
     /**
-     * [runningPackageHash] is read by the caller *before* the pointers below are
-     * cleared, and passed through to garbage collection so the package the WebView is
-     * still serving under the default `ON_NEXT_RESTART` (every pointer that would
-     * otherwise reach it is being cleared right here) survives until `reloadBundle()`'s
-     * activation actually switches away from it. Without this, an immediately-following
-     * garbage-collection sweep would delete the live running package's own contents
-     * directory out from under the still-rendering WebView — see
-     * CodemagicPatchPlugin.kt's `reloadBundle()` and `garbageCollectSupersededPackages`.
+     * Capture the running hash before clearing pointers so collection preserves the live
+     * WebView.
      */
     fun stageEmbeddedRevert(runningPackageHash: String?) {
         storage.mutateState { state ->
@@ -205,18 +187,8 @@ internal class CodemagicPatchPackageInstaller(
     }
 
     /**
-     * Deletes every `packages/{hash}/` directory not referenced by `current`,
-     * `previous` or `pending` — the three pointers that `state.json` (and therefore
-     * this SDK) can ever reach a package through — *and* not equal to
-     * [runningPackageHash], the package the WebView is still actually serving right
-     * now, which can differ from all three pointers while an install's activation is
-     * deferred (`ON_NEXT_RESTART` and friends). Never touches any of those, so the
-     * previous package always survives for rollback, per this phase's own deliverable
-     * ("garbage-collect superseded packages, keeping the previous one for rollback" —
-     * specs/IMPLEMENTATION-PLAN.md Phase 3) — and the live one always survives until
-     * activation has actually moved off it (code-review finding: it previously did not,
-     * and got deleted out from under a still-running WebView on every
-     * `stageEmbeddedRevert()`).
+     * Retain rollback and pending packages as well as the WebView's active files, which may
+     * outlive their state pointers.
      */
     fun garbageCollectSupersededPackages(runningPackageHash: String?) {
         val reachable = storage.readState().packageHashes.toSet() + setOfNotNull(runningPackageHash)
@@ -288,8 +260,12 @@ private fun nullableMetadataString(
 internal fun codemagicPatchRestampedUpdateJson(
     metadata: JSONObject,
     deploymentKey: String,
+    label: String,
+    releaseNotes: String?,
 ): JSONObject =
     JSONObject(metadata.toString()).apply {
         put("deployment_key", deploymentKey)
+        put("label", label)
+        put("release_notes", releaseNotes ?: JSONObject.NULL)
         remove("last_active_reported_at")
     }

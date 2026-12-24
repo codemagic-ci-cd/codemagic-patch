@@ -1,4 +1,4 @@
-import type { AutoDisablePolicy, Release } from "../domain";
+import type { AutoDisablePolicy } from "../domain";
 
 export const DEFAULT_AUTO_DISABLE_POLICY: AutoDisablePolicy = {
   disableThreshold: 0.5,
@@ -79,46 +79,6 @@ export function decideAutoDisable(input: {
     rate,
     reports,
   };
-}
-
-/** What the timer judged a release on. */
-export interface AutoDisableJudgment {
-  counts: AutoDisableCounts;
-  publishedAt: Date;
-}
-
-/**
- * Re-runs a timer decision against the locked deployment's policy and the
- * locked release row. It no longer stands (`alert: false, disable: false`)
- * when the release is not the newest published one, or its publish time
- * (moved by every successful enable) differs from what the timer saw.
- */
-export function recheckAutoDisableDecision(input: {
-  isNewestPublished: boolean;
-  judged: AutoDisableJudgment;
-  now: Date;
-  policy: AutoDisablePolicy;
-  release: Pick<
-    Release,
-    "autoDisableAlertedAt" | "createdAt" | "processingFinishedAt" | "status"
-  >;
-}): AutoDisableDecision {
-  const { judged, release } = input;
-  const publishedAt = release.processingFinishedAt ?? release.createdAt;
-  if (
-    release.status !== "published" ||
-    !input.isNewestPublished ||
-    publishedAt.getTime() !== judged.publishedAt.getTime()
-  ) {
-    return noAutoDisableDecision(judged.counts);
-  }
-  return decideAutoDisable({
-    alertedAt: release.autoDisableAlertedAt,
-    counts: judged.counts,
-    now: input.now,
-    policy: input.policy,
-    publishedAt,
-  });
 }
 
 export interface AutoDisablePolicyJson {

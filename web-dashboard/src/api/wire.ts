@@ -107,6 +107,7 @@ export interface AutoDisablePolicyWire {
 
 export interface DeploymentWire {
   app_id: string;
+  phased_rollout?: Deployment["phasedRollout"];
   auto_disable?: AutoDisablePolicyWire;
   created_at: string;
   deployment_key: string;
@@ -120,6 +121,7 @@ export interface DeploymentWire {
 
 export interface ReleaseWire {
   app_id: string;
+  phased_rollout?: Release["phasedRollout"];
   auto_disabled_at?: string | null;
   auto_disabled_reports?: number | null;
   auto_disabled_rate?: number | null;
@@ -292,7 +294,8 @@ export interface ReleaseMetricsWire {
   downloaded: number;
   failed: number;
   failure_reasons: Record<string, number>;
-  failure_reason_detail_counts: Record<string, number>;
+  /** Sent by the server; the dashboard does not read it. */
+  failure_reason_detail_counts?: Record<string, number>;
   /** Absent on servers older than failure-subtype aggregation. */
   failure_subtypes?: Record<string, Record<string, number>>;
   /** Per reason, failures without a valid subtype; absent on older servers. */
@@ -756,6 +759,7 @@ export function toAutoDisableWire(policy: AutoDisablePolicy): AutoDisablePolicyW
 export function fromDeploymentWire(deployment: DeploymentWire): Deployment {
   return {
     appId: deployment.app_id,
+    phasedRollout: deployment.phased_rollout,
     autoDisable: fromAutoDisableWire(deployment.auto_disable),
     createdAt: deployment.created_at,
     deploymentKey: deployment.deployment_key,
@@ -770,6 +774,7 @@ export function fromDeploymentWire(deployment: DeploymentWire): Deployment {
 export function fromReleaseWire(release: ReleaseWire): Release {
   return {
     appId: release.app_id,
+    phasedRollout: release.phased_rollout,
     autoDisabledAt: release.auto_disabled_at ?? null,
     autoDisabledReports: release.auto_disabled_reports ?? null,
     autoDisabledRate: release.auto_disabled_rate ?? null,
@@ -962,7 +967,6 @@ export function fromReleaseMetricsWire(
     active: metrics.active,
     downloaded: metrics.downloaded,
     failed: metrics.failed,
-    failureReasonDetailCounts: metrics.failure_reason_detail_counts ?? {},
     failureReasons: metrics.failure_reasons,
     failureSubtypes: metrics.failure_subtypes ?? {},
     failureSubtypeUnspecifiedCounts:

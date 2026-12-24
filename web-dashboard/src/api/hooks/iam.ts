@@ -1,14 +1,3 @@
-// TanStack Query bindings for the IAM endpoints.
-// Conventions as established in teams.ts: single-field envelopes
-// unwrap (`{ roles }` → roles); multi-field ones (invitation outcomes,
-// provision) return as-is. Role bindings and invitations are `iam.manage`-
-// gated server-side, so callers enable useRoleBindings only for a caller the
-// server grants `iam.manage` (useTeamRole). Nothing is caught or remapped
-// here. Provisioning and service-account token rotation return the
-// show-once plaintext PAT in `token` as mutation data. Both mutations set
-// `gcTime: 0`, so the result leaves the mutation cache as soon as the dialog
-// that ran it unmounts instead of lingering for the default five minutes.
-
 import {
   useMutation,
   useQuery,
@@ -52,7 +41,6 @@ import { isSessionEnded } from "./tokens";
 /** `status` filter accepted by `GET /v1/iam/invitations`. */
 export type InvitationStatusFilter = TeamInvitationStatus | "all";
 
-/** Query keys for the IAM domain, lists scoped by team. */
 export const iamKeys = {
   all: ["iam"] as const,
   roles: () => [...iamKeys.all, "roles"] as const,
@@ -65,14 +53,7 @@ export const iamKeys = {
     [...iamKeys.invitationLists(teamId), status] as const,
 };
 
-/**
- * After a change to the team's role bindings: the caller's own access first,
- * since the binding changed may be the caller's (an admin who demotes or
- * removes themselves must stop being offered what they lost), then the member
- * list. The list is marked stale and read again only while the fresh access
- * still grants `iam.manage`, so a caller who just lost it sends no request the
- * server would refuse.
- */
+/** Refresh the caller's permissions first in case they removed or demoted themselves. */
 async function invalidateTeamMembership(
   queryClient: QueryClient,
   teamId: string,
@@ -92,7 +73,6 @@ async function invalidateTeamMembership(
   }
 }
 
-/** `GET /v1/iam/roles` (authenticated) — populates role pickers. */
 export function useRoles() {
   return useQuery({
     queryKey: iamKeys.roles(),
@@ -107,10 +87,7 @@ export function useRoles() {
   });
 }
 
-/**
- * `GET /v1/iam/role-bindings?team_id=` (`iam.manage`). Pass `enabled` from
- * `can("iam.manage")`: anyone else is answered 403, so the read is not sent.
- */
+/** Skip the request until the server confirms iam.manage. */
 export function useRoleBindings(
   teamId: string,
   { enabled = true }: { enabled?: boolean } = {},
@@ -182,7 +159,6 @@ export interface RemoveRoleBindingVariables {
   teamId: string;
 }
 
-/** `DELETE /v1/iam/role-bindings/:bindingId` (`iam.manage`) → 204; 409 `last-owner` propagates. */
 export function useRemoveRoleBinding() {
   const queryClient = useQueryClient();
   return useMutation({
@@ -197,7 +173,6 @@ export function useRemoveRoleBinding() {
   });
 }
 
-/** `GET /v1/iam/invitations?team_id=&status=` (`iam.manage`) — default `pending`. */
 export function useInvitations(
   teamId: string,
   status: InvitationStatusFilter = "pending",
@@ -247,7 +222,7 @@ export interface RevokeInvitationVariables {
   teamId: string;
 }
 
-/** `DELETE /v1/iam/invitations/:invitationId` (`iam.manage`) → 204; pending only — 409 `invitation-not-pending` propagates. */
+/** Only pending invitations can be revoked. */
 export function useRevokeInvitation() {
   const queryClient = useQueryClient();
   return useMutation({
@@ -286,16 +261,7 @@ export function useProvisionMember() {
   });
 }
 
-/**
- * `POST /v1/iam/users/:userId/rotate-token` (`iam.manage`, browser session) —
- * replaces a service account's token; its earlier tokens stop working. The
- * envelope's `token` is the show-once plaintext PAT. Nothing cached changes
- * (bindings stay, and the token list is the caller's own), so nothing is
- * invalidated. A 401 means the admin's sign-in ended before the rotation (the
- * server rolled it back) and the client has cleared the session, so the route
- * guard unmounts the page: `onSessionEnded` runs here, where it survives
- * that, as in useRevokeAllCredentials. Other problems propagate.
- */
+/** Handle session expiry here because a 401 unmounts the page before its callback can run. */
 export function useRotateServiceAccountToken(callbacks: {
   onSessionEnded: () => void;
 }) {

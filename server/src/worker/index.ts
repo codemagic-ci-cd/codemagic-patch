@@ -75,7 +75,6 @@ export type {
   PreviousPackageInfoWireFormat,
   DeploymentMetaWireFormat,
   ManifestSerializer,
-  // Phase 1: Desired State
   DesiredBundle,
   DesiredBundlePublicKey,
   DesiredDeploymentMetaDraft,
@@ -85,12 +84,10 @@ export type {
   DesiredDeploymentMeta,
   DesiredStateDraft,
   DesiredState,
-  // Phase 2: Actual State
   ActualBundleState,
   ExistingObject,
   ExistingPatchState,
   ActualState,
-  // Phase 3: Reconcile Plan
   BundlePlan,
   ReconcilePlan,
   // Context & Resolution

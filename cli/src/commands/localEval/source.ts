@@ -1,12 +1,4 @@
-/**
- * Where the evaluation stack's source lives on this machine.
- *
- * `up.sh` runs from a checkout of the repo, and a user who installed the CLI
- * from npm has none — so the CLI keeps one under its own config home and
- * fast-forwards it on every run. `--checkout` points at a checkout the user
- * already has (a contributor's working tree), which is used as it is and
- * never updated.
- */
+/** The npm package lacks the checkout required by the evaluation scripts. */
 
 import { readFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
@@ -32,12 +24,7 @@ export const UP_SCRIPT = "scripts/local-eval/up.sh";
 export const COMPOSE_FILE = "docker-compose.dev.yml";
 
 /**
- * The Compose project the stack lives under — the same name `up.sh` passes
- * and the compose file's `name:` declares, given explicitly on every
- * invocation here because the flag outranks a COMPOSE_PROJECT_NAME in the
- * user's shell. Left to Compose, the name came from the checkout's directory,
- * so a managed checkout and a clone both called `codemagic-patch` silently
- * shared one stack and `down --volumes` could reach another project's data.
+ * Override COMPOSE_PROJECT_NAME so `down --volumes` cannot target another checkout's stack.
  */
 export const COMPOSE_PROJECT = "codemagic-patch-local-eval";
 

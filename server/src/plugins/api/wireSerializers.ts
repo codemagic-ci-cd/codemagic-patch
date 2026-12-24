@@ -1,3 +1,4 @@
+import { phasedRolloutPolicyToJson } from "../../app/phasedRolloutPolicy";
 import type {
   App,
   ApiTokenMetadata,
@@ -119,6 +120,7 @@ export function toAppWire(app: App): AppWire {
 export function toDeploymentWire(deployment: Deployment): DeploymentWire {
   return {
     app_id: deployment.appId,
+    phased_rollout: phasedRolloutPolicyToJson(deployment.phasedRollout),
     auto_disable: autoDisablePolicyToJson(deployment.autoDisable),
     created_at: deployment.createdAt,
     deployment_key: deployment.deploymentKey,
@@ -133,8 +135,9 @@ export function toDeploymentWire(deployment: Deployment): DeploymentWire {
   };
 }
 
-export function toReleaseWire(release: Release): ReleaseWire {
+export function toReleaseWire(release: Release, phased?: ReleaseWire["phased_rollout"]): ReleaseWire {
   return {
+    ...(phased !== undefined ? { phased_rollout: phased } : {}),
     app_id: release.appId,
     auto_disabled_at: release.autoDisabledAt,
     auto_disabled_reports: release.autoDisabledReports,
@@ -890,6 +893,7 @@ export function toReleasePreviewWire(
     deployment: {
       app_id: preview.deployment.appId,
       app_name: preview.deployment.appName,
+      phased_rollout: phasedRolloutPolicyToJson(preview.deployment.phasedRollout),
       id: preview.deployment.id,
       name: preview.deployment.name,
       platform: preview.deployment.platform,

@@ -1,16 +1,6 @@
 // Adapted from codemagic-ci-cd/codemagic-patch@b41c6f556e13346ff9b666eb82490900672f1dd9
-// client/src/installUpdate.ts (Apache-2.0). Changes from upstream, documented in
-// specs/UPSTREAM-DIVERGENCE.md:
-// 1. `NativeCodemagicPatch` -> `CodemagicPatch` (../nativeCodemagicPatch).
-// 2. `CodemagicPatchError`/`CodemagicPatchErrorCode` now come from ../definitions — see
-//    specs/adr/0008-unified-error-taxonomy.md.
-//
-// The full-bundle retry taking its metadata from `nativeUpdateMetadata()` follows the
-// same file at the internal monorepo's commit a91334717c3e925095746946c6ce768bf36bb34a (CMP-176).
-// The retry's `deploymentKey`, the downloaded package's key checked against the handle's,
-// the key on the native install request, a superseded install rejected as not downloaded,
-// and the package's key on every event follow the per-call deployment key (see
-// ./downloadUpdate.ts).
+// client/src/installUpdate.ts (Apache-2.0). Release timestamps from
+// a91334717c3e925095746946c6ce768bf36bb34a. See specs/adr/0008-unified-error-taxonomy.md.
 
 import { CodemagicPatchError, CodemagicPatchErrorCode } from '../definitions';
 import CodemagicPatch from '../nativeCodemagicPatch';

@@ -3,7 +3,9 @@ title: 'Troubleshooting React Native & Capacitor OTA updates'
 sidebar_label: Troubleshooting and debugging
 pagination_label: Troubleshooting and debugging
 sidebar_position: 7
-description: 'Diagnose common OTA issues with cmpatch doctor, logs, and integration checks.'
+description: >-
+  Find out why an OTA update did not install or behaves unexpectedly: cmpatch
+  doctor, logs, version targeting, SDK integration, and bundle errors.
 llmsDescription: >-
   Debug OTA failures — cmpatch doctor, logs, version mismatch, SDK, bundle
   errors.
@@ -603,7 +605,7 @@ of them connects:
 <div>
 
 - `CodemagicPatchDeploymentKey` matches `cmpatch deployment list`
-- If the app passes `deploymentKey` at runtime, confirm the key matches `cmpatch deployment list` for this platform. If the deployment reaches this binary version through fingerprint matching, confirm the binary version is registered in that deployment. See [Test a release in production with selected users](/docs/using-patch/preparing-for-production#test-with-selected-users)
+- If the app passes `deploymentKey` at runtime, confirm the key matches `cmpatch deployment list` for this platform. If the deployment reaches this binary version through fingerprint matching, confirm the binary version is registered in that deployment. See [Switching deployments](/docs/using-patch/switching-deployments)
 - App binary version matches the release's target binary version
 - On React Native SDK 0.9.0+ with server 0.12.0+, the release was published **after** the installed binary was built (rebuilding the same binary version locally stamps a newer `buildTime`, so older releases are skipped — publish again after rebuilding; see [A new build of the same version](/docs/using-patch/releasing-updates#a-new-build-of-the-same-version))
 - `CodemagicPatchDownloadBaseUrl` exactly matches the server's `PUBLIC_BASE_URL`;
@@ -629,7 +631,7 @@ of them connects:
 <div>
 
 - `deploymentKey` (or a `CodemagicPatchDeploymentKey` override) matches `cmpatch-capacitor deployment list`
-- If the app passes `deploymentKey` at runtime, confirm the key matches `cmpatch-capacitor deployment list` for this platform. See [Test a release in production with selected users](/docs/using-patch/preparing-for-production#test-with-selected-users)
+- If the app passes `deploymentKey` at runtime, confirm the key matches `cmpatch-capacitor deployment list` for this platform. See [Switching deployments](/docs/using-patch/switching-deployments)
 - App binary version matches the release's target binary version exactly
 - On Capacitor SDK 0.2.0+ with server 0.12.0+, the release was published **after** the installed binary's web build was synced (rebuilding the web app and running `npx cap sync` stamps a newer `buildTime`, so older releases are skipped — publish again after rebuilding; see [A new build of the same version](/docs/using-patch/releasing-updates#a-new-build-of-the-same-version))
 - `downloadBaseUrl` exactly matches the server's `PUBLIC_BASE_URL`;

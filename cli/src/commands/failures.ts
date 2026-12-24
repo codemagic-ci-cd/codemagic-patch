@@ -1,11 +1,3 @@
-// The failure drill-down behind the dashboard's failure dialog, at deployment
-// and release scope: `deployment failures` / `release failures` read a
-// reason's codes (`…/failures`) or one code bucket's distribution
-// (`…/failures/distribution`); `deployment failure-events` /
-// `release failure-events` page through that bucket's raw events
-// (`…/failures/events`). The two nouns differ only in how the scope id is
-// resolved and in the path prefix.
-
 import type {
   DeploymentFailureEventsCommand,
   DeploymentFailuresCommand,

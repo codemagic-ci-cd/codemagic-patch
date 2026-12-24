@@ -55,8 +55,6 @@ export function compareDestination(
   return missing.length === 0 ? { kind: "complete" } : { kind: "fill", missing };
 }
 
-// --- Info.plist -----------------------------------------------------------
-
 export function readPlistDestination(text: string): PartialDestination | null {
   const parsed = parsePlistDocument(text);
   return parsed === null
@@ -238,8 +236,6 @@ export async function locateIosAppTarget(iosRoot: string): Promise<IosAppTarget>
         : `Several application targets: ${candidates.map((c) => c.name).join(", ")}`,
   };
 }
-
-// --- strings.xml -----------------------------------------------------------
 
 export function readStringsDestination(text: string): PartialDestination | null {
   const strings = parseStrings(text);

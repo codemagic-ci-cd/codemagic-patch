@@ -1,16 +1,5 @@
-// Capacitor discovery for `doctor` (specs/doctor/Spec.md › Capacitor discovery): what the
-// app's own project says about its OTA setup, read statically and within bounds. The
-// counterpart of `discoverDoctorProject` in cli/src/doctor/discovery.ts
-// (@codemagic/patch-cli 0.6.0), with the same result shape — findings per project and
-// per platform, each platform's intent, effective settings and binding — so the command
-// turns either into checks the same way.
-//
-// Per platform, a setting resolves as the SDK resolves it: the native override
-// (androidProject.ts / iosProject.ts) wins; without one, the Capacitor config applies.
-// The config value is taken from the source config (`capacitor.config.*`), which the next
-// `npx cap sync` writes into the native project; only when the source computes it is the
-// synced copy — the result of the last sync — used instead. A setting the build decides
-// stays unresolved: no value is guessed for comparisons, binding or probes.
+// Prefer source settings for the next build. The synced copy can resolve computed values
+// from the last sync.
 
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
@@ -64,7 +53,6 @@ export type PlatformDiscovery = {
     appId?: string;
     deployment?: string;
     deploymentId?: string;
-    /** `key`: found by the app's deployment key (Spec.md › Key-based binding). */
     method?: "explicit" | "key";
     state: "resolved" | "unresolved";
   };
@@ -140,10 +128,6 @@ export async function discoverCapacitorProject(input: DiscoveryInput): Promise<P
   result.webAssets.push(await webDirFinding(root, config));
   return result;
 }
-
-// ---------------------------------------------------------------------------
-// Project
-// ---------------------------------------------------------------------------
 
 function configFinding(config: CapacitorConfigSource, capacitorProject: boolean): DiscoveryFinding {
   const ignored = config.ignored.length
@@ -362,10 +346,6 @@ async function webDirFinding(root: string, config: CapacitorConfigSource): Promi
         evidence: { sources: [directory], webDir },
       };
 }
-
-// ---------------------------------------------------------------------------
-// Platforms
-// ---------------------------------------------------------------------------
 
 async function discoverPlatform(
   root: string,

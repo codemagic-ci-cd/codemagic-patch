@@ -1,17 +1,4 @@
-// Per-team RBAC gating for the current user. The server answers what the
-// caller may do on the team (`GET /v1/teams/:teamId/access`, through
-// useTeamAccess) and `can()` reads its `permissions`; the dashboard keeps no
-// role matrix of its own, so a custom role or a managed-instance grant gates
-// the same way the server decides. The server stays the final authority on
-// every mutation; this only decides which controls to offer.
-//
-// On an app's pages, pass its `appId`: `can()` then also grants what the
-// caller's role on that one app grants (`access.apps`), so a member with a
-// developer role on one app can release there without a team role.
-//
-// A failed access read is not a "no": `can()` answers false, and `error`
-// carries the failure so a screen that is entirely gated (Members, Webhooks)
-// shows it with a retry instead of a permission notice.
+// Use effective permissions from the server. Role names alone cannot determine access.
 
 import { useCallback, useMemo } from "react";
 

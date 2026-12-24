@@ -1,6 +1,8 @@
 ---
 title: 'Capacitor & Ionic OTA plugin native setup'
-description: Install the Capacitor Patch plugin and its CLI, and configure per-platform keys.
+description: >-
+  Add OTA updates to a Capacitor or Ionic app: install the Patch plugin and
+  CLI, create one app per platform, and set up capacitor.config.ts.
 llmsDescription: >-
   Install @codemagic/capacitor-patch and cmpatch-capacitor, create one app per
   platform, set capacitor.config.ts, run cap sync.
@@ -151,7 +153,7 @@ Bundle selection needs no extra wiring. The plugin selects the package in its na
 
 ## Build for different deployments
 
-Select the deployment key at build time to produce Staging and Production binaries from the same project. If both deployments use the same server, the API and download URLs stay the same. Changing these configured values requires a new binary. To check another deployment at runtime without shipping a separate binary, pass `deploymentKey` per call. See [Test a release in production with selected users](/docs/using-patch/preparing-for-production#test-with-selected-users).
+Select the deployment key at build time to produce Staging and Production binaries from the same project. If both deployments use the same server, the API and download URLs stay the same. Changing these configured values requires a new binary. To check another deployment at runtime without shipping a separate binary, pass `deploymentKey` per call. See [Switching deployments](/docs/using-patch/switching-deployments).
 
 Read the keys from environment variables in `capacitor.config.ts`, and run `npx cap sync` before the native build:
 

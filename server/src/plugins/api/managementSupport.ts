@@ -1,3 +1,4 @@
+import { parsePhasedRolloutPatch, type PhasedRolloutPatch } from "../../app/phasedRolloutPolicy";
 import { deploymentGateUpdateWarnings } from "../../app/deploymentReleaseGates";
 import {
   createProblem,
@@ -842,6 +843,7 @@ export function parseDeploymentUpdateInput(
   | {
       kind: "success";
       value: {
+        phasedRollout?: PhasedRolloutPatch;
         autoDisable?: AutoDisablePolicyPatch;
         deploymentId: string;
         name?: string;
@@ -869,6 +871,7 @@ export function parseDeploymentUpdateInput(
 
   if (
     !hasName &&
+    body.phased_rollout === undefined &&
     !hasAutoDisable &&
     !hasRequirePromotion &&
     !hasRequireServiceAccount &&
@@ -877,7 +880,7 @@ export function parseDeploymentUpdateInput(
     return {
       kind: "error",
       problem: singleFieldValidationProblem(
-        "deployment update body must include name, auto_disable, require_promotion, require_service_account or protected",
+        "deployment update body must include name, phased_rollout, auto_disable, require_promotion, require_service_account or protected",
         "body",
         "required",
       ),
@@ -885,6 +888,7 @@ export function parseDeploymentUpdateInput(
   }
 
   const value: {
+    phasedRollout?: PhasedRolloutPatch;
     autoDisable?: AutoDisablePolicyPatch;
     deploymentId: string;
     name?: string;
@@ -906,6 +910,14 @@ export function parseDeploymentUpdateInput(
       };
     }
     value.name = name;
+  }
+
+  if (body.phased_rollout !== undefined) {
+    const parsed = parsePhasedRolloutPatch(body.phased_rollout);
+    if (parsed.kind === "error") {
+      return { kind: "error", problem: singleFieldValidationProblem(parsed.message, parsed.field, "invalid_value") };
+    }
+    value.phasedRollout = parsed.value;
   }
 
   if (hasAutoDisable) {

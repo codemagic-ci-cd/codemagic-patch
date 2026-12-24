@@ -1,9 +1,5 @@
-// Dashboard-facing API DTOs. Most request body types already match the server
-// wire shape; OAuth and IAM keep the UI-friendly camelCase input shape and are
-// converted explicitly in api/wire.ts. Response types below are post-mapping
-// shapes consumed by hooks/pages; server snake_case response DTOs live in
-// api/wire.ts.
-// Problem details ported from server/src/app/problemDetails.ts.
+import type { PhasedRolloutPolicy } from "../model/deployment";
+// OAuth and IAM inputs use camelCase in the UI and are converted at the API boundary.
 
 import type { ApiTokenMetadata } from "../model/apiToken";
 import type { App } from "../model/app";
@@ -22,16 +18,11 @@ import type { AutoDisablePolicyWire } from "./wire";
 import type { Team } from "../model/team";
 import type { User } from "../model/user";
 
-// ---------------------------------------------------------------------------
-// Request bodies (wire casing as the server parses them)
-// ---------------------------------------------------------------------------
-
-/** `POST /v1/teams` */
 export interface TeamCreateBody {
   name: string;
 }
 
-/** `POST /v1/apps` — an omitted `framework` is stored as `react-native`. */
+/** The server defaults an omitted framework to react-native. */
 export interface AppCreateBody {
   framework?: string;
   name: string;
@@ -53,28 +44,24 @@ export interface AppUpdateBody {
   require_code_signing?: boolean;
 }
 
-/** `POST /v1/apps/:appId/transfer` — destination team; Idempotency-Key header is required. */
+/** Transfers require an idempotency key. */
 export interface AppTransferBody {
   team_id: string;
 }
 
-/** `POST /v1/apps/:appId/deployments` */
 export interface DeploymentCreateBody {
   name: string;
 }
 
 /** `PATCH /v1/deployments/:deploymentId` — at least one of `name` / `auto_disable` / `protected`. */
 export interface DeploymentUpdateBody {
+  phased_rollout?: PhasedRolloutPolicy;
   auto_disable?: Partial<AutoDisablePolicyWire>;
   name?: string;
   protected?: boolean;
 }
 
-/**
- * `PATCH /v1/releases/:releaseId` — `status` is mutually exclusive with the
- * metadata fields (combining them yields 400 `status-transition-conflict`).
- * `rollout_percentage` may only increase (1–100).
- */
+/** Status cannot be combined with metadata changes. */
 export interface ReleasePatchBody {
   is_mandatory?: boolean;
   release_notes?: string | null;
@@ -83,7 +70,6 @@ export interface ReleasePatchBody {
   target_binary_version?: string;
 }
 
-/** `POST /v1/releases/:releaseId/promote` */
 export interface ReleasePromoteBody {
   destination_deployment_id: string;
   disabled?: boolean;
@@ -95,19 +81,17 @@ export interface ReleasePromoteBody {
   target_binary_version?: string;
 }
 
-/** `POST /v1/deployments/:deploymentId/rollback` — omit the label to target the previous release. */
+/** Omit the label to target the previous release. */
 export interface DeploymentRollbackBody {
   expected_target_release_id?: string;
   target_release_label?: string;
 }
 
-/** `POST /v1/auth/tokens` */
 export interface ApiTokenCreateBody {
   display_name: string;
   expires_in_days?: number;
 }
 
-/** `POST /v1/auth/oauth/callback` hook input; api/wire.ts maps to snake_case. */
 export interface OAuthCallbackBody {
   provider: string;
   code: string;
@@ -115,12 +99,11 @@ export interface OAuthCallbackBody {
   codeVerifier: string;
 }
 
-/** `POST /v1/auth/refresh` and `POST /v1/auth/logout` hook input. */
 export interface OAuthRefreshBody {
   refreshToken: string;
 }
 
-/** `POST /v1/iam/role-bindings` hook input — exactly one of `userId` or `email`. */
+/** Supply exactly one of userId or email. */
 export interface IamRoleBindingCreateBody {
   teamId: string;
   roleId: string;
@@ -130,7 +113,6 @@ export interface IamRoleBindingCreateBody {
   email?: string;
 }
 
-/** `PATCH /v1/iam/role-bindings/:bindingId` hook input — moves the binding to `roleId`. */
 export interface IamRoleBindingUpdateBody {
   bindingId: string;
   roleId: string;
@@ -138,7 +120,6 @@ export interface IamRoleBindingUpdateBody {
   teamId: string;
 }
 
-/** `POST /v1/iam/invitations` hook input. */
 export interface IamInvitationCreateBody {
   teamId: string;
   // Exactly one of email | githubHandle (validated server-side).
@@ -150,7 +131,6 @@ export interface IamInvitationCreateBody {
   expiresInDays?: number;
 }
 
-/** `POST /v1/iam/users` hook input — provisions a user + role binding + show-once PAT. */
 export interface IamUserProvisionBody {
   teamId: string;
   email: string;
@@ -162,10 +142,6 @@ export interface IamUserProvisionBody {
   expiresInDays?: number;
 }
 
-/**
- * `POST /v1/iam/users/:userId/rotate-token` hook input — replaces the token of
- * a service account `teamId` owns. No `expiresInDays` → the token never expires.
- */
 export interface IamUserTokenRotateBody {
   teamId: string;
   userId: string;
@@ -173,55 +149,39 @@ export interface IamUserTokenRotateBody {
   expiresInDays?: number;
 }
 
-// ---------------------------------------------------------------------------
-// Response envelopes — management (managementRoutes.ts)
-// ---------------------------------------------------------------------------
-
-/** `GET /v1/teams` */
 export interface TeamsListResponse {
   teams: Team[];
 }
 
-/** `POST /v1/teams` (201) and `GET /v1/teams/:teamId`. */
 export interface TeamResponse {
   team: Team;
 }
 
-/** `GET /v1/teams/:teamId/apps` */
 export interface AppsListResponse {
   apps: App[];
 }
 
-/** `POST /v1/apps` (201) and `POST /v1/apps/:appId/transfer` (200). */
 export interface AppWithDeploymentsResponse {
   app: App;
   deployments: Deployment[];
 }
 
-/** `GET /v1/apps/:appId` and `PATCH /v1/apps/:appId`. `DELETE` returns 204. */
 export interface AppResponse {
   app: App;
 }
 
-/** `GET /v1/apps/:appId/deployments` */
 export interface DeploymentsListResponse {
   deployments: Deployment[];
 }
 
-/** `POST /v1/apps/:appId/deployments` (201) and `PATCH /v1/deployments/:deploymentId`. `DELETE` returns 204. */
 export interface DeploymentResponse {
   deployment: Deployment;
 }
 
-/** `POST /v1/deployments/:deploymentId/clear` */
 export interface DeploymentClearResponse {
   deletedReleaseCount: number;
   deployment: Deployment;
 }
-
-// ---------------------------------------------------------------------------
-// Response envelopes — releases (releaseRoutes.ts)
-// ---------------------------------------------------------------------------
 
 /** Pagination envelope shared by the release and metrics list endpoints. */
 export interface Pagination {
@@ -237,25 +197,21 @@ export interface ReleaseListItem {
   metrics?: ReleaseMetrics;
 }
 
-/** `GET /v1/deployments/:deploymentId/releases?include=metrics&limit&offset` */
 export interface ReleasesListResponse {
   releases: ReleaseListItem[];
   pagination: Pagination;
 }
 
-/** `GET /v1/releases/:releaseId` */
 export interface ReleaseReadResponse {
   release: Release;
   job: ReleaseJob | null;
   targets: ReleaseTarget[];
 }
 
-/** `GET /v1/deployments/:deploymentId/binary-versions` */
 export interface BinaryVersionsListResponse {
   binaryVersions: BinaryVersionListEntry[];
 }
 
-/** `DELETE /v1/deployments/:deploymentId/binary-versions/:binaryVersion[?dry_run=true]` */
 export interface BinaryVersionRemoveResponse {
   previous: BinaryVersionRecord;
   deliveryChanges: BinaryVersionDeliveryChange[];
@@ -264,7 +220,7 @@ export interface BinaryVersionRemoveResponse {
   reconcile: BinaryVersionReconcile | null;
 }
 
-/** `PATCH /v1/releases/:releaseId` (200; a no-op patch returns 204 with no body). */
+/** A no-op patch has no response body. */
 export interface ReleasePatchResponse {
   release: Release;
   job: ReleaseJob;
@@ -287,16 +243,11 @@ export type ReleaseCreationWarning =
       releaseEngine?: string | null;
     };
 
-/** `POST /v1/releases/:releaseId/promote` and `POST /v1/deployments/:deploymentId/rollback` (201). */
 export interface ReleaseLifecycleResponse {
   release: Release;
   job: ReleaseJob;
   warnings?: ReleaseCreationWarning[];
 }
-
-// ---------------------------------------------------------------------------
-// Response envelopes — metrics (metricsRoutes.ts)
-// ---------------------------------------------------------------------------
 
 /** Per-release counter element emitted by both metrics query endpoints (hash-keyed aggregation). */
 export interface ReleaseMetricsEntry {
@@ -308,7 +259,6 @@ export interface ReleaseMetricsEntry {
   metrics: ReleaseMetrics;
 }
 
-/** `GET /v1/metrics/deployments/:deploymentId?limit&offset` */
 export interface DeploymentMetricsResponse {
   releases: ReleaseMetricsEntry[];
   pagination: Pagination;
@@ -326,7 +276,6 @@ export interface ReleaseBinaryVersionMetrics {
   successRate: number | null;
 }
 
-/** `GET /v1/metrics/releases/:releaseId` */
 export interface ReleaseMetricsResponse {
   release: ReleaseMetricsEntry;
 }
@@ -337,34 +286,19 @@ export interface ReleaseMetricsDetail extends ReleaseMetricsEntry {
   binaryVersions: ReleaseBinaryVersionMetrics[];
 }
 
-// ---------------------------------------------------------------------------
-// Response envelopes — IAM (iamRoutes.ts / iamSupport.ts)
-// ---------------------------------------------------------------------------
-
-/** `GET /v1/iam/roles` */
 export interface RolesListResponse {
   roles: RoleDefinition[];
 }
 
-/** `GET /v1/iam/role-bindings?teamId` */
 export interface RoleBindingsListResponse {
   roleBindings: RoleBinding[];
 }
 
-/** `GET /v1/iam/invitations?teamId&status` */
 export interface InvitationsListResponse {
   invitations: TeamInvitation[];
 }
 
-/**
- * `POST /v1/iam/invitations` — discriminated by `outcome`: `pending` (201 new /
- * 200 existing), or 200 when the email already has an account
- * (`accepted_existing_user`) or already holds the role (`already_granted`,
- * `invitation` is null). `DELETE /v1/iam/invitations/:id` returns 204.
- * `created`: whether this call created something (an invitation, or a role
- * binding for `accepted_existing_user`). Absent when the server did not say,
- * which is not the same as false.
- */
+/** An invitation can resolve immediately when the account or role already exists. */
 export type InvitationCreateResponse =
   | {
       created?: boolean;
@@ -400,7 +334,7 @@ export interface IamProvisionedUser {
   id: string;
 }
 
-/** `POST /v1/iam/users` (201) — `token` is the show-once plaintext PAT. */
+/** The plaintext token is available only in this response. */
 export interface IamUserProvisionResponse {
   apiToken: ApiTokenMetadata;
   roleBinding: RoleBinding;
@@ -408,10 +342,7 @@ export interface IamUserProvisionResponse {
   user: IamProvisionedUser;
 }
 
-/**
- * `POST /v1/iam/users/:userId/rotate-token` (201) — `token` is the show-once
- * plaintext PAT; every earlier token of the account has stopped working.
- */
+/** All previous tokens stop working on rotation. */
 export interface IamUserTokenRotateResponse {
   apiToken: ApiTokenMetadata;
   revokedApiTokenCount: number;
@@ -423,10 +354,6 @@ export interface IamUserTokenRotateResponse {
   };
 }
 
-// ---------------------------------------------------------------------------
-// Response envelopes — auth (authRoutes.ts / authSupport.ts)
-// ---------------------------------------------------------------------------
-
 /** Trimmed user embedded in session responses (NOT the full `User` from `GET /v1/users/me`). */
 export interface SessionUser {
   createdAt: string;
@@ -435,7 +362,6 @@ export interface SessionUser {
   id: string;
 }
 
-/** `POST /v1/auth/oauth/callback` (200) — also emitted by `POST /v1/auth/oauth/cli/exchange` (CLI browser login). */
 export interface SessionResponse {
   accessToken: string;
   accessTokenExpiresAt: string;
@@ -444,7 +370,6 @@ export interface SessionResponse {
   user: SessionUser;
 }
 
-/** `POST /v1/auth/refresh` (200) — rotated pair; no `user` field. `POST /v1/auth/logout` returns 204. */
 export interface RefreshResponse {
   accessToken: string;
   accessTokenExpiresAt: string;
@@ -452,16 +377,10 @@ export interface RefreshResponse {
   refreshTokenExpiresAt: string;
 }
 
-/** `GET /v1/users/me` */
 export interface MeResponse {
   user: User;
 }
 
-/**
- * `GET /v1/server/status` — one probe envelope per check so the Status page
- * renders them uniformly; `skipped` means the probe does not apply to this
- * deployment and is not a failure.
- */
 export type ServerStatusProbe<TDetails extends object = Record<never, never>> =
   | ({ status: "ok" } & TDetails)
   | { error: string; status: "error" }
@@ -516,18 +435,16 @@ export interface ServerStatus {
   };
 }
 
-/** `GET /v1/auth/tokens` */
 export interface ApiTokensListResponse {
   apiTokens: ApiTokenMetadata[];
 }
 
-/** `POST /v1/auth/tokens` (201) — `token` is the show-once plaintext secret. `DELETE /v1/auth/tokens/:tokenId` returns 204. */
+/** The plaintext token is available only in this response. */
 export interface ApiTokenCreateResponse {
   apiToken: ApiTokenMetadata;
   token: string;
 }
 
-/** `POST /v1/auth/cli/authorizations` request (authenticated; the /cli/authorize approve page). */
 export interface CliAuthorizationBody {
   codeChallenge: string;
   port: number;
@@ -565,10 +482,6 @@ export interface OAuthWebConfig {
   /** Absent = normal mode; "local-dev" = local evaluation stack. */
   mode?: string;
 }
-
-// ---------------------------------------------------------------------------
-// Problem details (RFC 9457) — ported from server/src/app/problemDetails.ts
-// ---------------------------------------------------------------------------
 
 export type ProblemTypeSuffix =
   | "account-disabled"

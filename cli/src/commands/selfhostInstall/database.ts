@@ -1,9 +1,3 @@
-/**
- * A first install's database: on the server, or a Postgres the operator
- * already runs. The mode is fixed when install.sh writes the env file, so
- * repair never reaches this.
- */
-
 import { randomBytes } from "node:crypto";
 
 import {

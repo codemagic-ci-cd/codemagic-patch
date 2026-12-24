@@ -96,6 +96,31 @@ export function binaryVersionSourceLabel(
     : source;
 }
 
+/**
+ * Collapsed-row summary. A row that is not `registered` has not had its store
+ * build registered, whether the table chip says "inferred" or "not registered".
+ */
+export function binaryVersionListSummary(
+  entries: readonly Pick<BinaryVersionRecord, "source">[],
+): string {
+  const total = entries.length;
+  const versions = total === 1 ? "1 version" : `${total} versions`;
+  const unregistered = entries.filter(
+    (entry) => entry.source !== "registered",
+  ).length;
+  if (unregistered === 0) {
+    return versions;
+  }
+  if (unregistered === total) {
+    return total === 1
+      ? "1 version, not registered"
+      : `${versions}, none registered`;
+  }
+  const notRegistered =
+    unregistered === 1 ? "1 not registered" : `${unregistered} not registered`;
+  return `${versions}, ${notRegistered}`;
+}
+
 export interface BinaryVersionRemoval {
   description: string;
   /** Whether the removed row has a stored embedded bundle. */

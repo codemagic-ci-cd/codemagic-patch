@@ -1,30 +1,7 @@
 // Adapted from codemagic-ci-cd/codemagic-patch@b41c6f556e13346ff9b666eb82490900672f1dd9
-// client/src/downloadUpdate.ts (Apache-2.0). Changes from upstream, documented in
-// specs/UPSTREAM-DIVERGENCE.md:
-// 1. `DeviceEventEmitter.addListener(...)` (RN's device-wide event bus, needing a
-//    manual packageHash/artifactType filter) -> `CodemagicPatch.addListener(...)`, the
-//    Capacitor plugin proxy's own event mechanism (every Capacitor plugin gets one; see
-//    ionic-team/capacitor core/src/web-plugin.ts and core/runtime.ts). Already scoped to
-//    this plugin instance, but the packageHash/artifactType filter is kept anyway for
-//    defense in depth. Two mechanical differences follow from this: Capacitor's
-//    `addListener()` returns a `Promise<PluginListenerHandle>` (RN's is synchronous), and
-//    its `remove()` is async (RN's is synchronous) — both awaited below.
-// 2. `NativeCodemagicPatch` -> `CodemagicPatch` (../nativeCodemagicPatch).
-// 3. `CodemagicPatchError`/`CodemagicPatchErrorCode` now come from ../definitions — see
-//    specs/adr/0008-unified-error-taxonomy.md.
-//
-// `nativeUpdateMetadata()` (the release time passed to native with a download) is
-// ported verbatim from the same file at the internal monorepo's commit
-// a91334717c3e925095746946c6ce768bf36bb34a (CMP-176).
-//
-// The per-call deployment key (a check result bound to its key, the package's key on
-// every event and on the `downloadUpdate` request, one downloaded package per hash)
-// follows the React Native SDK's same change.
-//
-// The event name `CodemagicPatchDownloadProgress` and its payload shape
-// (packageHash/artifactType/receivedBytes/totalBytes) are a contract this file expects
-// a Phase 4 native `downloadUpdate()` implementation to call via `notifyListeners()` —
-// see specs/PROTOCOL-CONFORMANCE.md.
+// client/src/downloadUpdate.ts (Apache-2.0). Release timestamps from
+// a91334717c3e925095746946c6ce768bf36bb34a. Capacitor delivers progress through plugin
+// listeners. See specs/adr/0008-unified-error-taxonomy.md.
 
 import {
   CodemagicPatchError,

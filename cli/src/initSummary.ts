@@ -1,14 +1,3 @@
-/**
- * What `cmpatch init` says when it is done.
- *
- * The config it wrote is the smallest part of the answer. The person reading
- * this has a linked project and, usually, an app with no SDK in it yet — so
- * the summary reads back what was linked, then says what happens outside the
- * CLI next: wiring the SDK, publishing, and where in the dashboard the result
- * shows up. Rendered through the action view so `--format json` and piped
- * output keep the record this is built from.
- */
-
 import { FIRST_RELEASE_DOCS_URL, NATIVE_SETUP_DOCS_URL } from "./branding";
 import { isRecord, PLAIN_PALETTE, type Palette } from "./output";
 import type { ActionSummary } from "./resultView";

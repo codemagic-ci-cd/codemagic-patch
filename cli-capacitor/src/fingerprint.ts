@@ -1,20 +1,5 @@
-// This CLI computes no native fingerprint — there is no agreed definition of one
-// for a Capacitor app yet (client-capacitor ADR-0005).
-// The release upload contract still requires a non-empty `fingerprint`, and the
-// server does two things with it:
-//
-//   1. The first fingerprint a deployment sees for a binary version becomes that
-//      version's registered fingerprint; later uploads that disagree are flagged.
-//   2. The release worker also delivers a release to every OTHER binary version of
-//      the deployment whose registered fingerprint equals the release's.
-//
-// So the value sent here has to be the same for every release of one binary
-// version (or (1) would flag each upload) and different for every other binary
-// version (or (2) would hand a web bundle to a native build it was never tested
-// on). Deriving it from the target binary version gives exactly that for a release
-// that keeps the target it was uploaded with. Retargeting one afterwards (PATCH, or
-// promote with another version) carries the label to a version it does not name —
-// cli-capacitor-tech-spec §4 has the consequence.
+// Capacitor has no native fingerprint. Use a stable value per binary version because the
+// server shares releases across matching fingerprints.
 
 export const BINARY_VERSION_FINGERPRINT_PREFIX = "binary-version:";
 

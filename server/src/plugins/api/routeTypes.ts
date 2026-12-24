@@ -56,6 +56,7 @@ import type {
   ReleaseListRouteHandler,
   ReleaseFailureCodesRouteHandler,
   ReleaseMetricsReadRouteHandler,
+  RolloutPauseHandler,
   ReleasePatchRouteHandler,
   ReleasePreviewRouteHandler,
   ReleasePromoteRouteHandler,
@@ -154,6 +155,7 @@ export interface DeploymentCreateBody {
 }
 
 export interface DeploymentUpdateBody {
+  phased_rollout?: unknown;
   auto_disable?: unknown;
   name?: unknown;
   protected?: unknown;
@@ -330,6 +332,7 @@ export interface ApiRoutesOptions {
   releaseFailureEventsHandler?: FailureEventsRouteHandler;
   releaseListHandler?: ReleaseListRouteHandler;
   releaseMetricsReadHandler?: ReleaseMetricsReadRouteHandler;
+  rolloutPauseHandler?: RolloutPauseHandler;
   releasePatchHandler?: ReleasePatchRouteHandler;
   releasePreviewHandler?: ReleasePreviewRouteHandler;
   releaseGateCheckHandler?: ReleaseGateCheckRouteHandler;

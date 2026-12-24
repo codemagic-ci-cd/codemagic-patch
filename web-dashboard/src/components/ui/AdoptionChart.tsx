@@ -1,10 +1,5 @@
-// Adoption-over-time chart: active devices per UTC day,
-// one line per release plus a deployment-wide Total line (true distinct
-// counts — not the sum of the series).
-//
-// Categorical palette, fixed assignment order: blue, orange, green, magenta.
-// Total wears heading ink, never a series hue. Hexes live in brand.css
-// (--color-chart-*). Dark mode keeps the hues and uses a quieter chroma.
+// The total counts distinct devices. Summing releases would count devices that switched
+// versions twice.
 
 import { useMemo } from "react";
 

@@ -1,9 +1,4 @@
-// "Codemagic Patch build metadata" for Android (client/specs/build-integration/Spec.md).
-// The app module applies this file with the one line in build-integration.json,
-// which finds it in the installed SDK and, with the opt-out on, does not apply
-// it at all. One task per variant runs the SDK writer
-// next to it and attaches its output directory as a generated asset source, so
-// the file is packaged at assets/CodemagicPatchBuild.json.
+// Attach the record as a generated asset so each variant packages its own metadata.
 
 import javax.inject.Inject
 import org.gradle.process.ExecOperations

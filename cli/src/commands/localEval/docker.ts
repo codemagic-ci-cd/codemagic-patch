@@ -1,14 +1,4 @@
-/**
- * Docker on this machine: is it installed, is it running, may the CLI fix
- * either.
- *
- * The one preflight that turned real evaluations into a wall of errors was a
- * Docker Desktop that had never been started. `up.sh` checks for the `docker`
- * binary only, so both answers are established here, before the script runs,
- * and each has a consent-gated fix — the same offer-and-ask shape as the ssh
- * installer's Docker bootstrap, on the user's own machine instead of a
- * server. Nothing is installed or started without a yes or its flag.
- */
+/** Check both installation and daemon readiness before starting the evaluation stack. */
 
 import { PRODUCT_NAME } from "../../branding";
 import { compareVersions } from "../../semver";
@@ -163,10 +153,6 @@ export async function ensureDocker(
   }
 }
 
-// ---------------------------------------------------------------------------
-// Installing
-// ---------------------------------------------------------------------------
-
 async function installDocker(
   deps: CommandDeps,
   input: EnsureDockerInput,
@@ -246,24 +232,7 @@ async function installDocker(
   );
 }
 
-/**
- * Docker Desktop without Homebrew: Docker's own command-line install — the
- * DMG, `hdiutil`, and the installer the bundle ships — which is also all the
- * cask does. Decided in
- * `wiki/discussions/local-eval-docker-desktop-install.md`; the short form:
- *
- * - `--user` so the CLI symlinks exist right after the install and first
- *   launch needs no admin password; no `--accept-license`, because the
- *   Docker Subscription Service Agreement is paid above a company size and
- *   is the user's to accept, at first launch, as the start step expects.
- * - The always-latest URL over TLS. Docker publishes no checksum for the
- *   Mac DMG (release notes carry none; the `.sha256sum` path is denied), so
- *   pinning would mean carrying our own hash per monthly release, as the
- *   cask does. The Linux path (get.docker.com) has the same trust.
- * - Before the download, the release feed the app itself updates from says
- *   which version, how large, and the macOS it needs — shown in the
- *   question, and refused early when this Mac is too old.
- */
+/** Use Docker's bundled installer when Homebrew is unavailable. */
 async function installDesktopFromDmg(
   deps: CommandDeps,
   input: EnsureDockerInput,
@@ -414,10 +383,6 @@ const LINUX_INSTALL_SCRIPT = [
   'if [ "$(id -u)" != 0 ]; then $sudo_prefix usermod -aG docker "$(id -un)"; fi',
   "if command -v systemctl >/dev/null 2>&1; then $sudo_prefix systemctl enable --now docker >/dev/null 2>&1 || true; fi",
 ].join("\n");
-
-// ---------------------------------------------------------------------------
-// Starting
-// ---------------------------------------------------------------------------
 
 async function startDocker(
   deps: CommandDeps,
@@ -623,10 +588,6 @@ async function appInstalled(deps: CommandDeps, name: string): Promise<boolean> {
   }
   return false;
 }
-
-// ---------------------------------------------------------------------------
-// Consent
-// ---------------------------------------------------------------------------
 
 /**
  * A change to this machine needs a yes or its flag. A scripted run without

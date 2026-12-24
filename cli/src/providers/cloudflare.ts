@@ -1,14 +1,6 @@
 import { r2Account } from "../../../scripts/selfhost/lib/r2-privacy.cjs";
 export { r2Account };
-/**
- * The Cloudflare calls the setup wizard makes, as pure input → typed-result
- * functions. No prompting and no user-facing copy.
- *
- * The credential involved is a **setup-time** one in the plan's sense only for
- * the zone lookup; the same token is then handed to the server, which uses it
- * at runtime to purge the edge cache after each release. Nothing is stored on
- * this side.
- */
+/** Keep setup credentials transient and presentation outside the provider client. */
 
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
@@ -16,16 +8,7 @@ import { ProviderHttpError } from "./providerError";
 
 export const CLOUDFLARE_API_BASE_URL = "https://api.cloudflare.com/client/v4";
 
-/**
- * The token-creation deep link, pre-scoped to exactly what the server needs.
- *
- * The permission keys are pinned by a live check against dash.cloudflare.com,
- * not by the docs: cache purge is `{"key":"cache","type":"purge"}` and NOT
- * `cache_purge`/`edit`, and an unrecognised entry is **dropped silently** —
- * the form still opens, just without that permission, and the failure then
- * surfaces much later as a purge that does nothing. `zone`/`read` rides along
- * so the wizard can look the zone up instead of asking for its id.
- */
+/** Keep permission keys aligned with the dashboard's token creation form. */
 export function buildTokenTemplateUrl(input: { name: string }): string {
   const permissions = JSON.stringify([
     { key: "zone", type: "read" },

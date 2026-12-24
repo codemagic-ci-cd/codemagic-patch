@@ -1,9 +1,3 @@
-/**
- * Codemagic docs brand tokens
- * Mirrors codemagic-docs/assets/scss/_variables.scss
- * Distinct from marketing neverblue / sunrise in brand.css.
- */
-
 html {
   /* Brand (docs) */
   --cm-blue: #0957ff;
@@ -40,7 +34,6 @@ html {
   --cm-docs-code-radius: 2px;
   --cm-font-docs: 'Metropolis', sans-serif;
 
-  /* Article type scale (codemagic-docs _article.scss) — px, not rem */
   --cm-docs-h1: 36px;
   --cm-docs-h2: 30px;
   --cm-docs-h3: 26px;

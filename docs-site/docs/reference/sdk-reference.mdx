@@ -2,7 +2,9 @@
 title: 'React Native & Capacitor OTA SDK API reference'
 sidebar_label: SDK reference
 pagination_label: SDK reference
-description: Reference for the Patch JavaScript client API.
+description: >-
+  Functions, options, install modes, and errors in the Patch JavaScript API
+  for React Native and Capacitor, with requirements and native configuration.
 llmsDescription: 'JS API: wrap (React Native) or start (Capacitor), sync, install modes, error codes.'
 ---
 
@@ -234,7 +236,7 @@ Calls `notifyAppReady()` first on every invocation. Uses `mandatoryInstallMode` 
 
 Pass `deploymentKey` in `options` to check a deployment other than the configured default. The SDK does not store `deploymentKey` between calls. Pass the same `deploymentKey` on every update check, or pass it once to `wrap()` or `start()`. Mixing calls with different keys switches the device between deployments and downloads a full bundle each time. The SDK logs one warning per app launch when a check reaches the server under a different key from the previous check.
 
-A valid `deploymentKey` is a non-empty string containing only ASCII letters, digits, `-`, `_`, `.`, and `~`. It cannot be `.` or contain `..`. An invalid `deploymentKey` does not fall back to the default key. It logs a console warning, including in release builds, and `sync()` resolves with status `"error"`. An unknown key is not an error. The server returns 404, and `sync()` resolves with status `"up-to-date"` without logging an error. See [Test a release in production with selected users](/docs/using-patch/preparing-for-production#test-with-selected-users).
+A valid `deploymentKey` is a non-empty string containing only ASCII letters, digits, `-`, `_`, `.`, and `~`. It cannot be `.` or contain `..`. An invalid `deploymentKey` does not fall back to the default key. It logs a console warning, including in release builds, and `sync()` resolves with status `"error"`. An unknown key is not an error. The server returns 404, and `sync()` resolves with status `"up-to-date"` without logging an error. See [Switching deployments](/docs/using-patch/switching-deployments).
 
 If the server offers an update that [previously failed](/docs/troubleshooting) on this device, `sync()` resolves with status `"up-to-date"` without retrying.
 
@@ -383,7 +385,7 @@ allowRestart();
 
 ### `getRunningBundleUpdateMetadata()`
 
-Identify which bundle is running: the OTA release label, package hash, and release notes, or `null` for the embedded binary bundle.
+Identify which bundle is running: the OTA release label, package hash, release notes, and deployment key, or `null` for the embedded bundle.
 
 <SdkTabs>
   <TabItem value="react-native" label="React Native">
@@ -392,7 +394,7 @@ Identify which bundle is running: the OTA release label, package hash, and relea
 import { getRunningBundleUpdateMetadata } from "@codemagic/react-native-patch";
 
 const running = await getRunningBundleUpdateMetadata();
-// { label: "v3", packageHash: "…", releaseNotes: "…" } for an OTA bundle, null for the embedded bundle
+// { label: "v3", packageHash: "…", releaseNotes: "…", deploymentKey: "…" } for an OTA bundle, null for the embedded bundle
 ```
 
   </TabItem>
@@ -402,7 +404,7 @@ const running = await getRunningBundleUpdateMetadata();
 import { getRunningBundleUpdateMetadata } from "@codemagic/capacitor-patch";
 
 const running = await getRunningBundleUpdateMetadata();
-// { label: "v3", packageHash: "…", releaseNotes: "…" } for an OTA bundle, null for the embedded bundle
+// { label: "v3", packageHash: "…", releaseNotes: "…", deploymentKey: "…" } for an OTA bundle, null for the embedded bundle
 ```
 
   </TabItem>
@@ -413,7 +415,7 @@ const running = await getRunningBundleUpdateMetadata();
 | **Returns** | `Promise<RunningBundleUpdateMetadata \| null>`, see [`RunningBundleUpdateMetadata`](#runningbundleupdatemetadata) |
 | **Throws** | Does not throw |
 
-The result describes the bundle loaded for this process and does not change until the next reload — installing an update or calling `notifyAppReady()` leaves it as is. Use `packageHash` to compare bundles; `label` is display-oriented and unique only within a deployment.
+`packageHash` describes the bundle loaded for this process and does not change until the next reload. Installing an update or calling `notifyAppReady()` leaves the result unchanged. `deploymentKey`, `label`, and `releaseNotes` can change together while the app runs, so they always describe the same deployment. If an update check under another deployment key finds that the running package is already that deployment's current release, the SDK moves the package to that deployment and updates those three fields to what that deployment publishes. When the checked deployment has no release for this binary, nothing moves and `deploymentKey` still shows the deployment the running package belongs to. Compare packages by `packageHash`. `label` is for display and is unique only within a deployment.
 
 ---
 
@@ -609,9 +611,10 @@ Running OTA package identity (from `getRunningBundleUpdateMetadata()`; `null` wh
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `label` | `string` | Release label (e.g. `v3`) captured when the package was installed |
+| `label` | `string` | Release label (e.g. `v3`) for the running package in its deployment |
 | `packageHash` | `string` | Content hash of the running package |
-| `releaseNotes` | `string \| null` | Release notes captured when the package was installed; `null` when the release was published without notes |
+| `releaseNotes` | `string \| null` | Release notes for the running package in its deployment, or `null` when published without notes |
+| `deploymentKey` | `string` | Key of the deployment the running package reports to. Normally the deployment it was installed from, or another deployment the package moved to on an update check |
 
 ### `DownloadProgress`
 

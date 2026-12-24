@@ -1,16 +1,6 @@
 /**
- * Which server release a self-host install or upgrade checks out, and which
- * published image goes with it.
- *
- * The image path reads the public repo's GitHub Releases: the highest server
- * release at or above `MINIMUM_IMAGE_INSTALL_TAG` whose release carries the
- * `server-image.json` asset the publish workflow uploads as its last step.
- * The asset is cross-checked against the release (tag, tag commit, image
- * repository, digest shape, platforms) before its digest is trusted.
- *
- * The `--image` path only needs the checkout tag, so it reads
- * `git ls-remote --tags` and never looks at assets: matching the image to
- * the tag is the operator's call there.
+ * Verify release assets before trusting a digest. With --image the operator supplies the
+ * image and only the checkout tag is needed.
  */
 
 import {

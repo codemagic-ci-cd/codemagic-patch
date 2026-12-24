@@ -1,9 +1,3 @@
-// Error-state region (mandatory screen state). HttpProblemError
-// instances are classified via the shared `classifyProblem`; everything else
-// (network failures, render crashes) gets the generic retryable copy.
-// Layout renders through the EmptyState shell with the danger icon tone;
-// `role="alert"` makes blocking errors assertive.
-
 import { classifyProblem, HttpProblemError } from "../../api/problem";
 import type { ProblemBehavior } from "../../api/problem";
 import { Button } from "./Button";

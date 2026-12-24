@@ -1,19 +1,5 @@
-// The Android native project as doctor reads it: the `CodemagicPatch*` string-resource
-// overrides the SDK prefers over capacitor.config (client-capacitor ADR-0003), and the
-// app's `versionName`. Static and bounded: Gradle never runs, so whatever the build may
-// change is reported as unresolved, never guessed (specs/doctor/Spec.md › Capacitor
-// discovery, 3).
-//
-// Copied from @codemagic/patch-cli 0.6.0, adapted only to this SDK's settings and to
-// Capacitor's fixed module layout (`<android>/app`):
-//   - scanAndroidResources: the resource half of cli/src/doctor/androidScan.ts
-//     (`scanAndroid`), with the same budgets; there is no host source to find.
-//   - androidOverrides: `androidResources` and the Android branch of `nativeSettings` in
-//     cli/src/doctor/discovery.ts — per-setting merge of `main` resources, overrides in
-//     other source sets and qualifiers, Gradle `resValue`, and the module build file's
-//     `productFlavors` / `sourceSets` / `apply from`.
-//   - detectAndroidVersionName: `parseGradleVersionName` and its helpers in
-//     cli/src/targetBinaryVersion.ts, unchanged.
+// Adapted from cli/src/doctor/discovery.ts and cli/src/targetBinaryVersion.ts. Native string
+// resources take precedence over Capacitor config.
 
 import { lstat, opendir } from "node:fs/promises";
 import { dirname, join, relative, resolve } from "node:path";
@@ -150,15 +136,8 @@ export async function androidOverrides(androidRoot: string): Promise<NativeOverr
 const MAX_GRADLE_SCRIPTS = 8;
 
 /**
- * cmpatch's Gradle rules over `<android>/app/build.gradle(.kts)`: a `resValue` for a
- * setting makes that setting unresolved; `productFlavors`, `sourceSets` or an unreadable
- * build file make the resource selection unresolved. One difference: cmpatch treats any
- * `apply from` as unresolved, but every Capacitor app's build file applies Capacitor's
- * generated `capacitor.build.gradle` (which applies `cordova.variables.gradle`), and
- * that rule would leave every Capacitor setting unresolved. So a literal `apply from`
- * of a script inside the native project is read and held to the same rules; one doctor
- * cannot read — a URL, a computed path, a file outside the project, a missing file, or
- * past the script budget — still makes the build unresolved.
+ * A build script outside the read budget may override any setting. Leave those values
+ * unresolved.
  */
 async function inspectGradleScripts(
   androidRoot: string,

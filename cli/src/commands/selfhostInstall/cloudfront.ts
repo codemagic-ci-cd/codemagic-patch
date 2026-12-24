@@ -1,9 +1,3 @@
-/**
- * The CloudFront branch: the Console walkthrough that collects the
- * distribution, and the cutover that moves the download hostname onto it once
- * the server is up.
- */
-
 import { PromptAbortError } from "../../prompt";
 import { applyDnsRecord } from "./dnsSetup";
 import { CLOUDFRONT_DOCS_URL } from "../../branding";
@@ -87,10 +81,6 @@ import {
   type FinishPhase,
 } from "./ask";
 import { resolverFallbackWarning, runDnsStep } from "./dns";
-
-// ---------------------------------------------------------------------------
-// The wizard: the CloudFront branch
-// ---------------------------------------------------------------------------
 
 /**
  * Collects everything the install needs, in the order the Console requires it.
@@ -228,25 +218,8 @@ export async function collectCloudFront(
 }
 
 /**
- * The header value an earlier, interrupted run already pasted into AWS — or
- * null when there is no such run, or the user cannot produce the value, and
- * one should be generated.
- *
- * This is the one wizard answer that a rerun cannot re-derive and must not
- * re-invent. Every other CloudFront value is either asked for again (the
- * distribution id, the key pair) or re-checked against reality (the DNS
- * records, the probes); the origin-verify secret is the single value that
- * lives on the distribution *and* in the server's settings, and the only run
- * that knew it may have been stopped before it wrote either one — a Ctrl+C
- * anywhere between the distribution screen and the end of the install. A
- * fresh secret then reads as a working install whose every download 403s.
- *
- * Asking is what avoids keeping a copy: the plan (rev 29) declined to
- * checkpoint the secret to local disk — a new secret at rest, and a second
- * authoritative configuration beside the env file — and the value the user
- * needs is on the distribution's own origin settings page in the Console.
- * A run with nobody to ask generates, exactly as before; the flag carries the
- * same answer for scripted runs.
+ * Reuse the secret already on the distribution after an interrupted setup. A mismatch causes
+ * 403s on every download, and the CLI keeps no local copy.
  */
 async function askExistingOriginSecret(
   deps: CommandDeps,
@@ -270,13 +243,8 @@ async function askExistingOriginSecret(
 
   notice(deps, renderOriginSecretLookup({ headerName: ORIGIN_VERIFY_HEADER, originDomain }));
 
-  // Not `askChecked`: this question needs a way out that a required prompt
-  // cannot give it. A user who says yes and then cannot produce the value —
-  // it was never written down, the distribution's origin was edited by hand —
-  // would otherwise be held at a prompt with nothing valid to type, on this
-  // run and on every rerun. An empty line takes the generate path instead,
-  // and step ② says to replace the distribution's header value with the new
-  // one.
+  // Allow a blank answer so users who lost the original secret can generate a replacement
+  // and update the distribution header.
   for (;;) {
     const value = await askValue(deps, {
       // Echoed, unlike the access key's secret half: the walkthrough prints
@@ -387,15 +355,8 @@ async function walkThroughConsole(
 }
 
 /**
- * Prints the validation record, then waits for it the way the A records are
- * waited for.
- *
- * The old shape of this step asked for both halves and only then said to add
- * the record, which read as "paste it here and the wizard handles it" — the
- * one thing it cannot do. So the record block comes first, the wait names the
- * user as the actor, and nothing here fails the run — but the confirm at the
- * end gates for real: the distribution screen cannot attach a certificate
- * that has not reached Issued.
+ * The user must publish the validation record. CloudFront can attach the certificate only
+ * after ACM issues it.
  */
 export async function watchAcmValidation(
   deps: CommandDeps,
@@ -526,19 +487,9 @@ async function waitForValidationRecord(
   }
 }
 
-// ---------------------------------------------------------------------------
-// The wizard: the CloudFront cutover
-// ---------------------------------------------------------------------------
-
 /**
- * The cutover, in the one order that works.
- *
- * The viewer hostname stays on this server for the whole install so Caddy can
- * complete certificate issuance; only after the origin is reachable over
- * HTTPS, the distribution answers, and the origin refuses an unverified
- * request does the record move. Each of those checks exists because skipping
- * it leaves a state that looks fine and serves nothing — or, for the origin
- * check, serves everything to anyone who knows the hostname.
+ * Leave DNS on the server until Caddy has a certificate, CloudFront responds, and the origin
+ * rejects unverified requests.
  */
 export async function finishCloudFront(
   deps: CommandDeps,
@@ -568,14 +519,7 @@ export async function finishCloudFront(
 
   session.progress.settle();
 
-  // Origin readiness first, and issuance-tolerant: install.sh has no wait for
-  // the origin host's HTTPS — Caddy obtains that certificate in the
-  // background after the install returns — so the probes below are *expected*
-  // to find TLS not ready on their first run. Without this wait that state
-  // rendered the "check that the record still points at this server"
-  // diagnosis, which is misconfiguration advice for a server doing exactly
-  // what it should. Timing out or Ctrl+C falls through to the probes, which
-  // report whatever is really there.
+  // Caddy obtains the origin certificate asynchronously after installation.
   await waitForOriginTls(deps, session, originDomain);
 
   for (;;) {
@@ -705,17 +649,7 @@ export async function finishCloudFront(
   return renderCloudFrontNextSteps({ storageDomain: input.storageDomain });
 }
 
-/**
- * Polls the viewer hostname until CloudFront is the one answering it.
- *
- * `x-cache` proves who is answering, for the same reason `cf-ray` is on the
- * Cloudflare branch: the record can have moved while this machine's resolver
- * still holds the old address, and a plain 200 from the server would then
- * read as a completed cutover. A healthy status is required *beside* it,
- * because an origin refusal travels through CloudFront with `x-cache` intact
- * — trusting the header alone printed the success line over a CDN that 403s
- * every device.
- */
+/** Check x-cache to distinguish CloudFront from a still-reachable origin. */
 type CutoverOutcome =
   /** CloudFront is answering the viewer hostname, and healthily. */
   | { kind: "served" }
@@ -871,19 +805,7 @@ const CUTOVER_POLL_INTERVAL_MILLISECONDS = 10_000;
 // and this wait used to end while that was still in flight.
 const CUTOVER_TIMEOUT_MILLISECONDS = 15 * 60 * 1_000;
 
-/**
- * Waits for the origin hostname to answer a TLS handshake with a certificate
- * that covers it — the plan's "certificate still being issued — retrying"
- * wait.
- *
- * A handshake refusal or a wrong-name certificate here is what issuance in
- * flight looks like — an ACME-managed site usually refuses the handshake
- * until its order completes, and some setups answer with a placeholder
- * certificate instead — so both narrate as issuance rather than as a problem.
- * Only a successful handshake ends the wait early; the timeout and Ctrl+C
- * both mean "stop waiting and let the probes speak" — the misconfiguration
- * diagnosis stays unreachable until this wait has had its say.
- */
+/** DNS can resolve before the origin certificate is ready. */
 async function waitForOriginTls(
   deps: CommandDeps,
   session: SelfhostSession,
@@ -1018,12 +940,8 @@ async function probeBeforeCutover(
     return renderCloudFrontProbeProblem(probe, input, palette);
   }
 
-  // The check fetch cannot make: a request to the distribution domain sends
-  // that domain as SNI, and CloudFront answers it with its default
-  // certificate whether or not the alternate domain name is attached. Asking
-  // for the viewer name in the handshake is exactly what every device will do
-  // after the cutover — so a distribution missing the name is caught here,
-  // while the record still points at the server, instead of as an outage.
+  // Send the viewer hostname as SNI before moving DNS. CloudFront's default certificate can
+  // mask a missing alternate domain.
   session.progress.write(
     `checking ${input.distributionDomain} answers for ${input.storageDomain}`,
   );

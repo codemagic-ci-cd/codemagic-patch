@@ -1,24 +1,4 @@
-/**
- * StorageAdapter — object storage abstraction.
- *
- * Abstracts S3, GCS, Azure Blob, or local filesystem behind a uniform
- * key-value interface. Both the API server (upload staging) and the
- * release worker (artifact publish) use this adapter.
- *
- * Design rationale:
- *   - All storage tiers (staging, internal, public) share one logical key
- *     space. Backends may keep that key space in one physical bucket or route
- *     private `_internal/` keys to a separate storage tier.
- *   - Keys are opaque strings; path semantics are the caller's concern.
- *   - Streaming is required — bundle ZIPs and tar.zst archives can be
- *     tens of megabytes.
- */
-
 import type { Readable } from "node:stream";
-
-// ---------------------------------------------------------------------------
-// Core interface
-// ---------------------------------------------------------------------------
 
 export interface StorageAdapter {
   /**
@@ -69,24 +49,14 @@ export interface StorageAdapter {
   copy(sourceKey: string, destinationKey: string): Promise<void>;
 }
 
-// ---------------------------------------------------------------------------
-// Supporting types
-// ---------------------------------------------------------------------------
-
 export interface PutOptions {
   /** MIME content type (e.g. "application/zstd", "application/json"). */
   contentType?: string;
   /** Cache-Control header value for publicly served objects. */
   cacheControl?: string;
   /**
-   * Caller-managed metadata, round-tripped through get/head.
-   *
-   * Maps to S3 user metadata (x-amz-meta-*), GCS custom metadata
-   * (x-goog-meta-*), or Azure blob metadata. Keys and values are
-   * strings; backends may lowercase keys.
-   *
-   * The worker stores `content_hash` here so that Phase 2 can
-   * compare manifest staleness without re-downloading the body.
+   * Backends may lowercase keys. Store content_hash here so the worker can check staleness
+   * without reading the object.
    */
   metadata?: Record<string, string>;
 }

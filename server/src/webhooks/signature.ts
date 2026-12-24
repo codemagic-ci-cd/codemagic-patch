@@ -1,9 +1,6 @@
 import { createHmac, randomBytes } from "node:crypto";
 
-/**
- * Secrets and signatures per the Standard Webhooks specification
- * (`server/specs/webhooks-tech-spec.md`, Request → Signature).
- */
+/** Follow the Standard Webhooks signing format. */
 
 export const WEBHOOK_SECRET_PREFIX = "whsec_";
 

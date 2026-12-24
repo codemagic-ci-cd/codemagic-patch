@@ -1,9 +1,3 @@
-// Assembles a `cmpatch-capacitor release create` snippet for the dashboard CLI
-// builder. Mirrors flag names from cli-capacitor/src/commands/releaseCreate.ts
-// and the flag groups in cli-capacitor/src/command.ts — string only, no CLI
-// import. There is no `--platform`: a Capacitor release is web assets, and the
-// app (one per platform) already says which platform it is for.
-
 import { pushBooleanFlag, pushFlag, pushPathFlag } from "./commandFlags";
 
 export interface CapacitorReleaseCommandInput {
@@ -52,8 +46,8 @@ export function buildCapacitorReleaseCommand(
   pushFlag(parts, "app", input.appName);
   pushFlag(parts, "deployment", input.deploymentName);
 
-  const rollout = input.rolloutPercentage ?? 100;
-  if (rollout !== 100) {
+  const rollout = input.rolloutPercentage;
+  if (rollout !== undefined) {
     pushFlag(parts, "rollout-percentage", String(rollout));
   }
 

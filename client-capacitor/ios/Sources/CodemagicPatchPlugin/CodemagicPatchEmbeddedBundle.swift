@@ -1,10 +1,8 @@
 import Foundation
 import Darwin
 
-/// The embedded pair of the app's build record (`embeddedPackageHash`, `embeddedFiles`,
-/// specs/build-metadata.md): the baseline a patch can apply to while the embedded bundle
-/// runs. Read in full the first time it is needed, apart from the `buildTime` head read
-/// at boot, and kept for the process.
+/// Cache the embedded patch baseline on first use. Boot reads only the build time to avoid
+/// parsing the file list.
 final class CodemagicPatchEmbeddedBundle {
     struct Pair: Equatable {
         let packageHash: String

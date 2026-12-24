@@ -1,22 +1,15 @@
-// Local evaluation consent page — the same-origin stand-in for GitHub's
-// authorize screen, registered at /login/oauth/authorize (the fixed path
-// buildAuthorizeUrl appends, so `authorize_base_url: ""` lands here). It
-// renders ONLY when the server's web-config reports `mode: "local-dev"`;
-// against any other server the route shows a standalone 404 card, so the
-// page ships inert in the production bundle (the server, not the client, is
-// the security boundary — same trust model as the server's entrypoint split).
-//
-// Flow: read `state` / `redirect_uri` (+ `code_challenge`, accepted unused —
-// the local adapter doesn't check PKCE; there is no secret to protect) from
-// the authorize query, collect an email (any email — multi-user evaluation is
-// intentional), and redirect back to the callback with `code=local:<email>`.
-// From /auth/callback onward the flow is byte-identical to production.
+// Only local evaluation accepts an arbitrary email. The server enforces this boundary.
 
 import { useState } from "react";
 
 import { useWebConfig } from "../api/hooks/webConfig";
 import { callbackRedirectUri, isLocalDevMode } from "../auth/webConfig";
-import { AUTH_CARD, AuthBackdrop } from "../components/ui/AuthBackdrop";
+import {
+  AUTH_BUTTON,
+  AUTH_CARD,
+  AuthBackdrop,
+  AuthCtaContent,
+} from "../components/ui/AuthBackdrop";
 import { buttonVariants } from "../components/ui/Button";
 import { CALLOUT, CALLOUT_TONE } from "../components/ui/callout";
 import { FIELD, FIELD_LABEL, INPUT, INPUT_STATE } from "../components/ui/form";
@@ -78,10 +71,10 @@ export function LocalConsentPage() {
             command opens it for you.
           </p>
           <a
-            className={`${buttonVariants({ intent: "primary", block: true })} mt-6`}
+            className={`${buttonVariants({ intent: "primary", size: "lg", block: true })} ${AUTH_BUTTON} auth-cta mt-6`}
             href="/login"
           >
-            Go to sign-in
+            <AuthCtaContent>Go to sign-in</AuthCtaContent>
           </a>
         </main>
       </AuthBackdrop>
@@ -135,9 +128,9 @@ export function LocalConsentPage() {
           </label>
           <button
             type="submit"
-            className={buttonVariants({ intent: "primary", size: "lg", block: true })}
+            className={`${buttonVariants({ intent: "primary", size: "lg", block: true })} ${AUTH_BUTTON} auth-cta`}
           >
-            Sign in
+            <AuthCtaContent>Sign in</AuthCtaContent>
           </button>
         </form>
       </main>

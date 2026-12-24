@@ -1,15 +1,8 @@
 import type { SqlMigration } from "./index";
 
 /**
- * Provisional daily aggregates of the days not folded yet, recomputed per
- * deployment and day in the background (`refreshProvisionalMetricDays`) so the
- * timeseries does not read every raw row of those days.
- *
- * The data tables mirror `metric_event_daily_count` and
- * `metric_active_device_daily_count` without their foreign keys: a key would
- * make a refresh hold a key-share lock on the deployment row that release
- * creation takes `FOR UPDATE`. Rows a deleted deployment leaves behind are
- * never read and go once their day is folded.
+ * A deployment foreign key would make refreshes contend with release creation. Folding
+ * removes orphaned provisional rows.
  */
 export const metricProvisionalDailyAggregatesMigration: SqlMigration = {
   name: "0024_metric_provisional_daily_aggregates",

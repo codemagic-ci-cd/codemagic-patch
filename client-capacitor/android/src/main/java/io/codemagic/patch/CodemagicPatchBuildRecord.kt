@@ -1,10 +1,6 @@
-// Adapted from client/android/src/main/java/io/codemagic/patch/CodemagicPatchBuildRecord.kt
-// (Apache-2.0) at the internal monorepo's commit a91334717c3e925095746946c6ce768bf36bb34a
-// (CMP-176). The streaming read and the validity rule are unchanged. Two changes,
-// documented in specs/UPSTREAM-DIVERGENCE.md: the asset is read from the web directory
-// (`assets/public/CodemagicPatchBuild.json`), where the Capacitor writer puts it, not
-// from the root of `assets/`; and `read(InputStream)` is its own function, so a test can
-// hand it a record of its own.
+// Adapted from a91334717c3e925095746946c6ce768bf36bb34a
+// client/android/src/main/java/io/codemagic/patch/CodemagicPatchBuildRecord.kt (Apache-2.0).
+// Capacitor packages the build record in the public web directory.
 package io.codemagic.patch
 
 import android.content.Context
@@ -13,10 +9,7 @@ import android.util.JsonToken
 import java.io.InputStream
 import java.io.InputStreamReader
 
-/**
- * `buildTime` from the app's `CodemagicPatchBuild.json` asset (specs/build-metadata.md),
- * read at most once per process and only when a caller needs it.
- */
+/** Read the build time lazily, at most once per process. */
 internal object CodemagicPatchBuildRecord {
     /** Always the web directory the binary shipped with, whatever package the WebView serves. */
     private const val ASSET_PATH = "public/CodemagicPatchBuild.json"
@@ -69,7 +62,7 @@ internal object CodemagicPatchBuildRecord {
 
 private const val MAX_SAFE_INTEGER = 9_007_199_254_740_991L
 
-// The last instant an ISO 8601 date can express (specs/build-metadata.md §3.1 rule 6).
+// Maximum supported date in the build record.
 private const val MAX_BUILD_TIME = 8_640_000_000_000_000L
 private val POSITIVE_INTEGER_LITERAL = Regex("^[1-9][0-9]{0,15}$")
 

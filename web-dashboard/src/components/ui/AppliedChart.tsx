@@ -1,7 +1,4 @@
-// Cumulative Applied take-up for one package hash, plotted with the shared
-// timeseries SVG from the server's `cumulative_success` (summed from the start
-// of the range); this is not Active devices and not the rollout-percentage
-// policy.
+// Applied accumulates from the start of the selected range.
 
 import { dayChartBuckets } from "../../model/timeseries";
 import type { DeploymentTimeseries } from "../../model/timeseries";

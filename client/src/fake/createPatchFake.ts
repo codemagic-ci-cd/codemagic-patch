@@ -1,24 +1,6 @@
 /**
- * Native-boundary fake for testing apps that use the SDK.
- *
- * The fake replaces the `NativeCodemagicPatch` TurboModule, not the SDK: the
- * real JS runtime hydrates from it, evaluates its manifests and drives its
- * download / install calls, so a test sees the same results an app would.
- * Runner-neutral on purpose: plain async functions, no test-runner imports.
- *
- * Things that behave like the real SDK and can surprise a test:
- * - `sync()` calls `notifyAppReady()` first, which confirms an unconfirmed
- *   running package. To keep it unconfirmed, use `checkForUpdate()` /
- *   `downloadUpdate()` / `installUpdate()` instead of `sync()`.
- * - A server release equal to the running package, the already installed next
- *   package, or the failed install is not downloaded again.
- * - A mandatory release installs `IMMEDIATE` unless `mandatoryInstallMode` says
- *   otherwise.
- * - `restartApp()` resolves but does not reload JS: after it the SDK still
- *   reports the package as ready, not as running. Load the SDK again with a
- *   new fake to test the next launch.
- * - The server has one release for every deployment key: a check with a
- *   `deploymentKey` option reports that key and gets the same release.
+ * Replace only the native module so the real JS runtime drives the scenario. A fake restart
+ * does not reload JS. Install a new seed and load the SDK again to model the next launch.
  */
 
 import type {
@@ -38,7 +20,9 @@ import type {
   PatchFakeMethod,
   PatchFakeSeed,
   PatchFakeServer,
+  PatchInstalledPackageSeed,
   PatchPackageSeed,
+  PatchReleaseSeed,
 } from "./types";
 
 const DEFAULT_BINARY_VERSION = "1.0.0";
@@ -116,13 +100,14 @@ function resolvePackage(where: string, seed: PatchPackageSeed): ResolvedPackage 
 
 function seededMetadata(
   pkg: ResolvedPackage,
+  packageSeed: PatchInstalledPackageSeed | null | undefined,
   seed: PatchFakeSeed,
   options: { confirmed: boolean },
 ): NativePackageMetadata {
   return {
     package_hash: pkg.packageHash,
     binary_version: seed.binaryVersion ?? DEFAULT_BINARY_VERSION,
-    deployment_key: seed.deploymentKey ?? DEFAULT_DEPLOYMENT_KEY,
+    deployment_key: packageSeed?.deploymentKey ?? seed.deploymentKey ?? DEFAULT_DEPLOYMENT_KEY,
     label: pkg.label,
     is_mandatory: pkg.isMandatory,
     release_notes: pkg.releaseNotes,
@@ -180,9 +165,9 @@ function createCore(seed: PatchFakeSeed): FakeCore {
       androidPreviousProcessExit: null,
     };
   } else if (seed.runningUnconfirmed) {
-    metadata.set(running.packageHash, seededMetadata(running, seed, { confirmed: false }));
+    metadata.set(running.packageHash, seededMetadata(running, seed.running, seed, { confirmed: false }));
     if (previous) {
-      metadata.set(previous.packageHash, seededMetadata(previous, seed, { confirmed: true }));
+      metadata.set(previous.packageHash, seededMetadata(previous, seed.previous, seed, { confirmed: true }));
     }
     bootState = {
       bootSource: "pending",
@@ -194,7 +179,7 @@ function createCore(seed: PatchFakeSeed): FakeCore {
       androidPreviousProcessExit: null,
     };
   } else {
-    metadata.set(running.packageHash, seededMetadata(running, seed, { confirmed: true }));
+    metadata.set(running.packageHash, seededMetadata(running, seed.running, seed, { confirmed: true }));
     bootState = {
       bootSource: "current",
       runningPackageHash: running.packageHash,
@@ -231,15 +216,33 @@ function manifestContext(core: FakeCore, deploymentKey: string): NativeManifestC
   };
 }
 
+function releaseFor(server: PatchFakeServer, deploymentKey: string): PatchReleaseSeed | null {
+  if (server.releases && Object.hasOwn(server.releases, deploymentKey)) {
+    return server.releases[deploymentKey] ?? null;
+  }
+  return server.release ?? null;
+}
+
+// Validate up front so a bad release fails at the call site, not inside the SDK.
+function validateServer(server: PatchFakeServer): void {
+  if (server.release) {
+    resolvePackage("server.release", server.release);
+  }
+  for (const [deploymentKey, release] of Object.entries(server.releases ?? {})) {
+    if (release) {
+      resolvePackage(`server.releases["${deploymentKey}"]`, release);
+    }
+  }
+}
+
 function fetchManifestResult(core: FakeCore, deploymentKey: string): NativeManifestFetchResult {
   const metaJson =
     core.server.latestBinaryVersion !== undefined
       ? JSON.stringify({ latest_binary_version: core.server.latestBinaryVersion })
       : null;
   const context = manifestContext(core, deploymentKey);
-  const release = core.server.release
-    ? resolvePackage("server.release", core.server.release)
-    : null;
+  const releaseSeed = releaseFor(core.server, deploymentKey);
+  const release = releaseSeed ? resolvePackage("server.release", releaseSeed) : null;
 
   if (!release) {
     // Native reports not-found only for the binary-version URL (sdk-native Spec).
@@ -257,9 +260,7 @@ function fetchManifestResult(core: FakeCore, deploymentKey: string): NativeManif
       is_mandatory: release.isMandatory,
       rollout_percentage: 100,
       ...(release.releaseNotes !== null ? { release_notes: release.releaseNotes } : {}),
-      ...(core.server.release?.releasedAt !== undefined
-        ? { released_at: core.server.release.releasedAt }
-        : {}),
+      ...(releaseSeed?.releasedAt !== undefined ? { released_at: releaseSeed.releasedAt } : {}),
     }),
     metaJson,
     context,
@@ -336,6 +337,8 @@ function createNativeModule(core: FakeCore): Spec {
       const metadata = core.metadata.get(request.packageHash);
       if (metadata) {
         metadata.deployment_key = request.deploymentKey;
+        metadata.label = request.label;
+        metadata.release_notes = request.releaseNotes;
         metadata.last_active_reported_at = null;
       }
     },
@@ -369,16 +372,11 @@ export function createPatchFake(seed: PatchFakeSeed = {}): PatchFake {
       }
     },
     setServer(server) {
-      // Validate now so a bad release fails at the call site, not inside the SDK.
-      if (server.release) {
-        resolvePackage("server.release", server.release);
-      }
+      validateServer(server);
       core.server = server;
     },
   };
-  if (seed.server?.release) {
-    resolvePackage("server.release", seed.server.release);
-  }
+  validateServer(seed.server ?? {});
   cores.set(fake, core);
   return fake;
 }

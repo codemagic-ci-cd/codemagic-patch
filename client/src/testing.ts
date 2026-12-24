@@ -58,21 +58,7 @@ export interface RuntimeResetOptions {
   confirmedPackage?: RuntimeResetPackageSeed | null;
   previousPackage?: RuntimeResetPackageSeed | null;
   pendingPackage?: RuntimeResetPackageSeed | null;
-  /**
-   * Optional explicit boot source. When provided it drives the
-   * hydration alias rule for `runningPackage`. When omitted the alias is
-   * inferred from which seeds are present (`pendingPackage` → `pending`,
-   * `confirmedPackage` only → `current`, neither → `embedded`).
-   *
-   * `runningPackage` is never seeded directly — it is always derived by
-   * `applyBootHydration` from these inputs to keep tests aligned with the
-   * production hydration algorithm.
-   *
-   * When any boot seed (`confirmedPackage` / `pendingPackage` /
-   * `previousPackage` / `bootSource` / `failedInstall`) is provided,
-   * `__resetRuntimeForTests` synchronously hydrates the in-memory slots.
-   * Without a boot seed the runtime is left unhydrated.
-   */
+  /** Without a boot seed, hydration runs asynchronously through the native bridge. */
   bootSource?: BootSource;
   failedInstall?: FailedInstallState | null;
   latestBinaryVersion?: string | null;

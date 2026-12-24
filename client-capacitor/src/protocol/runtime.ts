@@ -1,22 +1,7 @@
 // Adapted from codemagic-ci-cd/codemagic-patch@b41c6f556e13346ff9b666eb82490900672f1dd9
-// client/src/runtime.ts (Apache-2.0). Two changes from upstream, both documented in
-// specs/UPSTREAM-DIVERGENCE.md:
-//
-// 1. `NativeCodemagicPatch` (RN TurboModule) -> `CodemagicPatch` (this package's
-//    Capacitor plugin binding, ../nativeCodemagicPatch). Native call sites are adjusted
-//    to this package's object-wrapped return shapes (see specs/ARCHITECTURE.md § 4) —
-//    `getDeviceId()` returns `{ deviceId }` not a bare string, `getPackageMetadata()`
-//    returns `{ metadata }` not a bare value, and `getBootState()`'s `bootSource` is
-//    already a proper union (no upstream-style `as BootSource` cast needed).
-// 2. The lifecycle listener subscribes to this plugin's own native
-//    `CodemagicPatchAppStateChange` event instead of `AppState` from "react-native" —
-//    see specs/adr/0013-native-app-state-events.md. Native emits RN's own `AppState`
-//    value names, so `handleAppStateTransition` and everything it drives is unchanged.
-//
-// `buildTime` in the initial state follows the same file at the internal monorepo's commit
-// a91334717c3e925095746946c6ce768bf36bb34a (CMP-176). The deployment-key fields of the
-// initial state and `queueRunningPackageReport` belong to the per-call deployment key
-// (see ./types.ts).
+// client/src/runtime.ts (Apache-2.0). Build time from
+// a91334717c3e925095746946c6ce768bf36bb34a. Native lifecycle events preserve React Native's
+// AppState values. See specs/adr/0013-native-app-state-events.md.
 
 import type { PackageMetadata } from '../definitions';
 import CodemagicPatch from '../nativeCodemagicPatch';
@@ -29,10 +14,6 @@ import {
   type RuntimeState,
   type UpdateMetadata,
 } from './types';
-
-// ---------------------------------------------------------------------------
-// Module-level singletons
-// ---------------------------------------------------------------------------
 
 export function createInitialRuntimeState(): RuntimeState {
   return {
@@ -87,11 +68,7 @@ export function nowIso(): string {
   return new Date(nowMs()).toISOString();
 }
 
-/**
- * Runs `report` once every earlier report about the running package has settled
- * (client/specs/sdk-js-runtime/Spec.md §Reports About the Running Package). `report`
- * must not queue another.
- */
+/** Serialize reports for the running package. A report must never enqueue another report. */
 export function queueRunningPackageReport<T>(report: () => Promise<T>): Promise<T> {
   const run = state.runningPackageReportQueue.then(report);
   state.runningPackageReportQueue = run.then(
@@ -118,10 +95,6 @@ export function toUpdateMetadata(runtimePackage: RuntimePackage, isFirstRun: boo
     isFirstRun,
   };
 }
-
-// ---------------------------------------------------------------------------
-// Hydration (PROTOCOL.md-equivalent cold-start rehydration)
-// ---------------------------------------------------------------------------
 
 function createRuntimePackageFromNativeMetadata(metadata: PackageMetadata): RuntimePackage {
   return {
@@ -162,21 +135,8 @@ export interface BootHydrationInputs {
 }
 
 /**
- * Hydrate the disk-mirroring slots and derive `runningPackage` per the layer
- * split (cold-start rehydration). This is the single source of truth
- * for translating native disk pointers into JS in-memory state.
- *
- *   state.json.current        → confirmedPackage
- *   state.json.pending        → pendingPackage
- *   state.json.previous       → previousPackage
- *   state.json.failed_install → failedInstall
- *   bootSource          → runningPackage alias
- *     embedded → null
- *     current  → confirmedPackage
- *     pending  → pendingPackage
- *
- * When `bootSource` is omitted, the alias is inferred from which seeds are
- * present (pending wins over confirmed wins over embedded).
+ * Restore the running package from the boot snapshot. A staged update may still be waiting
+ * for activation.
  */
 export function applyBootHydration(inputs: BootHydrationInputs): void {
   const confirmed = inputs.confirmed ?? null;
@@ -246,15 +206,7 @@ export async function ensureHydrated(): Promise<void> {
   await state.hydrationPromise;
 }
 
-// ---------------------------------------------------------------------------
-// App-foreground/background lifecycle
-// ---------------------------------------------------------------------------
-//
-// Upstream's AppState listener, driven by this plugin's own native
-// `CodemagicPatchAppStateChange` event instead of React Native's `AppState` — see
-// specs/adr/0013-native-app-state-events.md. Native emits RN's own value names
-// (`active`/`inactive`/`background`), so everything from `handleAppStateTransition`
-// down is upstream's logic unchanged.
+// Native events use AppState names to preserve the lifecycle transitions.
 
 /** Native event carrying the app's new `AppState`-style value. */
 export const APP_STATE_CHANGE_EVENT = 'CodemagicPatchAppStateChange';
@@ -333,10 +285,6 @@ async function handleBackgroundTransition(backgroundDurationMs = 0): Promise<voi
 }
 
 setupAppStateListener();
-
-// ---------------------------------------------------------------------------
-// Activation state machine
-// ---------------------------------------------------------------------------
 
 export function clearSuspendActivationTimer(): void {
   if (!state.suspendActivationTimer) {
@@ -425,10 +373,6 @@ export function scheduleSuspendActivationIfDue(): void {
     void activateForLifecycle(InstallMode.ON_NEXT_SUSPEND, backgroundDurationMs());
   }, delayMs);
 }
-
-// ---------------------------------------------------------------------------
-// Restart control
-// ---------------------------------------------------------------------------
 
 export async function restartApp(onlyIfUpdateIsPending = false): Promise<void> {
   await ensureHydrated();

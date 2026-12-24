@@ -1,18 +1,3 @@
-// Disable/Enable confirmation modal. One
-// component, two variants driven by the target's CURRENT status: `published`
-// → offer Disable, `disabled` → offer Enable (the callers only surface the
-// legal one via model/release.ts canDisable/canEnable, but the variant is
-// derived here so the summary can never contradict the data). Tier-1
-// confirmation = ConfirmDialog `variant="summary"` with the explicit
-// status-transition row (the UI's `--yes` equivalent). Sends `{ status }`
-// ALONE via usePatchReleaseStatus — combining it with edits would 400
-// `status-transition-conflict`, which the split RolloutModal/
-// EditMetadataModal flows prevent by design. NOT optimistic (worker job is
-// async; the hook's invalidation reconciles via refetch). `409
-// active-release-job` lands in the ConfirmDialog blocking error slot with a
-// manual Retry (new mutate per press; no auto-retry). Mounted only while a
-// target release is set so mutation state resets per open.
-
 import type { ReactNode } from "react";
 
 import { usePatchReleaseStatus } from "../../../api/hooks/releases";
@@ -139,8 +124,6 @@ function StatusModalContent({
     </ConfirmDialog>
   );
 }
-
-// --- Problem presentation helpers (file-local per house convention) ---------
 
 function problemBehavior(error: unknown): ProblemBehavior | null {
   return error instanceof HttpProblemError ? classifyProblem(error) : null;

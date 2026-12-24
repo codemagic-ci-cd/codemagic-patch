@@ -1,17 +1,3 @@
-/**
- * The machinery every `selfhost` subcommand shares.
- *
- * Argument parsing (hand-rolled, because `parseFlags` rejects the positional
- * `user@vps` these commands take), the session — target resolution, pairing,
- * and the one batched host probe — and running a `scripts/selfhost/*.sh`
- * through the shared output renderer.
- *
- * It lives beside the commands rather than inside one of them because
- * `install` and the maintenance commands are peers: install reaches a host
- * that has nothing on it yet, the others reach one that is already set up, and
- * everything before that fork is identical.
- */
-
 import { homedir } from "node:os";
 import { stat } from "node:fs/promises";
 import { join } from "node:path";
@@ -63,12 +49,7 @@ export { RemoteScriptFailure };
 /** The documented one-liner, printed wherever a host turns out to have nothing installed. */
 export const INSTALL_ONE_LINER = `ssh -t user@vps 'git clone ${SOURCE_REPO_URL} && cd codemagic-patch && scripts/selfhost/install.sh'`;
 
-// ---------------------------------------------------------------------------
-// Argument parsing
-//
-// Hand-rolled rather than routed through `parseFlags`, which rejects
-// positional arguments outright — and `restore [backup] [user@vps]` has two.
-// ---------------------------------------------------------------------------
+// The shared flag parser rejects positional SSH targets.
 
 export type FlagShape = Readonly<Record<string, "boolean" | "value">>;
 
@@ -144,10 +125,6 @@ export function readStringFlag(
 export function readBooleanFlag(parsed: ParsedArgs, name: string): boolean {
   return parsed.flags[name] === true;
 }
-
-// ---------------------------------------------------------------------------
-// Session — target resolution, pairing, and the host probe
-// ---------------------------------------------------------------------------
 
 export type SelfhostSession = {
   dnsSetup?: import("../providers/dns").DnsRecordWriter;
@@ -261,13 +238,8 @@ export async function openSession(
       ? { kind: "unpaired" }
       : recorded;
 
-  // The wizard's first question, asked rather than demanded. A first install
-  // has nothing to resolve a target from — no mapping, no server URL — and
-  // `install` is the one mode where that is the normal starting point instead
-  // of an error; it is also the only way `cmpatch init` can hand off to the
-  // wizard without asking a pairing question of its own. Anything that *can*
-  // be resolved still wins, and a run that cannot ask keeps the deterministic
-  // usage error below.
+  // A first install may have no target yet. Prompt only if the existing configuration cannot
+  // resolve one.
   if (resolution.kind === "unpaired" && mode === "install") {
     const asked = await askSshTarget(deps, input.parsed);
     if (asked !== null) {
@@ -418,13 +390,8 @@ export async function openSession(
     // Only a checkout that exists is worth recording; an install still to
     // clone one would otherwise write a path nothing is at yet.
     if (recordedUrl !== null && facts.checkoutPath !== null) {
-      // Re-read rather than mutating the snapshot this run resolved its target
-      // from, the way every other save site does. Minutes can pass between the
-      // two — pairing polls for a console paste — and a second CLI process's
-      // write in that window (another install's `pendingInstall` record, most
-      // of all) would be silently dropped by writing the old view back. What
-      // was resolved from the snapshot is not re-derived: it describes the host
-      // this run actually reached.
+      // Pairing can take minutes. Reload before saving to preserve concurrent writes while
+      // keeping the host this run actually reached.
       const current = await loadCliConfig({ env: deps.env });
       const next = withSelfhostMapping(current, recordedUrl, {
         identityFile: pairing.identityFile,
@@ -460,10 +427,6 @@ export async function openSession(
     throw error;
   }
 }
-
-// ---------------------------------------------------------------------------
-// Running a remote script through the shared renderer
-// ---------------------------------------------------------------------------
 
 export async function runSelfhostScript(
   deps: CommandDeps,
@@ -591,20 +554,6 @@ async function chooseInstallTarget(
   return value === "new" ? askSshTarget(deps, parsed) : null;
 }
 
-/**
- * The address of the host to install onto, when nothing on this machine knows
- * one yet. Asked as two questions — the address, then the account — because
- * the audience this wizard exists for finds them unequally hard: the address
- * is on the provider's console page, the account is not written anywhere and
- * has to be known. Each half is re-asked rather than rejected, and named per
- * problem: catching a mistake here costs one question, while the same mistake
- * found later costs a round of failed connections before the pairing chooser
- * can offer to correct it.
- *
- * A whole `user@host` typed into the address question is accepted as the
- * answer to both, so someone who already knows the form is not made to split
- * it.
- */
 async function askSshTarget(
   deps: CommandDeps,
   parsed: ParsedArgs,
@@ -682,18 +631,7 @@ function sshUserProblem(value: string): string | null {
   return null;
 }
 
-/**
- * What is wrong with a typed ssh target, or null when nothing is.
- *
- * Deliberately stricter than `looksLikeSshTarget`, which classifies
- * positionals for the maintenance commands and must keep accepting whatever
- * the user's own SSH setup accepts. This is a text prompt with one job, so the
- * two mistakes it can catch cheaply are worth catching: a half-typed address,
- * and the whole `ssh …` command line pasted out of a provider's console —
- * plausible for exactly the audience this wizard exists for. What it does not
- * do is validate the host itself: a `~/.ssh/config` alias is a legitimate
- * answer, and no grammar here can tell one from a typo.
- */
+/** Prompt validation is stricter than the heuristic used to classify positional arguments. */
 function sshTargetProblem(value: string): string | null {
   const example = "for example root@203.0.113.7 or ubuntu@my-server.example.com";
 
@@ -718,20 +656,8 @@ function sshTargetProblem(value: string): string | null {
 }
 
 /**
- * The recovery chooser, offered once neither automatic attempt connects.
- *
- * The four entries are the four ways this step actually fails, and they are
- * offered together because the wizard cannot tell them apart: a key file never
- * wired into `~/.ssh`, a password the server was waiting for (or one mistyped),
- * no local credential at all, and an address that was simply typed wrong. Every
- * entry can be left again — a wrong key file, a refused password, an
- * uneventful console wait, even changing one's mind inside a question — because
- * the one outcome this chooser exists to prevent is a user who has to restart
- * the wizard to try the next idea.
- *
- * A password is never collected here. The probe behind "retry with a password"
- * is a real interactive ssh, so sshd asks for it itself wherever the server
- * allows one, and the secret never enters this process.
+ * Offer recovery options after both automatic attempts fail. A failed probe alone cannot
+ * identify which credentials the user has.
  */
 function createRecoveryPrompt(
   deps: CommandDeps,
@@ -827,14 +753,8 @@ async function askKeyFilePath(
 }
 
 /**
- * A corrected address, or null to go back to the chooser.
- *
- * Prefilled with the address that failed, because the fix is usually one
- * character of it, and validated by the same rules the wizard's own target
- * question uses — a second typo here would cost another full round of failed
- * connections before the user could say so. An unchanged answer is a way back
- * rather than a restart: re-running the same two attempts against the same
- * address can only reach this same chooser again.
+ * An unchanged address returns to the chooser to avoid repeating the same failed connection
+ * attempts.
  */
 async function askCorrectedTarget(
   deps: CommandDeps,

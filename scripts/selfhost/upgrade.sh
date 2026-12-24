@@ -202,13 +202,7 @@ select_upgrade_server_image() {
 
 select_upgrade_server_image
 
-# Previous ref and direction, before anything else changes. After the
-# untagged refusal above: that checkout was not moved for this run, so an old
-# reflog entry must not be checked out on its behalf. The checkout has
-# already been moved (the CLI or the operator did it, so that this script is
-# the target release's); a checkout that does not descend from the previous
-# ref is not a way forward from it, so it is undone (when the ref was named)
-# and refused here.
+# Capture the previous checkout before changing refs so recovery can restore it.
 if selfhost_git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   if [ -z "$PREVIOUS_REF" ]; then
     PREVIOUS_REF="$(default_previous_ref)"
@@ -277,17 +271,7 @@ check_target_schema() {
   log_selfhost "the database's ${SELFHOST_SCHEMA_APPLIED_COUNT:-applied} migrations are all known to ${TARGET_IMAGE}"
 }
 
-# The release and --image targets exist before anything changes, so they are
-# fetched here, once: a plain `docker pull`, which leaves the stack alone
-# (with --local-image only looked for). An image that cannot be had stops the
-# upgrade with nothing changed, and the schema check below runs on it. A
-# --build-from-source image exists only after the build, so its check runs
-# between the build and the recreate (below), and a refusal goes through the
-# pre-recreate rollback.
-# The env file is loaded before the check: compose gives an exported shell
-# variable precedence over --env-file, so an ambient DATABASE_URL or
-# POSTGRES_* would otherwise point the check at a different database from the
-# one this upgrade runs on.
+# Resolve the target image before changing the deployment.
 if [ "$SERVER_IMAGE_MODE" != build ]; then
   selfhost_fetch_server_image "$TARGET_IMAGE" "$LOCAL_IMAGE" ||
     fail_selfhost "${SELFHOST_SCHEMA_ERROR}. Nothing was changed."
@@ -301,14 +285,7 @@ else
   check_target_schema "Nothing was changed."
 fi
 
-# Before the backup, before anything changes, from here on every failure that
-# happens before the stack is recreated puts the checkout back on the
-# previous ref (see upgrade_failed).
-#
-# US31: on any failure after the stack is touched, restore the env image pins
-# and, once the stack has been recreated, point the operator at a real
-# rollback. The new image may already have migrated the database, so
-# re-pinning the image alone is NOT a safe rollback — a full restore is.
+# Keep recovery instructions available for every failure after backup begins.
 upgrade_failed() {
   local exit_code=$?
   local signal_number="${1:-}"
@@ -392,15 +369,8 @@ keep_local_server_image() {
   log_selfhost "kept the server image this host runs now as ${KEPT_LOCAL_IMAGE}"
 }
 
-# Recovery after the stack was (perhaps partly) recreated. The order matters:
-# - The new server stops first and stays stopped: it migrates whatever
-#   database it meets at startup, so a running one would upgrade the restored
-#   (or provider-rolled-back) database again. restore.sh keeps a stopped
-#   server stopped until the data is back (its safety backup restarts only a
-#   server that was running, and it starts the full stack last).
-# - restore.sh starts the stack on whatever checkout is present, so the
-#   compose and Caddy files have to be the previous ones first.
-# Every path is absolute: the operator may run the steps from anywhere.
+# Stop the new server and restore the previous checkout before running restore.sh. It starts
+# the stack with the files on disk.
 upgrade_recovery_guidance() {
   local db_mode backup_dir="${PRE_UPGRADE_BACKUP_DIR:-<backup-dir>}" step=1
   warn_selfhost "upgrade did not complete; the stack may be left running the new image, which may already have migrated the database (re-pinning the image alone is not a safe rollback)."
@@ -452,11 +422,7 @@ ensure_selfhost_oauth_env
 # a stack backup.sh can still service — so the recreating paths assert it here.
 validate_selfhost_delivery_bootable
 
-# The gcs storage overlay bind-mounts the service-account key into the server
-# container; with the file missing, `compose up` puts an empty docker-created
-# directory in its place and the server crash-loops on unusable credentials —
-# and --i-have-a-backup skips the backup.sh run whose own guard would have
-# caught it. Preflight it here like install.sh, backup.sh, and restore.sh do.
+# A missing bind-mounted service account key prevents the GCS stack from starting.
 upgrade_storage_mode="$(selfhost_mode_from_env_file SELFHOST_STORAGE_MODE)"
 if [ "${upgrade_storage_mode:-bundled}" = "gcs" ] && [ ! -f "$SELFHOST_GCS_KEY_FILE" ]; then
   fail_selfhost "missing ${SELFHOST_GCS_KEY_FILE} — this deployment records SELFHOST_STORAGE_MODE=gcs and the stack cannot run without the service-account key. Restore it from a backup (scripts/selfhost/restore.sh reinstalls it) or copy it from your secret store, then rerun."

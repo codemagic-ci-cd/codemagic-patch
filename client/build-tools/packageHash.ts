@@ -1,10 +1,3 @@
-// package_hash_v1 (server/specs/codemagic_patch_package_hash.md), the SDK's own
-// Node implementation for the build-metadata writer. It imports nothing from
-// the CLI, the server or patch-shared: the contract is shared, the code is not
-// (wiki/discussions/build-time-fingerprint.md, "Separate package-hash
-// implementations, one set of vectors"). Hashing runs on fixed entries; reading a directory lives in
-// embeddedTree.ts.
-
 import { createHash } from "node:crypto";
 
 import { BuildToolsError } from "./errors";

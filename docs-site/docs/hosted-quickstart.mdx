@@ -2,16 +2,34 @@
 slug: /hosted-quickstart
 title: Hosted quickstart
 description: >-
-  Point the CLI at Codemagic-hosted Patch, run init, and wire your app.
+  Start with Codemagic-hosted Patch, with no server to install: set up the
+  CLI, sign in, create your apps and deployments, and add the SDK to your app.
 llmsDescription: >-
-  Codemagic-hosted Patch: cmpatch login --server-url, then cmpatch init (or
+  Codemagic-hosted Patch: cmpatch login, then cmpatch init (or
   cmpatch-capacitor login and native setup for Capacitor). No self-host install.
+llmsAppendix: |
+  Install the Patch skill before following the commands on this page.
+
+  React Native and Expo:
+
+  ```text
+  Install the patch-react-native-setup skill from codemagic-ci-cd/codemagic-skills
+  ```
+
+  Capacitor and Ionic:
+
+  ```text
+  Install the patch-capacitor-setup skill from codemagic-ci-cd/codemagic-skills
+  ```
 ---
 
 import SdkTabs from '@site/src/components/SdkTabs';
 import TabItem from '@theme/TabItem';
+import LlmsAppendix from '@site/src/components/LlmsAppendix';
 
 # Hosted quickstart
+
+<LlmsAppendix />
 
 <SdkTabs>
   <TabItem value="react-native" label="React Native">
@@ -25,8 +43,8 @@ The following set of commands will:
 
 ```bash
 npm install -g @codemagic/patch-cli
-cmpatch login --server-url https://ota.codemagicpatch.dev
-cmpatch init --server-url https://ota.codemagicpatch.dev
+cmpatch login
+cmpatch init
 ```
 
 You will then need to build a new binary to include this new SDK, after which you can run a test release.
@@ -43,7 +61,6 @@ The following set of commands will:
 ```bash
 npm install -g @codemagic/capacitor-patch-cli
 npm install @codemagic/capacitor-patch
-export CODEMAGIC_PATCH_SERVER_URL=https://ota.codemagicpatch.dev
 cmpatch-capacitor login
 cmpatch-capacitor app create --name MyApp-iOS --platform ios
 cmpatch-capacitor app create --name MyApp-Android --platform android

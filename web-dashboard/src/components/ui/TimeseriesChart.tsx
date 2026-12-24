@@ -1,9 +1,4 @@
-// Shared line chart used by adoption (Active), per-release Applied and monthly
-// active devices. Inline SVG on purpose: the dashboard has no chart dependency.
-//
-// A bucket that covers only part of its period (the day holding `to`, a month
-// still in progress or counted from mid-month) is drawn with dashed segments
-// and a hollow marker, and its note shows in the tooltip.
+// Mark partial buckets so a shorter reporting period does not look like a drop in activity.
 
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
@@ -286,7 +281,7 @@ export function TimeseriesChart({
             }
           >
             <div className="mb-1.5 text-[12px] font-semibold text-fg">
-              {buckets[hoverIndex].label}
+              {buckets[hoverIndex].heading ?? buckets[hoverIndex].label}
               {isPartial(hoverIndex) ? (
                 <span className="font-normal text-fg-3">
                   {" "}
@@ -337,7 +332,7 @@ export function TimeseriesChart({
             {buckets.map((bucket, index) => (
               <tr key={bucket.key}>
                 <th scope="row">
-                  {bucket.label}
+                  {bucket.heading ?? bucket.label}
                   {bucket.partialNote ? `, ${bucket.partialNote}` : null}
                 </th>
                 {rows.map((row) => (

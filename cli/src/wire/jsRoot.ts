@@ -1,9 +1,3 @@
-// `Patch.wrap(App)` at the JavaScript root: finding the root component
-// behind the registered entry, and changing its default export so mounting
-// it runs the SDK's update check. Bounded on purpose — one recognised entry
-// shape, one recognised export shape — with everything else handed to the
-// developer together with the reason.
-
 import { readdir, realpath } from "node:fs/promises";
 import path from "node:path";
 
@@ -220,8 +214,6 @@ async function resolveModule(
   return null;
 }
 
-// --- The rest of the app ---------------------------------------------------
-
 export type GraphCalls = {
   /** `sync()` / `notifyAppReady()` / `checkForUpdate()` the developer placed themselves, anywhere the entry reaches. */
   startup: JsGraphCall[];
@@ -271,13 +263,8 @@ const SCAN_SKIPPED_ROOT_DIRECTORIES = new Set(["ios", "android", "build", "dist"
 const SCAN_FILE_LIMIT = 20_000;
 
 /**
- * Whether any JavaScript/TypeScript source under `root` that the graph walk
- * could reach contains the SDK package name. The walk excludes only
- * `node_modules`, so this skips `node_modules` and dot-directories at any
- * depth but native trees and build output only directly under `root`: a
- * nested `src/android/` or `packages/*\/dist/` is ordinary importable source.
- * Symlinks are not followed. A tree too large to scan counts as a mention, so
- * the bounded walk keeps the final say there.
+ * Only skip native and build directories at the root. Nested copies may contain importable
+ * source. Defer oversized trees to the graph walk.
  */
 export async function sourcesMentionSdk(root: string): Promise<boolean> {
   const queue = [root];
@@ -309,8 +296,6 @@ export async function sourcesMentionSdk(root: string): Promise<boolean> {
   }
   return false;
 }
-
-// --- The root module -------------------------------------------------------
 
 export type RootTransform =
   | { kind: "changed"; contents: string }

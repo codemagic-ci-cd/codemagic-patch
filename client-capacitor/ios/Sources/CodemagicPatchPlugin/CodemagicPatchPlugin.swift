@@ -1,14 +1,6 @@
 import Foundation
 import Capacitor
 
-/// Capacitor bridge for `CodemagicPatch`. Thin by design: this class only translates
-/// between `CAPPluginCall` and the framework-agnostic `CodemagicPatch` implementation
-/// above. See the Capacitor iOS Plugin Development Guide:
-/// https://capacitorjs.com/docs/plugins/ios
-///
-/// Every method not yet implemented (see each method's `@phase` tag, matching
-/// `src/definitions.ts`) rejects with code `UNIMPLEMENTED` rather than silently
-/// no-opping or returning fabricated data.
 @objc(CodemagicPatchPlugin)
 public class CodemagicPatchPlugin: CAPPlugin, CAPBridgedPlugin {
     public let identifier = "CodemagicPatchPlugin"
@@ -43,13 +35,8 @@ public class CodemagicPatchPlugin: CAPPlugin, CAPBridgedPlugin {
     /// the configured launch-attempt budget.
     private(set) lazy var implementation = CodemagicPatch(storage: storage, embeddedBundle: embeddedBundle)
 
-    /// Resolved once at `load()` and cached — never re-resolved per call, so a
-    /// transient config read hiccup can't turn a working session flaky. `Result`
-    /// (rather than an optional) keeps the *reason* a config was invalid available for
-    /// the `CONFIGURATION_INVALID` rejection message, per ADR-0003's "fail fast and
-    /// loudly" decision — every config-dependent method rejects immediately and
-    /// clearly rather than silently no-opping, but nothing here brings the whole host
-    /// app down over an OTA misconfiguration.
+    /// Cache the startup configuration so transient read failures cannot change settings
+    /// mid-session.
     private var config: Result<CodemagicPatchConfig, Error> = .failure(
         CodemagicPatchConfigError(message: "CodemagicPatch not loaded yet")
     )
@@ -63,38 +50,16 @@ public class CodemagicPatchPlugin: CAPPlugin, CAPBridgedPlugin {
     private var manifestClient: CodemagicPatchManifestClient?
     private var downloader: CodemagicPatchDownloader?
 
-    /// Captured once, at the very top of `load()`, before anything here could ever call
-    /// `setServerBasePath()` and overwrite it: `CapacitorBridge.setServerBasePath` sets
-    /// `config = config.updatingAppLocation(url)` in place (verified against the real
-    /// Capacitor source), so `bridge.config.appLocation` stops being the embedded
-    /// bundle's own path the first time an OTA package is ever applied. This is what
-    /// `reloadBundle()`'s mid-session revert-to-embedded case applies — there is no
-    /// other way to recover this path once an OTA package has overwritten it, and no
-    /// public Capacitor API recomputes it from scratch. Not `private` — see
-    /// `implementation`'s own doc comment for why.
+    /// Capture the original asset path before an OTA selection overwrites it.
     var embeddedAppLocation: URL?
 
-    /// Constructed unconditionally, independent of `config`'s validity: metrics are
-    /// best-effort observability and "must not alter SDK control-plane behavior"
-    /// (client/specs/metrics/Spec.md § Native Queue Bridge Contract) — a misconfigured
-    /// deploymentKey/apiUrl must not also disable the WAL. `flushAsync` itself no-ops
-    /// when `apiUrl` resolves blank.
+    /// Keep recording metrics even with an invalid configuration. Flushing requires an API
+    /// URL.
     private lazy var metricsDelivery = CodemagicPatchMetricsDelivery(queue: CodemagicPatchMetricsQueue(storage: storage))
 
-    /// Resolves this process's boot source and, for a non-embedded one, applies it via
-    /// `bridge.setServerBasePath()` before the bridge loads its first URL — see
-    /// specs/adr/0004-update-application-and-boot-selection.md's "Spike resolution".
-    /// `CAPPlugin.load()` runs synchronously from `CapacitorBridge`'s own `init()`
-    /// (`registerPlugins()`), called from `CAPBridgeViewController.loadView()` — always
-    /// before `viewDidLoad()`'s `loadWebView()` (UIKit-guaranteed). `bridge` is already
-    /// set by the time this runs (`CAPBridgedPlugin.load(on:)` sets it before calling
-    /// this method).
-    ///
-    /// Wrapped entirely in its own scope with no `try!`/force-unwrap: an uncaught error
-    /// here would leave every subsequent cold boot unable to construct the view
-    /// controller at all, which is strictly worse than falling back to the embedded
-    /// bundle — see specs/IMPLEMENTATION-PLAN.md Phase 3's acceptance criteria (disk-full
-    /// / corrupted state must never crash, only ever degrade to embedded).
+    /// Apply the selection before the WebView loads its first URL. Fall back to bundled
+    /// assets on errors so a broken update cannot block startup. See
+    /// specs/adr/0004-update-application-and-boot-selection.md.
     override public func load() {
         // See embeddedAppLocation's own doc comment — must run before anything below
         // could ever call setServerBasePath(), which is why it's the very first thing
@@ -138,14 +103,7 @@ public class CodemagicPatchPlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
-    /// Builds (via `CodemagicPatchCrashRollbackEvent`) and enqueues the native-owned
-    /// crash-rollback `Failed` event, under the deployment the failed package came from.
-    /// Without a key in its `update.json`, `deploymentKey` reads whatever `config`
-    /// resolved to at `load()` time, even if invalid (an empty string) — metrics are
-    /// best-effort and must never depend on OTA configuration being correct, only the
-    /// boot-selection/rollback logic itself does. Not `private`:
-    /// `CodemagicPatchPlugin+PackageLifecycle.swift`'s `reloadBundle()` needs it too —
-    /// see `implementation`'s own doc comment for why that split exists.
+    /// Rollback can happen before JavaScript starts, so native owns this event.
     func enqueueCrashRollbackEvent(binaryVersion: String, packageHash: String, failedAt: String) {
         let envelope = CodemagicPatchCrashRollbackEvent.envelope(
             binaryVersion: binaryVersion,
@@ -159,9 +117,6 @@ public class CodemagicPatchPlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
-    /// Shared rejection for methods whose implementation has not landed yet.
-    /// `method` and `phase` are used verbatim in the message so a caller can find the
-    /// exact plan item in `specs/IMPLEMENTATION-PLAN.md`.
     private func rejectUnimplemented(_ call: CAPPluginCall, method: String, phase: Int) {
         call.reject(
             "CodemagicPatch.\(method)() is not implemented yet (planned for Phase \(phase); " +
@@ -244,13 +199,8 @@ public class CodemagicPatchPlugin: CAPPlugin, CAPBridgedPlugin {
                 "context": context
             ])
         } catch {
-            // Carried on the rejection too, not just a resolved call: JS has no other
-            // way to learn the key this fetch used and the binaryVersion for the
-            // Failed(reason=network) event it records for this exact failure
-            // (src/protocol/checkForUpdate.ts) — state.binaryVersion has no source until
-            // a manifest fetch actually succeeds once, so without this every failure
-            // before that first success (which, for a sustained outage, may be every
-            // failure in the session) would report without them.
+            // JS needs the resolved key to attribute failures even when no manifest request
+            // has succeeded.
             rejectNetworkError(call, method: "fetchManifest", error: error,
                                context: ["deployment_key": deploymentKey, "binary_version": binaryVersion])
         }
@@ -269,11 +219,7 @@ public class CodemagicPatchPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     @objc func enqueueMetricEvent(_ call: CAPPluginCall) {
-        // Never routed through a rejection: "a failed enqueue may drop that metric
-        // event, but it must not surface as INTEGRITY_ERROR and must not alter SDK
-        // control-plane behavior" (client/specs/metrics/Spec.md § Native Queue Bridge
-        // Contract) — this always resolves, even when the envelope is
-        // missing/malformed and CodemagicPatchMetricsQueue.enqueue() drops it.
+        // A malformed metric must never reject the bridge call or interrupt an update.
         if let eventJson = call.getString("eventJson"), !eventJson.isEmpty {
             metricsDelivery.enqueue(eventJson)
         }

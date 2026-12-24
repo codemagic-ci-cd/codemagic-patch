@@ -1,13 +1,8 @@
 import Foundation
 
 /**
- `buildTime` from the app's `CodemagicPatchBuild.json` (specs/build-metadata.md),
- read at most once per process: at boot when `state.json` has a pointer, and at install.
-
- The writer puts `buildTime` second, after `schemaVersion`, so boot reads only
- the head of the file: the embedded file list behind it can be long. A record
- whose head does not hold the member reads as unknown. The embedded pair is
- parsed separately, on first use.
+ * The writer places buildTime before the potentially large file list so startup needs only
+ * the record header.
  */
 enum CodemagicPatchBuildRecord {
   static var buildTime: Int64? { cached }
@@ -57,8 +52,7 @@ struct CodemagicPatchEmbeddedPair {
   let files: [String]
 }
 
-/// The embedded pair when it is usable (specs/build-metadata.md §8): a lowercase
-/// SHA-256 hash and a non-empty list of paths that each pass the path test.
+/// A usable baseline needs both a lowercase SHA-256 hash and a nonempty list of valid paths.
 func codemagicPatchEmbeddedPair(record: [String: Any]) -> CodemagicPatchEmbeddedPair? {
   guard let hash = record["embeddedPackageHash"] as? String,
         CodemagicPatchStorage.isSafePackageHash(hash),
@@ -88,9 +82,7 @@ func codemagicPatchIsSafeEmbeddedPath(_ path: String) -> Bool {
   }
 }
 
-/// `buildTime` from the head of a build record: the top-level members before it
-/// must be scalars, and its value digits only, within the date range
-/// (specs/build-metadata.md §3.1 rule 6). Anything else is unknown.
+/// Only trust an in-range integer buildTime preceded by scalar fields in the record header.
 func codemagicPatchBuildTime(head: [UInt8]) -> Int64? {
   var scanner = CodemagicPatchJsonHeadScanner(bytes: head)
   guard scanner.consume(UInt8(ascii: "{")) else { return nil }

@@ -1,6 +1,4 @@
-// Wire-shape DTOs derived from server/src/domain/types.ts @ 25b9477
-// Metrics counters are hash-keyed on the server: releases that share a
-// target_package_hash report identical counter values.
+// Releases with the same target package hash share their metrics.
 
 export interface ReleaseMetrics {
   active: number;
@@ -8,11 +6,6 @@ export interface ReleaseMetrics {
   failed: number;
   /** Failed counts keyed by client-reported reason; unreported → "unknown". Values sum to `failed`. */
   failureReasons: Record<string, number>;
-  /**
-   * How many of each reason's failures carried a payload — the reasons whose
-   * drill-down has something to show. Reasons with none are absent.
-   */
-  failureReasonDetailCounts: Record<string, number>;
   /** Failed counts nested by reason → subtype; failures without a valid subtype are omitted. */
   failureSubtypes: Record<string, Record<string, number>>;
   /**
@@ -32,12 +25,8 @@ export interface ReleaseDeliveryLane {
 }
 
 /**
- * Patch vs full-bundle mix for one release. `patch` is the diff from a
- * release: its size is the one-step jump (previous published release in the
- * explicit binary-version chain) and its downloads count every patch of this
- * package from a release. `embeddedPatch` is the diff from the binary
- * version's embedded bundle; null when the server does not split it out.
- * Absent on list endpoints; present on the single-release read.
+ * Patch size describes the jump from the previous release. Download counts include all
+ * source versions.
  */
 export interface ReleaseDelivery {
   embeddedPatch: ReleaseDeliveryLane | null;
@@ -83,18 +72,11 @@ export interface FailureReasonShare {
   count: number;
   /** This reason's share of all failures as a 0..1 fraction. */
   share: number;
-  /**
-   * True when at least one of this reason's failures carried a payload, so a
-   * drill-down has something to show. False makes the row inert — offering to
-   * open a dialog that can only say "nothing reported" is a dead end.
-   */
-  hasDetail: boolean;
   /** Non-empty only when at least one positive subtype count exists for this reason. */
   subtypes: FailureSubtypeShare[];
 }
 
-// Reason taxonomy from client/specs/metrics/Spec.md §`Failed` Event Reason
-// Values; "unknown" is the server-side bucket for events without a reason.
+// The server groups events with no reason under "unknown".
 const FAILURE_REASON_LABELS: Record<string, string> = {
   install_fail: "Install failed",
   integrity: "Integrity check failed",
@@ -129,9 +111,6 @@ export function failureReasonShares(
       countB !== countA ? countB - countA : reasonA.localeCompare(reasonB),
     )
     .map(([reason, count]) => {
-      const detailCount = Object.hasOwn(metrics.failureReasonDetailCounts, reason)
-        ? metrics.failureReasonDetailCounts[reason]
-        : 0;
       const rawSubtypes = Object.hasOwn(metrics.failureSubtypes, reason)
         ? metrics.failureSubtypes[reason]
         : undefined;
@@ -172,7 +151,6 @@ export function failureReasonShares(
         label: failureReasonLabel(reason),
         count,
         share: totalCount === 0 ? 0 : count / totalCount,
-        hasDetail: detailCount > 0,
         subtypes,
       };
     });
@@ -194,8 +172,6 @@ function unspecifiedFailureCount(
   }
   return reasonCount - subtypeSum;
 }
-
-// --- Failure detail (PROTOCOL.md §Metric Event `Failed` Payload) -------------
 
 /**
  * Failures sharing one `payload.code`. `code` is null for failures reported
@@ -232,17 +208,7 @@ export interface FailureCodeLabel {
   text: string;
 }
 
-/**
- * Display label for a payload code.
- *
- * `network` codes are HTTP statuses (PROTOCOL.md §Metric Event `Failed`
- * Payload), where `"0"` is the sentinel for "the request produced no HTTP
- * response". Both sentinels are spelled out rather than shown raw: a bare `0`
- * in a column of counts reads as a count, not as a status.
- *
- * Reasons whose payload schema is not yet defined fall through to the raw
- * code, so a new schema renders sensibly before this function knows about it.
- */
+/** Network code "0" means the request received no HTTP response. */
 export function failureCodeLabel(
   reason: string,
   code: string | null,

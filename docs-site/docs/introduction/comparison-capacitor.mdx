@@ -1,7 +1,7 @@
 ---
 title: 'Capacitor OTA comparison: Appflow Live Updates'
-description: 'Compare self-hosted Patch with Appflow Live Updates and other Capacitor OTA options: hosting, licensing, and trade-offs.'
-llmsDescription: 'Patch vs Appflow Live Updates for Capacitor — self-host or Codemagic-hosted, licensing.'
+description: 'Compare hosted or self-hosted Patch with Appflow Live Updates and other Capacitor OTA options: hosting, licensing, and trade-offs.'
+llmsDescription: 'Patch vs Appflow Live Updates for Capacitor. Hosted Patch or self-host, licensing, which to choose.'
 sidebar_label: How Patch compares
 pagination_label: Comparison
 sidebar_custom_props:
@@ -30,17 +30,24 @@ All of them still require a store release for native plugin, permission, or Capa
 
 ## vs Appflow Live Updates
 
-Appflow is a hosted service. Patch is self-hosted by default, and Codemagic can host it on request.
+Appflow is a hosted service. Anyone can sign up for Codemagic-hosted Patch and start for free. You can also self-host.
 
 | | Appflow Live Updates | Codemagic Patch |
 | --- | --- | --- |
-| Hosting | Hosted by Ionic | Self-hosted, or Codemagic-hosted on request |
-| Payload | Capacitor `webDir` | Capacitor `webDir` (with binary diffs, including first OTA from a registered store build) |
-| Publishing | Appflow dashboard / Ionic CLI | `cmpatch-capacitor release create --bundle-path www` |
-| Channels | Appflow channels | Deployments (`Staging` and `Production` by default, plus per-call runtime `deploymentKey`) |
-| Safety & alerts | Rollback | Rollback, opt-in crash-rollback auto-disable, code signing, webhooks, and Slack `/patch` |
+| Hosting | Hosted by Ionic | Hosted or self-hosted |
+| Payload | Capacitor `webDir` | Capacitor `webDir`, with binary diffs after a store release |
+| Publishing | Dashboard or Ionic CLI | CLI |
+| Channels | Appflow channels | Unlimited deployments, such as Staging and Production |
+| Rollout and rollback | Immediate channel deploy, with rollback | Yes |
+| Auto-disable | Manual | Yes, opt-in per deployment |
+| Release rules | Not built in | [Per deployment](/docs/using-patch/release-gates): require promotion, and/or a CI service account |
+| Webhooks | Build completion only | Yes, for specified events |
+| Slack | Incoming webhook for build events | Slack `/patch` metric summaries |
 | Dashboard | Appflow web UI | Patch web dashboard |
-| React Native support | No | Yes, from the same server |
+| Diagnostics | Download and MAU usage counts | Detailed metrics with failure reason, subtype, code, and messages |
+| Code signing | Enterprise self-hosted Live Updates | Optional |
+| Open-source | Closed | SDK, CLI, and server are source-available |
+| React Native support | No | Yes |
 
 Appflow suits teams that already build and ship Ionic apps through Ionic's cloud. Patch suits teams that want dashboard, metrics, and team management on their own domains and storage, or the same product hosted by Codemagic.
 
@@ -69,4 +76,4 @@ The Patch server uses the [Codemagic Server License](https://github.com/codemagi
 | Want Patch without running infrastructure | Codemagic Patch ([hosted](/docs/introduction/pricing#hosted-by-codemagic)) |
 | Have a React Native app | The React Native comparison (switch the SDK selector) |
 
-To try Patch, start with the [Local quickstart](/docs/local-quickstart) or [Install](/docs/install). For Codemagic-hosted Patch, email [sales@codemagic.io](mailto:sales@codemagic.io).
+To try Patch, start with the [Local quickstart](/docs/local-quickstart) or [Install](/docs/install). For Codemagic-hosted Patch, start with the [Hosted quickstart](/docs/hosted-quickstart).

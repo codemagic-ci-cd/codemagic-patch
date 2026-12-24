@@ -1,7 +1,3 @@
-// Shell quoting and flag assembly shared by the CLI command builders. Both
-// CLIs parse flags the same way, so the rules below hold for either — string
-// only, no CLI import.
-
 export function shellQuote(value: string): string {
   if (/^[A-Za-z0-9._:/-]+$/.test(value)) {
     return value;

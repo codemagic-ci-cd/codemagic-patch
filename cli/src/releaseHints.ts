@@ -6,13 +6,8 @@ export function releaseInspectWaitCommand(releaseId: string): string {
 }
 
 /**
- * A resolution hint the CLI derives from a server problem when the server
- * itself sends none. Both 409s below read alike to a user ("the deployment is
- * busy") but need opposite reactions: an active release job clears on its own
- * once the worker finishes, an active partial rollout never does — so each hint
- * says which, names the release involved when the problem carries it, and gives
- * the exact command to run. Human output prints it as a `Hint:` line and
- * `--format json` carries it as `error.hint`.
+ * Supply a hint only when the server omits one. A busy job clears on its own, but a partial
+ * rollout requires action.
  */
 export function deriveProblemHint(problem: ProblemDetails): string | null {
   if (problem.reason === "promotion_required") {

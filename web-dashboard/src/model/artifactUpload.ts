@@ -1,11 +1,3 @@
-// Pure helpers behind the "upload a .cmpatch release" modal. The modal owns
-// React state and DOM; everything here is framework-free so it can be unit
-// tested directly (the dashboard tests logic, not rendered components).
-//
-// A .cmpatch is parsed in the browser via the shared parseArtifact (same code the
-// CLI uses); the policy form is seeded from the artifact's baked-in defaults and
-// then turned back into an UploadPolicy for the multipart upload.
-
 import {
   parseArtifact,
   type Artifact,
@@ -24,9 +16,9 @@ export interface PolicyForm {
 }
 
 /** Seed the form from the artifact's baked-in defaults (every field overridable). */
-export function seedPolicyForm(defaults: ReleasePolicyDefaults): PolicyForm {
+export function seedPolicyForm(defaults: ReleasePolicyDefaults, phasedStart?: number): PolicyForm {
   return {
-    rolloutText: String(defaults.rolloutPercentage),
+    rolloutText: String(phasedStart ?? defaults.rolloutPercentage),
     isMandatory: defaults.isMandatory,
     disabled: defaults.disabled,
     noDuplicateReleaseError: defaults.noDuplicateReleaseError,

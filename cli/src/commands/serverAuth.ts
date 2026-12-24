@@ -1,13 +1,3 @@
-// `cmpatch server auth`: how a server signs people in, from the public
-// `GET /v1/auth/oauth/web-config` the dashboard's sign-in page reads — the
-// enabled providers, the mode (`local-dev` on the local evaluation stack) and
-// the server's own `warnings` about it. No credential is sent: the route is
-// public, and it answers before anyone has signed in.
-//
-// A server without web OAuth answers 404 with an `about:blank` problem record.
-// That is the route's answer ("web sign-in is not configured"), not a missing
-// route, and is reported as the problem it is.
-
 import { request } from "../http";
 import type { ServerAuthCommand } from "../commandTypes";
 import { HttpProblemError } from "../problem-details";

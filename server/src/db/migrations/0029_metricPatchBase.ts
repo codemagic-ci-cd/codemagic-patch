@@ -1,11 +1,8 @@
 import type { SqlMigration } from "./index";
 
 /**
- * Records what a `Downloaded` patch was diffed from in the daily aggregates:
- * `embedded` when the device ran no OTA package (no `running_package_hash`),
- * `release` otherwise, NULL on every other row. Rows folded before this
- * migration stay NULL and read as `release`: no device patched from its
- * embedded bundle before the server diffed from it.
+ * Older folded patches were all based on releases, so a missing source on those rows means
+ * release.
  */
 export const metricPatchBaseMigration: SqlMigration = {
   name: "0029_metric_patch_base",

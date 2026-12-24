@@ -1,14 +1,4 @@
-// Shared date / number / relative-time formatting.
-//
-// Replaces the seven per-page `formatDate`/`formatDateTime` copies and the four
-// `formatCount` copies that had diverged on three axes: locale (en-US on some
-// pages, browser-default `undefined` on others), invalid-date fallback ("—" vs
-// raw ISO vs an unguarded `Intl.format` that prints the literal "Invalid Date"),
-// and number notation (compact "1.2K" vs grouped "1,234"). Centralizing them
-// gives one locale decision and one invalid-date contract for the whole app.
-//
-// Locale is pinned to en-US for deterministic ordering and consistent output
-// strings ("Jun 9, 2026" and "Jun 9, 2026 · 14:28", 24-hour, middot separator).
+// Pin the locale so dates and counts are consistent across browsers.
 
 const LOCALE = "en-US";
 

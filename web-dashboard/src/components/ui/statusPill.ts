@@ -1,13 +1,9 @@
-// Status literals shared by StatusChip (release status: grey label + led) and
-// JobBadge (worker-job status: filled pill). Tones stay semantic so the two
-// keep their palettes aligned where states overlap (failed, etc.).
 export const STATUS_PILL =
   "inline-flex items-center gap-1.5 whitespace-nowrap rounded-pill py-1 pl-2 pr-2.5 text-[12px] font-bold tracking-[-.01em]";
 
 export const STATUS_LED =
   "size-[7px] rounded-pill bg-current shadow-[0_0_0_3px_color-mix(in_srgb,currentColor_22%,transparent)]";
 
-/** Pulsing led for in-flight states (legacy `.live`). */
 export const STATUS_LED_LIVE = "animate-led-pulse";
 
 /** Label row for StatusChip: grey text, tone lives on the led only. */

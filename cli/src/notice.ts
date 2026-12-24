@@ -7,18 +7,6 @@ import {
 
 import { isInteractiveWritable, writeLine, type WritableStream } from "./output";
 
-/**
- * A titled block of detail the user must read before answering something.
- *
- * Drawn as a clack note in a terminal so it belongs to the same tree as the
- * confirm that follows it — an unstyled list above a styled prompt reads as two
- * unrelated pieces of output. Everywhere else it degrades to the plain lines it
- * has always been, which is what the CI logs and the output tests expect.
- *
- * `indent` belongs to the plain rendering only: a summary reads as a headline
- * over indented detail, while a block laid out to be copied line by line
- * passes "" so the plain copy is the same text the box would hold.
- */
 export function writeNote(
   stderr: WritableStream,
   title: string,
@@ -37,16 +25,7 @@ export function writeNote(
   }
 }
 
-/**
- * A paragraph between two prompts.
- *
- * Drawn on clack's guide line — the `│` gutter every prompt already draws —
- * so what is said between two questions reads as part of the same run rather
- * than as unstyled text floating beside it. One call is one paragraph: clack
- * spaces each call from the one before, so a block of lines goes through
- * together and not a line at a time. Everywhere else it degrades to the plain
- * lines it has always been.
- */
+/** Send a paragraph in one call because clack inserts space between calls. */
 export function writeMessage(
   stderr: WritableStream,
   message: string | readonly string[],

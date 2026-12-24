@@ -20,12 +20,8 @@ interface TeamParams {
 }
 
 /**
- * A team's Slack app for `/patch` (`server-tech-spec.md` → Slack `/patch`
- * command). Every route needs `slack.manage` on the team.
- *
- * PUT stays session-only: it stores the secret that decides which requests
- * are answered with the team's releases. Delete only stops answering, so it
- * takes an API token too.
+ * Changing the signing secret requires a session because it controls who can read the team's
+ * releases.
  */
 export function registerSlackConnectionRoutes(
   controlPlane: FastifyInstance,

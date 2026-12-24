@@ -6,9 +6,19 @@ import org.json.JSONObject
 internal fun codemagicPatchPackageDeploymentKey(metadata: JSONObject?): String? =
     metadata?.optString("deployment_key")?.takeIf { it.isNotBlank() }
 
-/** Moves [metadata] to [deploymentKey]; `Active` is due again under that key. */
-internal fun codemagicPatchRestampPackageMetadata(metadata: JSONObject, deploymentKey: String) {
+/**
+ * Moves [metadata] to [deploymentKey] with the [label] and [releaseNotes] that deployment
+ * gives the package; `Active` is due again under that key.
+ */
+internal fun codemagicPatchRestampPackageMetadata(
+    metadata: JSONObject,
+    deploymentKey: String,
+    label: String,
+    releaseNotes: String?,
+) {
   metadata.put("deployment_key", deploymentKey)
+  metadata.put("label", label)
+  metadata.put("release_notes", releaseNotes ?: JSONObject.NULL)
   metadata.remove("last_active_reported_at")
 }
 

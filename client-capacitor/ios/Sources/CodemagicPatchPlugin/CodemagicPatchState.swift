@@ -1,10 +1,6 @@
 // Adapted from codemagic-ci-cd/codemagic-patch@f22294f7c2599b79979b8620e5cb6db4bf3bdf0a
-// client/ios/CodemagicPatchState.swift (Apache-2.0). No logic changes from upstream —
-// same state.json schema, same launch-attempt budget mechanism (see
-// specs/adr/0004-update-application-and-boot-selection.md). The RN/Capacitor divergence
-// lives in how this state is *read* (this package's CodemagicPatch.swift resolves a
-// boot selection for the plugin's load(), not a bundle URL for CodemagicPatchModule),
-// not in the schema itself.
+// client/ios/CodemagicPatchState.swift (Apache-2.0). See
+// specs/adr/0004-update-application-and-boot-selection.md.
 import Foundation
 
 struct CodemagicPatchPackagePointer: Codable {
@@ -63,17 +59,8 @@ struct CodemagicPatchState: Codable {
         self.pendingStartCount = pendingStartCount
     }
 
-    /// Code-review finding: the synthesized `Decodable` initializer this replaces only
-    /// tolerates a *missing* key per optional field (every field here already is one,
-    /// specifically so an older SDK's state.json still decodes — see
-    /// `pendingStartCount`'s own comment). A key that is *present* with the wrong type
-    /// — genuine on-disk corruption, not just an older schema — still throws for the
-    /// whole struct, and `readState()`'s `try?` around the entire decode then discards
-    /// every pointer (current/previous/pending/failedInstall) at once over one bad
-    /// field. Android's equivalent (`CodemagicPatchState.fromJson`) already degrades
-    /// field-by-field via org.json's `opt*()` accessors; this now does the same by
-    /// decoding each field independently and falling back to `nil` on its own error,
-    /// so one corrupted field no longer costs every other pointer too.
+    /// Decode each field independently so one corrupted value cannot discard every valid
+    /// package pointer.
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         current = try? container.decodeIfPresent(CodemagicPatchPackagePointer.self, forKey: .current)

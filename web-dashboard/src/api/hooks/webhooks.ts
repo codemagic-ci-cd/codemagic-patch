@@ -1,10 +1,3 @@
-// TanStack Query bindings for the webhook endpoints
-// (server/specs/webhooks-tech-spec.md → Management API). Conventions as in
-// teams.ts: single-field envelopes unwrap. Create and rotate-secret return
-// the show-once signing secret as mutation data and set `gcTime: 0`, so it
-// leaves the mutation cache as soon as the dialog that showed it unmounts.
-// Every route needs `webhook.manage`; a 403 propagates untouched.
-
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import type {
@@ -127,7 +120,6 @@ function webhookPath(webhookId: string, suffix = ""): string {
   return `/webhooks/${encodeURIComponent(webhookId)}${suffix}`;
 }
 
-/** `GET /v1/teams/:teamId/webhooks`. */
 export function useWebhooks(teamId: string) {
   return useQuery({
     queryKey: webhookKeys.list(teamId),
@@ -151,7 +143,6 @@ function toWireBody(input: WebhookUpdateInput): Record<string, unknown> {
   };
 }
 
-/** `POST /v1/teams/:teamId/webhooks` → 201 `{ webhook, secret }`. */
 export function useCreateWebhook(teamId: string) {
   const queryClient = useQueryClient();
   return useMutation({
@@ -170,7 +161,6 @@ export function useCreateWebhook(teamId: string) {
   });
 }
 
-/** `PATCH /v1/webhooks/:webhookId`. */
 export function useUpdateWebhook(teamId: string) {
   const queryClient = useQueryClient();
   return useMutation({
@@ -189,7 +179,6 @@ export function useUpdateWebhook(teamId: string) {
   });
 }
 
-/** `DELETE /v1/webhooks/:webhookId` → 204. */
 export function useDeleteWebhook(teamId: string) {
   const queryClient = useQueryClient();
   return useMutation({
@@ -201,7 +190,6 @@ export function useDeleteWebhook(teamId: string) {
   });
 }
 
-/** `POST /v1/webhooks/:webhookId/rotate-secret` → `{ webhook, secret }`. */
 export function useRotateWebhookSecret() {
   return useMutation({
     gcTime: 0,
@@ -226,7 +214,6 @@ function useInvalidateDeliveries(teamId: string) {
   };
 }
 
-/** `POST /v1/webhooks/:webhookId/test` → 202 `{ delivery }`. */
 export function useTestWebhook(teamId: string) {
   const invalidate = useInvalidateDeliveries(teamId);
   return useMutation({
@@ -243,7 +230,6 @@ export function useTestWebhook(teamId: string) {
 
 export const WEBHOOK_DELIVERY_PAGE_SIZE = 25;
 
-/** `GET /v1/webhooks/:webhookId/deliveries`, one page, newest first. */
 export function useWebhookDeliveries(
   webhookId: string,
   options: { offset: number; status: WebhookDeliveryStatus | "all" },
@@ -272,7 +258,6 @@ export function useWebhookDeliveries(
   });
 }
 
-/** `GET /v1/webhooks/:webhookId/deliveries/:deliveryId` → the delivery and the body sent. */
 export function useWebhookDelivery(webhookId: string, deliveryId: string | null) {
   return useQuery({
     enabled: deliveryId !== null,
@@ -294,7 +279,6 @@ export function useWebhookDelivery(webhookId: string, deliveryId: string | null)
   });
 }
 
-/** `POST /v1/webhooks/:webhookId/deliveries/:deliveryId/redeliver` → 202 `{ delivery }`. */
 export function useRedeliverWebhook(teamId: string) {
   const invalidate = useInvalidateDeliveries(teamId);
   return useMutation({

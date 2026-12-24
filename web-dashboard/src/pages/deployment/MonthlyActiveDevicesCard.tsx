@@ -1,7 +1,4 @@
-// Estimated monthly active devices for one deployment, as a line over up to the
-// last 12 UTC months. Not every server offers the figure: one that answers 501
-// gets no section at all, so this card owns its query and its states rather
-// than sharing the page's.
+// Hide monthly estimates when the server returns 501.
 
 import { useState } from "react";
 
@@ -14,15 +11,10 @@ import {
   monthlyActiveDevicesChart,
   type MonthlyActiveDevices,
 } from "../../model/monthlyActiveDevices";
-import { CARD, CARD_PAD } from "../../components/ui/card";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { ErrorState } from "../../components/ui/ErrorState";
 import { Skeleton } from "../../components/ui/Skeleton";
 import { TimeseriesChart } from "../../components/ui/TimeseriesChart";
-import { SECTION_TITLE } from "../../components/ui/typography";
-
-const CAPTION =
-  "Devices running an OTA release per UTC calendar month, updated daily.";
 
 export function MonthlyActiveDevicesCard({
   deploymentId,
@@ -44,12 +36,20 @@ export function MonthlyActiveDevicesCard({
   }
 
   return (
-    <div className={`${CARD} ${CARD_PAD} mb-[18px]`}>
-      <div className={`${SECTION_TITLE} mb-[18px]`}>Monthly active devices</div>
+    <div
+      data-monthly-devices
+      className="flex h-full min-w-0 flex-col rounded-lg border border-border px-4 py-3"
+    >
+      <div className="mb-2 text-[15px] font-semibold text-fg">
+        Monthly active devices
+      </div>
       {query.isPending ? (
-        <div role="status" aria-label="Loading monthly active devices">
-          <Skeleton variant="line" />
-          <Skeleton variant="line" />
+        <div
+          className="min-h-0 flex-1"
+          role="status"
+          aria-label="Loading monthly active devices"
+        >
+          <Skeleton className="h-full min-h-[140px]" />
         </div>
       ) : query.isError ? (
         <ErrorState
@@ -62,10 +62,7 @@ export function MonthlyActiveDevicesCard({
       ) : query.data.months.length === 0 ? (
         <EmptyState title="No monthly figures yet" description="Updated daily." />
       ) : (
-        <>
-          <MonthlyFigures data={query.data} />
-          <p className="mt-3.5 text-[12.5px] text-fg-3">{CAPTION}</p>
-        </>
+        <MonthlyFigures data={query.data} />
       )}
     </div>
   );
@@ -90,7 +87,7 @@ function MonthlyFigures({ data }: { data: MonthlyActiveDevices }) {
   }
 
   return (
-    <div className="h-[180px]">
+    <div className="min-h-[168px] flex-1">
       <TimeseriesChart
         ariaLabel="Estimated active devices per UTC month"
         bucketHeading="Month"

@@ -1,7 +1,4 @@
-// TanStack Query binding for the client download origin.
-// `GET /v1/sdk-config` is authenticated but otherwise unscoped — any signed-in
-// user can read `CodemagicPatchDownloadBaseUrl` (the server's PUBLIC_BASE_URL;
-// not a secret) and the API URL the operator published (`PUBLIC_API_URL`).
+// Any signed-in user can read the public download origin.
 
 import { useQuery } from "@tanstack/react-query";
 
@@ -25,7 +22,6 @@ export const sdkConfigKeys = {
   detail: () => [...sdkConfigKeys.all, "detail"] as const,
 };
 
-/** `GET /v1/sdk-config` — public client download origin for this server. */
 export function useSdkConfig() {
   return useQuery({
     queryKey: sdkConfigKeys.detail(),

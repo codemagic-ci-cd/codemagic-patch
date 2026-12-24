@@ -1,11 +1,3 @@
-// Release history table layout (DeploymentDetailPage).
-//
-// - release / actions: shrink-to-content (w-[1%]). First/last inset matches
-//   CARD_HEAD (22px) so the table chrome can stay full-bleed.
-// - note: single-line truncate (~38ch) on the cell text.
-// - data: shared preset for rollout, target, and downloads.
-// On phones the browser sizes the visible columns to their labels and badges.
-
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { TBL_NARROW_HIDE, TBL_TD, TBL_TH } from "../../components/ui/table";

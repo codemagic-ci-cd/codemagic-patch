@@ -1,16 +1,3 @@
-// Button primitive (Tailwind migration). Ghost/subtle/danger stay a port of
-// the legacy `.btn*` rules. Primary consumes the dashboard action role rather
-// than choosing a Codemagic blue swatch directly.
-//
-// Two intentional consumption forms:
-//   <Button intent="primary">            — components / refactored call sites
-//   className={buttonVariants({ … })}    — raw <button> / <Link> elements
-//
-// No tailwind-merge on purpose: variants that can co-occur never set the same
-// CSS property (size owns ALL of padding/text/radius/gap/svg sizing — base and
-// intents never touch those), and callers may only append LAYOUT classes
-// (margins, grid placement) — restyling button internals from a call site is
-// out of contract.
 import { cva, type VariantProps } from "class-variance-authority";
 import { clsx } from "clsx";
 import type { ButtonHTMLAttributes } from "react";
@@ -36,6 +23,10 @@ export const buttonVariants = cva(
           "border-border-strong bg-surface text-fg hover:border-blue hover:text-blue",
         subtle:
           "border-transparent bg-surface-2 text-fg-2 hover:bg-surface-3 hover:text-fg",
+        // Filled neutral, no outline: for cut-corner buttons (auth screens),
+        // where a clip-path would slice through a ghost button's border.
+        secondary:
+          "border-transparent bg-secondary text-secondary-fg hover:bg-secondary-hover",
         // Flat like primary: solid fill, one ramp step darker on hover, no glow.
         danger: [
           "border-transparent bg-red text-white",

@@ -20,15 +20,6 @@
   flex-shrink: 0;
 }
 
-/*
- * MDX emits the page title as <header><h1>, so it sits as a second <header>
- * after our title row. Hide that duplicate (and a bare follow-on h1).
- */
-.hasPageTitle > :global(header + header),
-.hasPageTitle > :global(header + h1) {
-  display: none !important;
-}
-
 @media (max-width: 576px) {
   .titleRow {
     flex-wrap: wrap;

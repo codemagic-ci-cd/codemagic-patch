@@ -1,11 +1,3 @@
-// What the developer reads: the project and plan before confirming it, and
-// the result afterwards. Both are built from the same rows, so what was
-// promised and what happened use the same words. One row per step, grouped
-// by where the change lands (SDK, iOS, Android, JS), with the file first and
-// a few words on what happens to it; the reasons and instructions for work
-// left to the developer are collected once, below the rows, instead of being
-// repeated per platform inside them.
-
 import path from "node:path";
 
 import { PLAIN_PALETTE, type Palette } from "../output";
@@ -32,8 +24,6 @@ const TARGET_MAX = 40;
 
 type Tone = "plain" | "dim" | "warn" | "err";
 type Mode = "plan" | "result";
-
-// --- Before applying -------------------------------------------------------
 
 /** The project and where its updates will come from, as one block. */
 export function renderProject(plan: WirePlan): string[] {
@@ -104,8 +94,6 @@ export async function renderPlanDiffs(plan: WirePlan): Promise<string[]> {
   }
   return lines;
 }
-
-// --- After applying --------------------------------------------------------
 
 export function renderWireHeadline(result: WireResult): string {
   if (result.notApplied !== undefined) {
@@ -208,8 +196,6 @@ export function renderNextSteps(steps: readonly string[], palette: Palette): str
 function commands(text: string, palette: Palette): string {
   return text.replace(/`([^`]+)`/g, (_, command: string) => palette.value(command));
 }
-
-// --- Rows ------------------------------------------------------------------
 
 type Row = { area: string; target: string; note: string; tone: Tone; mark: string; sub?: string };
 
@@ -377,8 +363,6 @@ function changedNote(step: WireStep, done: boolean): string {
       return `${done ? "build metadata step added" : "add the build metadata step"}; ship with the next store build`;
   }
 }
-
-// --- Failures and work left to the developer ------------------------------
 
 function isFailure(step: WireStep): boolean {
   return step.state === "failed";

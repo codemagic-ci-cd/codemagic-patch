@@ -1,30 +1,4 @@
-// Deployment detail screen. The
-// deployment record is selected from `useDeployments(appId)` — note:
-// there is NO single-deployment GET — so an unknown `:depId` renders a
-// synthetic `not-found` problem through ErrorState plus a breadcrumb-up link
-// back to the app. Three independent regions (loading skeletons are
-// per-region): header (deployments list), the overview card
-// (`useDeploymentTimeseries` with a shared range — in-range totals plus the
-// adoption chart; a failure degrades to this card's retry without touching
-// the table), and the release history table
-// (`useReleases` infinite query with poll while a newest-head row is still
-// uploaded/processing, newest-first offset pages; "Load more" =
-// fetchNextPage, exhaustion computed from `pagination.total` by the hook's
-// getNextPageParam → hasNextPage). One page-level Binary version filter
-// narrows both the overview card and the history table; the monthly active
-// devices card between them runs its own query and ignores it. Actions are gated by
-// role (`useTeamRole.can("release.deploy")`; denied → disabled + "Requires
-// developer" tip per the RBAC matrix) × release status via model/release.ts
-// (canDisable/canEnable/canPatchRollout; promote = any published; the header
-// Rollback uses the server preview). The app
-// record also carries the framework that words every release-publishing hint
-// on this screen. Release
-// `status` (StatusChip) renders in the history table; worker job status is
-// omitted from this table (see release detail for job state). Lifecycle modals: every
-// action funnels into the shared useReleaseActions coordinator's
-// `openAction(type, release)`, which mounts RolloutModal / StatusModal /
-// PromoteModal / RollbackModal. Empty history → New release CTA (CLI or bundle
-// upload via NewReleaseModal).
+// The API lists deployments by app, so a missing ID in a successful response means 404.
 
 import { useQueryClient } from "@tanstack/react-query";
 import {
@@ -75,10 +49,9 @@ import {
 } from "../model/framework";
 import { TeamAccessErrorNotice } from "../rbac/TeamAccessErrorNotice";
 import { useTeamRole } from "../rbac/useTeamRole";
-import { AutoDisableSettings } from "./deployment/AutoDisableSettings";
+import { DeploymentPolicySettings } from "./deployment/DeploymentPolicySettings";
 import { ProtectedSetting } from "./deployment/ProtectedSetting";
 import { BinaryVersionsCard } from "./deployment/BinaryVersionsCard";
-import { MonthlyActiveDevicesCard } from "./deployment/MonthlyActiveDevicesCard";
 import { OverviewCard } from "./deployment/OverviewCard";
 import { NewReleaseModal } from "./release/modals/NewReleaseModal";
 import {
@@ -88,7 +61,7 @@ import {
 } from "./release/releaseHistoryTable";
 import { useReleaseActions } from "./release/modals/useReleaseActions";
 import type { ReleaseListItem } from "../api/types";
-import type { Deployment } from "../model/deployment";
+import { firstStep, type Deployment } from "../model/deployment";
 import type { Release } from "../model/release";
 import {
   formatDate,
@@ -127,8 +100,6 @@ export type DeploymentReleaseAction =
   | "disable"
   | "enable"
   | "rollback";
-
-// ---------------------------------------------------------------------------
 
 export function DeploymentDetailPage() {
   const { teamId = "", appId = "", depId = "" } = useParams();
@@ -200,10 +171,6 @@ function deploymentNotFoundError(): HttpProblemError {
     404,
   );
 }
-
-// ---------------------------------------------------------------------------
-// Detail body (mounted only with a resolved deployment record)
-// ---------------------------------------------------------------------------
 
 function DeploymentDetail({
   teamId,
@@ -431,7 +398,7 @@ function DeploymentDetail({
               deploymentName={deployment.name}
               framework={framework}
             />
-            <AutoDisableSettings
+            <DeploymentPolicySettings
               canManage={canManage}
               deployment={deployment}
               manageTip={manageTip}
@@ -468,14 +435,10 @@ function DeploymentDetail({
         </div>
       ) : null}
 
-      <OverviewCard range={timeseriesRange} />
-
-      {/* Counts the whole deployment: the Binary version menu above does not
-          filter it. Renders nothing on a server that does not offer the
-          figure, and the history then follows the overview card directly. */}
-      <MonthlyActiveDevicesCard deploymentId={deployment.id} />
-
-      {historyCard}
+      <OverviewCard
+        deploymentId={deployment.id}
+        range={timeseriesRange}
+      />
 
       {appQuery.data !== undefined &&
       offersBinaryVersionRegistry(appQuery.data.framework) ? (
@@ -490,8 +453,11 @@ function DeploymentDetail({
         />
       ) : null}
 
+      {historyCard}
+
       {modals}
       <NewReleaseModal
+        phasedStart={firstStep(deployment.phasedRollout)}
         open={newReleaseOpen}
         deploymentId={deployment.id}
         deploymentName={deployment.name}
@@ -506,10 +472,6 @@ function DeploymentDetail({
     </>
   );
 }
-
-// ---------------------------------------------------------------------------
-// SDK details disclosure (deployment key + public client origins)
-// ---------------------------------------------------------------------------
 
 const DETAILS_PANEL_GAP = 8;
 const DETAILS_VIEWPORT_INSET = 8;
@@ -729,10 +691,6 @@ function DetailsChevron({ open }: { open: boolean }) {
   );
 }
 
-// ---------------------------------------------------------------------------
-// Release history rows
-// ---------------------------------------------------------------------------
-
 function ReleaseRow({
   item,
   releasePath,
@@ -891,8 +849,6 @@ function ReleaseRow({
 function shortId(id: string): string {
   return id.length > 10 ? `${id.slice(0, 8)}…` : id;
 }
-
-// --- Row kebab menu (DeploymentTable's pattern, local per house convention) --
 
 interface KebabItem {
   key: string;
@@ -1065,10 +1021,6 @@ function focusMenuItemEdge(menu: HTMLElement | null, edge: "first" | "last"): vo
   (edge === "first" ? items[0] : items[items.length - 1])?.focus();
 }
 
-// ---------------------------------------------------------------------------
-// Skeletons (per-region)
-// ---------------------------------------------------------------------------
-
 /** Whole-page skeleton while the deployments list (header source) loads. */
 function DeploymentDetailSkeleton() {
   return (
@@ -1133,10 +1085,6 @@ function ReleaseTableSkeleton() {
     </div>
   );
 }
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
 
 // Icon paths mirror the shared icon set (`users2`, `download`,
 // `checkCircle`, `alert`, `activity`, `refresh`, `rollback`, `more`).

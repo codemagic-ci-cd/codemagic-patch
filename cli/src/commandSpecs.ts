@@ -1,3 +1,4 @@
+import { formatPreviewRollout } from "@codemagic/patch-shared";
 import { WEBHOOK_EVENT_TYPES } from "./commandTypes";
 import type {
   AppTransferCommand,
@@ -300,12 +301,8 @@ export type CommandDefaultPolicy = {
   bundler?: true;
   deployment?: DeploymentDefaultPolicy;
   /**
-   * This command changes state without re-showing what was resolved — it has
-   * no mutation-safety note and no confirm. The interactive resolver must then
-   * ask even when only one resource exists: a sole-entry selector may only be
-   * inferred for a command that still confirms (or only reads), because the
-   * confirm is where an inferred selector becomes visible before anything is
-   * mutated (cli-tech-spec.md, interactive resolution).
+   * A mutation without confirmation must ask for the target even when only one resource
+   * exists.
    */
   mutatesWithoutConfirm?: true;
   platform?: true;
@@ -1936,6 +1933,11 @@ const commandSpecs: RunnableCommandSpec[] = [
         ["Protected", "deployment.protected"],
         ["Require promotion", "deployment.require_promotion"],
         ["Require service account", "deployment.require_service_account"],
+        ["Phased rollout", "deployment.phased_rollout.enabled"],
+        ["Steps", "deployment.phased_rollout.steps"],
+        ["Soak (minutes)", "deployment.phased_rollout.soak_minutes"],
+        ["Minimum reports", "deployment.phased_rollout.min_reports"],
+        ["Maximum crash rollback rate", "deployment.phased_rollout.max_crash_rollback_rate"],
         ["Auto-disable", "deployment.auto_disable.enabled"],
         ["Warning threshold", "deployment.auto_disable.warning_threshold"],
         ["Disable threshold", "deployment.auto_disable.disable_threshold"],
@@ -1983,6 +1985,11 @@ const commandSpecs: RunnableCommandSpec[] = [
                 summary:
                   "Allow only team admins and owners to rename or delete the deployment (omit all setting flags to view)",
               },
+              { flag: "--phased-rollout=<true|false>", summary: "Advance healthy releases automatically" },
+              { flag: "--phased-rollout-steps=<list>", summary: "Increasing percentages, e.g. 10,25,50,100" },
+              { flag: "--phased-rollout-soak=<minutes>", summary: "Minimum wait per step" },
+              { flag: "--phased-rollout-min-reports=<n>", summary: "Minimum cumulative reports" },
+              { flag: "--phased-rollout-max-crash-rollback-rate=<0-1>", summary: "Highest healthy crash rollback fraction" },
               {
                 flag: "--auto-disable=<true|false>",
                 summary: "Turn auto-disable on or off (omit all setting flags to view)",
@@ -3174,7 +3181,7 @@ const commandSpecs: RunnableCommandSpec[] = [
     routes: [{ path: ["release", "inspect"] }],
   }),
   commandSpec({
-    aliases: ["release disable", "release enable"],
+    aliases: ["release disable", "release enable", "release pause-rollout", "release resume-rollout"],
     commandName: "release patch",
     defaults: { prompt: ["app", "deployment", "label"], serverUrl: true, team: "app-selector-explicit" },
     execute: executeReleasePatch,
@@ -3241,12 +3248,32 @@ const commandSpecs: RunnableCommandSpec[] = [
         ],
         group: "release",
         usage: "cmpatch release enable --label <label> [flags]",
+      },
+      {
+        description: "Pause phased rollout for this release.",
+        flags: [{ flags: [...releaseSelectorFlagHelp, flagHelp.yes, flagHelp.nonInteractive, ...serverFlagHelp] }],
+        group: "release",
+        usage: "cmpatch release pause-rollout --release-id <id> [flags]",
+      },
+      {
+        description: "Resume phased rollout for this release.",
+        flags: [{ flags: [...releaseSelectorFlagHelp, flagHelp.yes, flagHelp.nonInteractive, ...serverFlagHelp] }],
+        group: "release",
+        usage: "cmpatch release resume-rollout --release-id <id> [flags]",
       }
     ],
     parse: parseReleasePatch,
     responseWarnings: true,
     routes: [
       { path: ["release", "patch"] },
+      {
+        parse: (args, defaults) => parseReleaseStatus(args, "resume-rollout", defaults),
+        path: ["release", "resume-rollout"],
+      },
+      {
+        parse: (args, defaults) => parseReleaseStatus(args, "pause-rollout", defaults),
+        path: ["release", "pause-rollout"],
+      },
       {
         parse: (args, defaults) =>
           parseReleaseStatus(args, "disabled", defaults),
@@ -3452,8 +3479,8 @@ const commandSpecs: RunnableCommandSpec[] = [
     commandName: "release promote",
     view: {
       kind: "action",
-      summarize: (_result, command) =>
-        "Promoted to " + deploymentLabel(command.destinationDeployment),
+      summarize: (result, command) =>
+        "Promoted to " + deploymentLabel(command.destinationDeployment) + rolloutSummary(result, command.rolloutPercentage),
     },
     defaults: { prompt: ["app", "sourceDeployment", "destDeployment", "label"], serverUrl: true, team: "app-selector-explicit" },
     execute: executeReleasePromote,
@@ -3513,7 +3540,7 @@ const commandSpecs: RunnableCommandSpec[] = [
             flags: [
               {
                 ...flagHelp.rolloutPercentage,
-                summary: "Roll out to a percentage of devices (default: 100)",
+                summary: "Roll out to a percentage of devices (default: deployment policy)",
               },
               {
                 ...flagHelp.disabled,
@@ -4657,6 +4684,7 @@ function summarizeRelease(
   result: unknown,
   command: {
     deployment: DeploymentSelector;
+    rolloutPercentage?: number;
     dryRun?: boolean;
     platform?: string;
   },
@@ -4669,6 +4697,9 @@ function summarizeRelease(
 
   if (command.dryRun === true || (isRecord(result) && result.dryRun === true)) {
     const serverCheck = isRecord(result) && isRecord(result.serverCheck) ? result.serverCheck : null;
+    const rollout = isRecord(result) && isRecord(result.uploadSettings)
+      ? " Starting rollout is " + formatPreviewRollout(result.uploadSettings) + "."
+      : "";
     const previewBlocked =
       serverCheck !== null &&
       (serverCheck.eligible === false || serverCheck.can_deploy === false);
@@ -4687,16 +4718,16 @@ function summarizeRelease(
           : undefined;
       return {
         ...(hint !== undefined ? { hint } : {}),
-        summary: `Dry run blocked for ${where} (${reason}). Nothing was uploaded.`,
+        summary: `Dry run blocked for ${where} (${reason}). Nothing was uploaded.` + rollout,
       };
     }
     if (gateWarnings.length > 0) {
       return {
-        summary: `Dry run blocked for ${where}. Nothing was uploaded.`,
+        summary: `Dry run blocked for ${where}. Nothing was uploaded.` + rollout,
       };
     }
     return {
-      summary: "Dry run complete for " + where + ". Nothing was uploaded.",
+      summary: "Dry run complete for " + where + ". Nothing was uploaded." + rollout,
     };
   }
 
@@ -4716,8 +4747,18 @@ function summarizeRelease(
           " " +
           renderCommand(["--label", label]) +
           "` for details.",
-    summary: "Released to " + where,
+    summary: "Released to " + where + rolloutSummary(result, command.rolloutPercentage),
   };
+}
+
+function rolloutSummary(result: unknown, explicit?: number): string {
+  if (!isRecord(result) || !isRecord(result.release)) return "";
+  const release = result.release;
+  if (typeof release.rollout_percentage !== "number") return "";
+  const start = " at " + release.rollout_percentage + "%";
+  if (!release.phased_rollout || release.rollout_percentage === 100) return start;
+  const reason = explicit === undefined ? " (first phased rollout step)" : " with phased rollout";
+  return start + reason + ". Release to all devices with cmpatch release patch --release-id " + String(release.id) + " --rollout-percentage 100";
 }
 
 function createdReleaseLabel(result: unknown): string | undefined {

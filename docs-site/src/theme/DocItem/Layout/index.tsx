@@ -39,7 +39,6 @@ function useDocTOC() {
   };
 }
 
-/** Point agents at this page's markdown twin and at the llms.txt index. */
 function AgentLinks(): ReactNode {
   const {metadata} = useDoc();
   const {siteConfig} = useDocusaurusContext();

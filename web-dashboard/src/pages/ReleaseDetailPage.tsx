@@ -1,33 +1,4 @@
-// Release detail / inspect screen.
-// `GET /v1/releases/:releaseId` via useRelease with `{ poll: true }` — the
-// hook's refetchInterval already stops at a terminal job (`succeeded |
-// failed | dead_letter`, model/release.ts isTerminalJobStatus) or a
-// job-less release (dashboard equivalent of CLI `release inspect --wait`).
-// Manual Refresh lives on the Release activity card when the latest job
-// needs attention (in flight, failed, or dead_letter).
-// Release `status` (StatusChip) and worker `job.status` (JobBadge) are
-// independent fields rendered side by side and NEVER conflated (domain
-// model hard rule). Layout: Release metadata (product shape) beside Release
-// activity (Created; Updated as who / what / when from the latest job; plus
-// conditional job detail), then full-width Metrics. Regions degrade independently
-// (loading skeletons are per-region): the release envelope owns the page;
-// the MetricsPanel (useReleaseMetrics + shared timeseries range Applied
-// chart) fails to "—" + retry without touching the rest. The Downloads
-// card reads that same query and renders only when delivery data is
-// present. Actions are gated by role (`useTeamRole.can("release.deploy")`;
-// denied → disabled + "Requires developer" tip per the RBAC matrix) ×
-// release status via model/release.ts (canDisable/canEnable/
-// canPatchRollout; promote = any published; Edit metadata = any status,
-// carries no status gate) and funnel into the shared useReleaseActions
-// coordinator, which mounts RolloutModal / StatusModal /
-// PromoteModal / EditMetadataModal (same handoff as DeploymentDetailPage).
-// Wire note: the Release DTO (server domain types @ 25b9477) carries
-// `rollbackOf` but no `source_bundle_release_id`, so of the two
-// source links only the rollback one can render today — the Source row
-// gains the promoted-from link when that field lands on the wire. An
-// unknown :releaseId is a real server 404 → ErrorState + breadcrumb-up link
-// (error catalog "not-found").
-
+import { PhasedRolloutDetails } from "./release/PhasedRolloutDetails";
 import { useState } from "react";
 import { Link, useParams } from "react-router";
 import type { ReactNode } from "react";
@@ -107,8 +78,6 @@ export type ReleaseDetailAction =
   | "enable"
   | "edit-metadata";
 
-// ---------------------------------------------------------------------------
-
 export function ReleaseDetailPage() {
   const { teamId = "", appId = "", depId = "", releaseId = "" } = useParams();
 
@@ -124,10 +93,6 @@ export function ReleaseDetailPage() {
     />
   );
 }
-
-// ---------------------------------------------------------------------------
-// Detail body
-// ---------------------------------------------------------------------------
 
 function ReleaseDetail({
   teamId,
@@ -321,6 +286,18 @@ function ReleaseDetail({
                   />
                 </div>
               </dd>
+              {release.phasedRollout && (
+                <>
+                  <dt className={DL_DT}>Phased rollout</dt>
+                  <dd className={DL_DD}>
+                    <PhasedRolloutDetails
+                      release={release}
+                      phase={release.phasedRollout}
+                      canDeploy={canDeploy}
+                    />
+                  </dd>
+                </>
+              )}
               <dt className={DL_DT}>Mandatory</dt>
               <dd className={DL_DD}>
                 {release.isMandatory ? (
@@ -470,10 +447,6 @@ function ReleaseDetail({
     </>
   );
 }
-
-// ---------------------------------------------------------------------------
-// Release activity (audit summary + conditional worker-job inspect)
-// ---------------------------------------------------------------------------
 
 /** Latest job needs a detail strip when it is still running or ended badly. */
 function shouldShowJobDetail(job: ReleaseJob | null): job is ReleaseJob {
@@ -671,12 +644,6 @@ function JobFailureCallout({ job }: { job: ReleaseJob }) {
 }
 
 type ReleaseMetricsQuery = ReturnType<typeof useReleaseMetrics>;
-
-// ---------------------------------------------------------------------------
-// Metrics + downloads share one release-metrics read. The metrics card owns
-// loading and failure; the downloads card appears only when that read has
-// delivery data to show.
-// ---------------------------------------------------------------------------
 
 function ReleaseMetricsRegion({
   deploymentId,
@@ -991,10 +958,6 @@ function Counter({
   );
 }
 
-// ---------------------------------------------------------------------------
-// Downloads: diff from a release, diff from the embedded bundle, full bundle
-// ---------------------------------------------------------------------------
-
 const DOWNLOADS_DIVIDER =
   "w-px self-stretch bg-border max-cols:col-span-2 max-cols:h-px max-cols:w-auto";
 
@@ -1090,10 +1053,6 @@ function DownloadsPanel({
   );
 }
 
-// ---------------------------------------------------------------------------
-// Skeleton (page-level: the release envelope owns the whole layout)
-// ---------------------------------------------------------------------------
-
 function ReleaseDetailSkeleton() {
   return (
     <div role="status" aria-label="Loading release">
@@ -1127,10 +1086,6 @@ function ReleaseDetailSkeleton() {
     </div>
   );
 }
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
 
 /** Opaque ids (user / release) shortened for display; full value in `title`/copy. */
 function shortId(id: string): string {

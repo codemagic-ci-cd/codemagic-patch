@@ -1,10 +1,3 @@
-/**
- * InMemoryStorageAdapter — in-memory implementation for testing.
- *
- * Stores all objects as Buffers in a Map. Suitable for unit and
- * integration tests where real object storage is not needed.
- */
-
 import { Readable } from "node:stream";
 
 import type {
@@ -152,10 +145,6 @@ export class InMemoryStorageAdapter implements StorageAdapter {
     });
   }
 }
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
 
 function streamToBuffer(stream: Readable): Promise<Buffer> {
   return new Promise((resolve, reject) => {

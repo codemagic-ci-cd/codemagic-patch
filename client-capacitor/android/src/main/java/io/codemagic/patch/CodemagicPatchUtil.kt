@@ -14,14 +14,8 @@ import java.util.Locale
 import java.util.TimeZone
 
 /**
- * `org.json.JSONObject.put(key, value)` (which `JSObject.put` delegates straight to)
- * treats a bare Kotlin/Java `null` as "remove this key" — documented Android platform
- * behaviour, not a bug in our code, but the opposite of what every `BootState`/
- * `PackageMetadata`/metric-envelope field typed `T | null` needs: those fields must
- * always be *present*, holding JSON `null`, never silently absent. Route every
- * map-to-JSObject conversion through this so that promise actually holds. Shared
- * (rather than private to `CodemagicPatchPlugin`) so `CodemagicPatchCrashRollbackEvent`
- * can build its envelope the same way without duplicating this.
+ * JSONObject.put removes the key for a Java null. Use JSONObject.NULL to preserve an
+ * explicit null on the bridge.
  */
 internal fun JSObject.putNullable(
     key: String,
@@ -37,16 +31,7 @@ internal fun jsObjectOf(map: Map<String, Any?>): JSObject {
 }
 
 internal object CodemagicPatchUtil {
-    /**
-     * RS256 (RSASSA-PKCS1-v1_5 with SHA-256) verification of a release signature JWT
-     * (client/specs/sdk-native/Spec.md § RSA/JWT Signature Verification): split
-     * `header.payload.signature`, verify the signature against the configured public
-     * key, then check the payload's `contentHash` claim against the package this
-     * signature is meant to cover. A validation-result API — returns `false` for
-     * anything unverifiable (malformed JWT, wrong signature, wrong key, `contentHash`
-     * mismatch, missing/invalid key material), never throws. The PEM public key never
-     * crosses the JS bridge — only this native call sees it.
-     */
+    /** Verify the release JWT with RS256 against the configured public key. */
     fun verifyJwtSignature(
         jwt: String,
         expectedHash: String,
@@ -79,20 +64,7 @@ internal object CodemagicPatchUtil {
         }
     }
 
-    /**
-     * Split a JWT into its dot-separated segments. Extracted out of
-     * [verifyJwtSignature] (rather than inlined) so a test can pin its exact shape
-     * directly — [verifyJwtSignature]'s own boolean result can't distinguish "rejected
-     * because there weren't 3 parts" from "rejected because a 3rd, valid-shaped part
-     * failed to decode/verify," since a malformed JWT could never happen to carry a
-     * signature that verifies either way.
-     *
-     * Kotlin's `String.split(".")` always keeps empty parts (unlike Swift's
-     * `split(separator:)`, which omits them by default) — on inputs like ".a.b.c" or
-     * "a..c", the two platforms would parse a different number of parts, contradicting
-     * PROTOCOL-CONFORMANCE.md's L4 row, which claims identical behavior. iOS's
-     * `CodemagicPatchUtil.jwtParts` passes `omittingEmptySubsequences: false` to match.
-     */
+    /** Preserve empty segments so malformed tokens fail consistently across platforms. */
     internal fun jwtParts(jwt: String): List<String> = jwt.split(".")
 
     fun currentIsoTimestamp(): String {
@@ -101,9 +73,7 @@ internal object CodemagicPatchUtil {
         return format.format(Date())
     }
 
-    // Mirrors the JS event_id sanitization (src/protocol/events.ts): keep only
-    // filename-safe characters so an event_id can double as the on-disk queue filename
-    // (client/specs/metrics/Spec.md § Event Envelope).
+    // Match the JS sanitizer because event IDs also serve as queue filenames.
     fun sanitizeEventIdComponent(value: String): String = value.replace(Regex("[^A-Za-z0-9._-]"), "_")
 
     // Crash-rollback event_id must be unique per (device, package, occurrence) so the

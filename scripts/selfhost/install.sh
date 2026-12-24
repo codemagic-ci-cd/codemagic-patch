@@ -53,14 +53,8 @@ ASSUME_YES=0
 SKIP_PUBLIC_CHECK=0
 SKIP_STORAGE_CHECK=0
 REPAIR_ENV=0
-# --no-telemetry (or SERVER_TELEMETRY=false / DO_NOT_TRACK=1 in the
-# environment): write SERVER_TELEMETRY=false so the server never sends the
-# daily anonymous usage report. Recorded in the env file like every other
-# setting, so a rerun follows the file; --repair-env --no-telemetry turns it
-# off on an existing deployment, and SERVER_TELEMETRY=true in the file turns
-# it back on. The flag is tracked apart from the environment because only the
-# flag is an instruction on a rerun: a DO_NOT_TRACK in the operator's shell
-# must not make a flagless rerun warn about a flag nobody passed.
+# Track the explicit flag separately. A shell's DO_NOT_TRACK must never trigger a flag
+# warning on a routine rerun.
 NO_TELEMETRY=0
 NO_TELEMETRY_FLAG=0
 
@@ -92,15 +86,6 @@ selfhost_usage_report_opted_out() {
 if selfhost_usage_report_opted_out "${SERVER_TELEMETRY:-}" "${DO_NOT_TRACK:-}"; then
   NO_TELEMETRY=1
 fi
-# --allow-http (or SELFHOST_SCHEME=http in the environment): serve the API and
-# storage sites over plain HTTP on port 80 with no certificates — for THIS
-# machine only. The API domain is localhost and the storage site is
-# localhost:<port>, so the deployment is a laptop evaluation of the real
-# stack; a server other machines reach needs public DNS and the certificate
-# the https install obtains, and is refused here rather than half-supported
-# with firewall and DNS guidance. Part of the stack shape: fixed at install
-# time and recorded as SELFHOST_SCHEME, which the env file then owns on every
-# rerun. SCHEME is the resolved value every derived URL uses.
 ALLOW_HTTP=0
 USE_NGROK=0
 case "${SELFHOST_SCHEME:-}" in
@@ -473,15 +458,6 @@ validate_domain() {
   esac
 }
 
-# Bundled storage's site address. Over https it is a second hostname. Over
-# plain http it is localhost:<port> — on the one machine the stack serves, a
-# port is the only way to give the storage site an address distinct from the
-# API's — so the port is split off here and checked on its own: numeric, in
-# range, and neither 80 (the API site's port, where Caddy would see one
-# ambiguous site) nor 443 (reserved for the TLS install, which publishes it). The
-# host half faces validate_domain, which over http accepts localhost alone.
-# Over https a colon simply fails validate_domain's character rule, as
-# before.
 validate_storage_domain() {
   local label="$1"
   local value="$2"
@@ -537,13 +513,7 @@ validate_database_url() {
   esac
 }
 
-# Free-form operator values (connection URLs, tokens, secrets) are written
-# single-quoted into .env.selfhost: compose's dotenv parser expands $ sequences
-# in unquoted values — silently mangling e.g. a password containing $ while
-# every script-side check still sees the intact value — whereas a
-# single-quoted value stays literal for both compose and load_selfhost_env.
-# The one thing that format cannot represent is an embedded single quote (and
-# a raw newline would split the entry), so reject those up front.
+# Single-quote operator values to prevent Compose from interpolating credentials.
 validate_env_file_literal() {
   local label="$1"
   local value="$2"
@@ -597,13 +567,7 @@ url_host() {
   printf '%s' "${value%%/*}"
 }
 
-# The server embeds PUBLIC_BASE_URL into every client download URL, so reject
-# anything that is not an https URL with a real host early — an http:// value
-# would point OTA downloads at plain HTTP, and an authority-less value like
-# https:///path passes a bare scheme check while every derived URL (and the
-# Cloudflare purge hostname) comes out empty. A plain-http deployment
-# (--allow-http) is the one place an http:// download URL is a decision
-# rather than a slip, so it is accepted there and only there.
+# The server embeds this origin in every client download URL.
 validate_public_base_url() {
   local label="$1"
   local value="$2"
@@ -962,23 +926,8 @@ verify_cloudflare() {
   api_base="$(strip_trailing_slash \
     "${CLOUDFLARE_API_BASE_URL:-https://api.cloudflare.com/client/v4}")"
 
-  # Validate the token's actual capability, nothing else. The runtime only
-  # ever calls POST /zones/{id}/purge_cache, which needs just Zone > Cache
-  # Purge — a token scoped to that permission CANNOT read the zone (GET
-  # /zones/{id} requires Zone Read), so a zone lookup would reject correctly
-  # scoped tokens. Token-verify endpoints don't work as a gate either: they
-  # are split by ownership (/user/tokens/verify for user-owned tokens,
-  # /accounts/{account_id}/tokens/verify for account-owned `cfat_…` tokens)
-  # and the installer never collects an account id, so a single verify call
-  # would reject one valid kind or the other. Instead exercise purge_cache
-  # itself: purging a synthetic URL is harmless at the edge, yet Cloudflare
-  # still validates the token, its cache-purge permission on this zone, the
-  # zone id, and that the URL hostname belongs to the zone while using the
-  # same URL-purge request shape the runtime uses — for both token kinds. The
-  # purge hostname is PUBLIC_BASE_URL's host in every storage mode (bundled
-  # derives PUBLIC_BASE_URL from the storage domain, so it is the same host);
-  # the call site runs after load_selfhost_env, so PUBLIC_BASE_URL is the
-  # env-file value on initial installs and reruns alike.
+  # Purge a synthetic URL on the delivery host. Purge-only tokens cannot read zone details,
+  # and token verification differs for user and account credentials.
   local purge_host
   purge_host="$(url_host "$PUBLIC_BASE_URL")"
 
@@ -1016,15 +965,8 @@ verify_cloudfront() {
   fi
 
   log_selfhost "verifying CloudFront invalidation access for distribution ${CLOUDFRONT_DISTRIBUTION_ID}"
-  # Run with the freshly built server image so the probe uses exactly the AWS
-  # SDK and credential path the runtime adapter will use. Secrets stay in the
-  # container environment; none are interpolated into the Node program/argv.
-  #
-  # The probe separates "these credentials cannot invalidate" (exit 1, fatal)
-  # from "CloudFront is busy right now" (exit 75, EX_TEMPFAIL). install.sh is
-  # the documented way to apply every delivery config change, including both
-  # halves of a secret rotation, so a throttled distribution must not abort a
-  # rerun after the env file and images have already been updated.
+  # Use the server image so the probe exercises the same AWS SDK and credentials as the
+  # deployment.
   local probe_status=0
   # shellcheck disable=SC2016
   compose_selfhost run --rm --no-deps server \
@@ -1119,12 +1061,8 @@ select_install_server_image() {
   INSTALL_SERVER_IMAGE="$SELFHOST_RESOLVED_SERVER_IMAGE"
 }
 
-# US36: state the network prerequisites up front. Caddy obtains Let's Encrypt
-# certificates during install, which needs public DNS + ports 80/443 reachable —
-# otherwise the install hangs at the HTTPS readiness wait with a late, opaque
-# failure. Informational only (no active DNS probe: a Cloudflare-proxied storage
-# domain resolves to Cloudflare, not this host, so a "points here?" check would
-# false-positive).
+# Check network prerequisites early because Caddy needs public access for certificate
+# issuance.
 print_prerequisites() {
   # Plain HTTP has none of the DNS/certificate prerequisites; what it needs
   # instead is reachability on port 80 and an OAuth callback over http.
@@ -1385,11 +1323,6 @@ POSTGRES_PASSWORD=${postgres_password}
 EOF
   fi
 
-  # Bundled storage gets generated MinIO credentials and the bundled S3
-  # wiring; external modes record only the operator's adapter values (no
-  # MINIO_ROOT_* — there is no MinIO to credential — and no STORAGE_ADAPTER
-  # line: the s3/gcs overlay pins it literally, so a line here would be dead
-  # config inviting the belief that editing it switches the adapter).
   if [ "$STORAGE_MODE" = "bundled" ]; then
     local minio_password
     minio_password="$(random_selfhost_secret)"
@@ -1485,13 +1418,6 @@ EOF
     printf '\nDELIVERY_ADAPTER=base-url\n' >>"$env_tmp"
   fi
 
-  # At least one OAuth provider is mandatory; the server refuses to boot
-  # without one. Each client secret powers the web dashboard's confidential
-  # code exchange, and each redirect allowlist pins the browser callback to
-  # the API domain.
-  # OAUTH_CLI_AUTH_SECRET signs the CLI browser-login authorization codes.
-  # INITIAL_ADMIN_EMAILS lets the admin's first OAuth sign-in create the
-  # admin account under invite-only registration.
   local cli_auth_secret
   cli_auth_secret="$(random_selfhost_secret)"
   cat >>"$env_tmp" <<EOF
@@ -1531,37 +1457,8 @@ EOF
   log_selfhost "created ${SELFHOST_ENV_FILE}"
 }
 
-# --repair-env: rewrite exactly the keys this invocation supplied, and nothing
-# else.
-#
-# It exists because install.sh writes .env.selfhost BEFORE it verifies
-# credentials and builds, and on rerun it deliberately ignores newly passed
-# values — so a shape-valid but wrong answer is baked in and replayed
-# identically by every retry, with "ssh in and hand-edit .env.selfhost" as the
-# only documented escape.
-#
-# It lives here rather than in a caller for three reasons. Derived keys:
-# SERVER_URL and the OAuth redirect allowlists are computed from the API
-# domain, so rewriting the domain alone would leave the file internally
-# inconsistent, and that derivation exists once, in this script. Quoting and
-# atomicity: writes reuse the same single-quoted-literal rule write_env_file
-# uses and the same temp-file-then-mv swap, instead of a second dotenv
-# serializer that has to stay in lockstep with the first. Validation:
-# replacement values go through the same checks a first install applies, so a
-# repair cannot write something this script would have rejected on day one.
-#
-# Keys not supplied keep their current values, so the generated secrets
-# (POSTGRES_PASSWORD, MINIO_ROOT_PASSWORD, WORKER_SHARED_SECRET,
-# OAUTH_CLI_AUTH_SECRET) and an already-deployed
-# CLOUDFRONT_ORIGIN_VERIFY_SECRET survive by construction.
-#
-# Writes are staged, never applied inline: set_selfhost_env_value rewrites the
-# file one key at a time, so a guard that fires after an earlier key was
-# already written would leave the operator with a half-repaired env file —
-# worse than the wrong-but-consistent one they started with, and the opposite
-# of write_env_file's validate-before-the-first-write rule. The pass below
-# therefore runs every guard and validate_* while only recording the intended
-# writes; flush_selfhost_env_plan applies them once all of them have passed.
+# Plan and validate all supplied changes before writing. A rejected repair must leave the
+# original file intact.
 REPAIR_ENV_PLAN_KEYS=()
 REPAIR_ENV_PLAN_VALUES=()
 
@@ -1609,13 +1506,8 @@ repair_env_file() {
   storage_mode="${storage_mode:-bundled}"
   storage_origin_mode="$(selfhost_env_value_from_file SELFHOST_STORAGE_ORIGIN_MODE)"
   storage_origin_mode="${storage_origin_mode:-direct}"
-  # The scheme is the file's, never this invocation's: every URL repaired
-  # below is derived with it, and the flag itself is not repairable (guarded
-  # right after, with the other stack-shape flags). Validate the file's
-  # stack-shape flags first: the reader returns the raw value, and deriving
-  # SERVER_URL from an unrecognized scheme would write it before the rerun's
-  # own validation gets to refuse it — the half-repaired file this function
-  # exists to never produce.
+  # Derive repaired URLs from the installed scheme even if this invocation supplies a
+  # different one.
   validate_selfhost_stack_shape
   SCHEME="$(selfhost_scheme_from_env_file)"
   URL_SCHEME="$(selfhost_url_scheme "$SCHEME")"
@@ -1775,12 +1667,7 @@ repair_env_file() {
       plan_selfhost_env_literal CLOUDFRONT_SECRET_ACCESS_KEY "$CLOUDFRONT_SECRET_ACCESS_KEY"
     fi
     if [ -n "$CLOUDFRONT_ORIGIN_VERIFY_SECRET" ]; then
-      # Same guard as --storage-origin-domain, its pair: the header secret
-      # exists only for the protected origin site bundled storage puts in
-      # front of MinIO. On s3/gcs (or bundled+direct) the key is not merely
-      # unused — validate_selfhost_delivery_config rejects the whole env file
-      # for containing it, so writing it here would break every later flagless
-      # rerun and force the hand-edit --repair-env exists to remove.
+      # Only a protected origin uses the verification header.
       [ "$storage_origin_mode" = "cdn-origin" ] ||
         fail_selfhost "--cloudfront-origin-verify-secret does not apply to this deployment: SELFHOST_STORAGE_MODE=${storage_mode} with SELFHOST_STORAGE_ORIGIN_MODE=${storage_origin_mode} has no protected CloudFront origin site on this host; the external origin is configured directly in CloudFront"
       validate_env_file_literal "--cloudfront-origin-verify-secret" "$CLOUDFRONT_ORIGIN_VERIFY_SECRET"

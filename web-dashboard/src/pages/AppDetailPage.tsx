@@ -1,19 +1,4 @@
-// App detail / settings screen. Header
-// with inline-editable app name and the app's framework (read-only: it is set
-// when the app is created) and platform, Settings card with the platform
-// select and the code-signing toggle (optimistic vs async: both change the
-// cached app optimistically and ROLL BACK on error — the plain useUpdateApp
-// hook reconciles via its own success invalidation), Danger Zone (Transfer with destination-team
-// picker, Delete behind type-to-confirm), and the embedded DeploymentTable.
-// RBAC: everything mutating is `app.manage` — viewer/developer get disabled
-// controls with a "Requires admin" tooltip (the `.tip[data-tip]` wrapper), per the
-// matrix "Disabled = rendered greyed with tooltip". Errors: rename/transfer
-// `409 app-conflict` inline; transfer same-team is guarded client-side (the
-// picker excludes the current team) AND the server `400` is surfaced;
-// `409 active-release-job` renders as the ConfirmDialog blocking error slot
-// with a Retry confirm (no auto-retry — a Retry press is a new mutate() and
-// therefore a new Idempotency-Key, the shared hooks convention; the mandatory
-// key is minted inside useTransferApp).
+// The app's framework is fixed at creation.
 
 import { useState } from "react";
 import { useNavigate, useParams } from "react-router";
@@ -64,8 +49,6 @@ import {
 } from "../components/ui/form";
 import { PAGE_TITLE, SECTION_TITLE } from "../components/ui/typography";
 
-// --- Problem presentation helpers (file-local, shared by the dialogs) ------
-
 function problemBehavior(error: unknown): ProblemBehavior | null {
   return error instanceof HttpProblemError ? classifyProblem(error) : null;
 }
@@ -87,16 +70,10 @@ function BlockingJobNotice() {
   );
 }
 
-// Danger-zone row literals (legacy `.danger-zone__row` / `.dz-text`). Rows
-// are separated by the wrapping `divide-y`; the panel itself is styled
-// like the neutral Settings card next to it — only the actions are red, and
-// only on hover.
 const DANGER_ROW = "flex items-center gap-4 px-[22px] py-[18px]";
 
 const DZ_TEXT =
   "flex-1 [&_b]:text-[13.5px] [&_b]:font-bold [&_p]:mt-0.5 [&_p]:text-[12.5px] [&_p]:text-fg-2";
-
-// ---------------------------------------------------------------------------
 
 export function AppDetailPage() {
   const { teamId = "", appId = "" } = useParams();
@@ -143,8 +120,6 @@ export function AppDetailPage() {
   // after a failed access read).
   const manageTip = !canManage && roleResolved ? "Requires admin" : undefined;
 
-  // --- Inline rename ---------------------------------------------------------
-
   const startRename = () => {
     setNameDraft(app.name);
     setRenameError(null);
@@ -189,8 +164,6 @@ export function AppDetailPage() {
       },
     );
   };
-
-  // --- Code-signing toggle: optimistic flip + rollback-on-error ---------------
 
   const toggleCodeSigning = (next: boolean) => {
     if (!canManage || signingMutation.isPending) {
@@ -466,8 +439,6 @@ export function AppDetailPage() {
   );
 }
 
-// --- Transfer -------------------------------------------------------------------
-
 function TransferAppDialog({
   app,
   currentTeamId,
@@ -631,8 +602,6 @@ function transferErrorMessage(error: unknown): ReactNode {
   }
 }
 
-// --- Delete ----------------------------------------------------------------------
-
 function DeleteAppDialog({
   app,
   teamId,
@@ -720,8 +689,6 @@ function DeleteAppDialogContent({
   );
 }
 
-// --- Loading skeleton --------------------------------------------------------------
-
 function AppDetailSkeleton() {
   return (
     <div role="status" aria-label="Loading app">
@@ -758,8 +725,6 @@ function AppDetailSkeleton() {
     </div>
   );
 }
-
-// --- Icons (paths mirror the shared icon set) ----------------------------------------
 
 function SvgIcon({
   children,

@@ -1,16 +1,8 @@
 import type { SqlMigration } from "./index";
 
 /**
- * Adds failure subtype support to both folded and provisional aggregates:
- *
- * 1. Creates `metric_failure_provisional_daily_count` (no FK, matching the
- *    other provisional tables) for unfolded days' failure counts by reason and
- *    subtype. Populated now; its first reader will be CMP-193 auto-disable.
- * 2. Backfills unfolded `Failed` rows for days already recorded in
- *    `metric_provisional_day` so future provisional failure readers do not
- *    misread 0 failures on days refreshed before this migration.
- * 3. Adds `subtype TEXT` to `metric_failure_daily_count` last so the
- *    `ACCESS EXCLUSIVE` lock is not held during the backfill scan.
+ * Backfill already refreshed days to avoid false zero counts. Add the folded column last to
+ * keep the exclusive lock short.
  */
 export const metricFailureSubtypeMigration: SqlMigration = {
   name: "0032_metric_failure_subtype",

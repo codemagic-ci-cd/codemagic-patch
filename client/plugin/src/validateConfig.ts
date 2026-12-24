@@ -11,20 +11,8 @@ const REQUIRED_KEYS = ['deploymentKey', 'downloadBaseUrl', 'apiUrl'] as const;
 const MAX_LAUNCH_ATTEMPTS_LIMIT = 2147483647;
 
 /**
- * Fails the prebuild when a *provided* platform block is missing a required
- * config value.
- *
- * The native SDK reads these values from `Info.plist` / `strings.xml` and treats
- * a missing resource as an empty string, which silently disables OTA. Catching
- * it here keeps the plugin fail-loud, matching the bundle-wiring transforms that
- * throw on an unrecognized host (see `withIosBundleURL` / `withAndroidBundleFile`).
- *
- * This only runs for platform blocks the host actually supplies. A single
- * platform may be omitted (that platform is simply not wired for OTA); omitting
- * *both* is rejected separately by {@link validatePluginProps}.
- *
- * `app.json` is plain JSON with no compile-time checking, so the values are
- * treated as untrusted: a non-string or whitespace-only value counts as missing.
+ * Missing native settings silently disable updates. Validate each supplied platform block
+ * during prebuild.
  */
 export function assertPlatformConfig(
   platform: 'ios' | 'android',

@@ -1,19 +1,8 @@
 import type { SqlMigration } from "./index";
 
 /**
- * the SDK now emits `Ready` and `Applied` where it used to emit `Installed` and
- * `Success`, and ingest stores pre-rename SDK events under the new names too.
- *
- * Additive only. The event-name CHECK keeps the historical values so rows
- * already stored under them stay valid and are read as aliases; no row is
- * rewritten. The new CHECK is a superset of the old one, so it is added
- * NOT VALID: every stored row already satisfies it and scanning the table to
- * prove that would only lengthen the ACCESS EXCLUSIVE lock this transaction
- * holds on `metric_event`. The device-outcome index from 0015 is rebuilt to
- * cover `Applied` alongside historical `Success`, because failure
- * supersession on ingest checks both; that build is the one table scan left,
- * and ingest writes wait for it (the runner applies migrations inside one
- * transaction, so CONCURRENTLY is not available here).
+ * Retain historical event names without rewriting rows. The broader check needs no
+ * validation scan. Rebuild the outcome index to cover both Success and Applied.
  */
 export const metricEventLifecycleNamesMigration: SqlMigration = {
   name: "0016_metric_event_lifecycle_names",

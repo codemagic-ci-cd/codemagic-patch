@@ -1,8 +1,4 @@
-// PKCE (RFC 7636) + CSRF-state utilities for the GitHub authorize redirect
-// WebCrypto + sessionStorage only — framework-free, no fetch/React.
-// GitHub OAuth Apps currently ignore code_challenge; S256 is still sent
-// (harmless, provider-agnostic) while `state`, the server-held client secret,
-// and server-side redirectUri validation remain the effective protections.
+// Send S256 even to providers that currently ignore the challenge.
 
 /** sessionStorage key for the single in-flight login stash. */
 export const PKCE_STORAGE_KEY = "codemagic-patch.dashboard.pkce.v1";

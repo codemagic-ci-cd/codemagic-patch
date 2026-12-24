@@ -4,13 +4,8 @@ import type { AddressInfo } from "node:net";
 import { PRODUCT_NAME } from "./branding";
 
 /**
- * Loopback redirect listener for the browser login (RFC 8252 §7.3): a
- * one-shot HTTP server on an ephemeral 127.0.0.1 port. The dashboard's
- * /cli/authorize approve page redirects the browser to
- * `http://127.0.0.1:<port>/callback?code&state` (or `error=access_denied` on
- * deny); the first request with the matching state settles the callback
- * promise. Everything else (favicon probes, stale tabs, state mismatches)
- * gets an error page and the server keeps waiting.
+ * Only a matching state can finish browser sign-in. Ignore stray requests from stale tabs
+ * and favicon probes.
  */
 
 export type LoopbackCallbackResult =

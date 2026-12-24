@@ -1,18 +1,4 @@
-// Edit-metadata modal for non-rollout metadata. Form for
-// the three fields outside the rollout flow: mandatory toggle, release
-// notes textarea, target binary version input. The PATCH body carries ONLY
-// the fields that actually changed against the opened release — and never
-// `status` (type-enforced: usePatchReleaseMetadata's ReleaseMetadataPatch
-// omits it, keeping the exclusive `{ status }` flow separate so
-// `status-transition-conflict` is prevented by design). The mandatory toggle
-// inside this open modal is plain form state — nothing is optimistic here
-// (the worker job is async; the hook's invalidation reconciles via refetch).
-// A quick mandatory toggle OUTSIDE a modal would need
-// optimistic-flip-with-rollback — no such control exists yet, so that
-// contract lives with whichever screen adds one. `409 active-release-job` →
-// blocking notice + manual Retry (new mutate per press; no auto-retry);
-// `400 validation-error` surfaces `errors[]` inline. Mounted only while a
-// target release is set so form/mutation state resets per open.
+// Send only changed fields to avoid overwriting unrelated edits.
 
 import { useState } from "react";
 import type { FormEvent, ReactNode } from "react";
@@ -221,8 +207,6 @@ function EditMetadataModalContent({
     </Modal>
   );
 }
-
-// --- Problem presentation helpers (file-local per house convention) ---------
 
 function problemBehavior(error: unknown): ProblemBehavior | null {
   return error instanceof HttpProblemError ? classifyProblem(error) : null;

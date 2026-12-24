@@ -63,7 +63,7 @@ function signatureRequiredProblem(
 
 export function releasePatchInvalidProblem(
   reason:
-    | "auto_disable_not_applicable"
+    | "automation_not_applicable"
     | "release_not_patchable"
     | "rollout_percentage_decrease"
     | "signature_required"
@@ -93,7 +93,7 @@ export function prepareReleaseCreationResponse(
     return {
       body: {
         job: toReleaseJobWire(result.job),
-        release: toReleaseWire(result.release),
+        release: toReleaseWire(result.release, result.phasedRollout ?? null),
         ...(result.warnings?.length
           ? { warnings: result.warnings.map(toReleaseCreationWarningWire) }
           : {}),
@@ -123,7 +123,7 @@ export function prepareReleaseLifecycleCreateResponse(
     return {
       body: {
         job: toReleaseJobWire(result.job),
-        release: toReleaseWire(result.release),
+        release: toReleaseWire(result.release, result.phasedRollout ?? null),
         ...(result.warnings?.length
           ? { warnings: result.warnings.map(toReleaseCreationWarningWire) }
           : {}),

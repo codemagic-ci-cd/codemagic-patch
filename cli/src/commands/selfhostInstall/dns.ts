@@ -1,8 +1,3 @@
-/**
- * The DNS step: the records a first install asks the user to create, and the
- * waits that watch for each one to go live.
- */
-
 import { applyDnsRecord } from "./dnsSetup";
 import {
   detectDnsProvider,
@@ -79,19 +74,6 @@ export async function runDnsStep(
   }
 }
 
-/**
- * The address every record points at.
- *
- * The survey's answer when it has one, else the ssh target itself when that
- * is already a public address. When neither can say — a host behind NAT, an
- * IPv6-only host, a cloud whose metadata service the survey does not know —
- * the user is asked, with whatever the ssh hostname resolves to offered as
- * the default; a scripted run is refused naming `--public-ip`, because a
- * name in front of a CDN or an old record resolves to exactly the wrong
- * value to print into records unattended. The answer is kept on the session
- * so the later record waits (the CloudFront origin, the proxy switch) read
- * the same address.
- */
 export async function resolvePublicAddress(
   deps: CommandDeps,
   session: SelfhostSession,

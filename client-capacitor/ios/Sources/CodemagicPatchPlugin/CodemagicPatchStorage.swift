@@ -1,17 +1,7 @@
 // Adapted from codemagic-ci-cd/codemagic-patch@f22294f7c2599b79979b8620e5cb6db4bf3bdf0a
-// client/ios/CodemagicPatchStorage.swift (Apache-2.0). No logic changes — the on-device
-// layout (codemagic-patch/{packages,state,downloads,tmp,events}), atomic
-// write-to-temp-then-rename with fsync, and the package-hash safety regex are all
-// protocol/security properties, not RN-specific ones. One shape change: upstream is a
-// process-wide `static let shared` singleton (RN has one JS runtime per process); this
-// package takes `root` as an init parameter instead, so tests can point it at an
-// isolated temp directory without touching the real Documents directory — see
-// CodemagicPatchNativeConformanceTests.swift.
-//
-// The release-time condition in `metadataMatchesBinary` is ported from
-// client/ios/CodemagicPatchClient/CodemagicPatchStorage.swift at the internal monorepo's commit
-// a91334717c3e925095746946c6ce768bf36bb34a (CMP-176). The build time is an init
-// parameter for the same reason `root` is; it defaults to the app's own build record.
+// client/ios/CodemagicPatchStorage.swift (Apache-2.0). Release age checks from
+// client/ios/CodemagicPatchClient/CodemagicPatchStorage.swift at
+// a91334717c3e925095746946c6ce768bf36bb34a.
 import Foundation
 import Darwin
 

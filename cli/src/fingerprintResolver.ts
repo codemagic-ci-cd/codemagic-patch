@@ -1,17 +1,4 @@
-// Which calculator computes a project's native fingerprint (specs/build-metadata.md §6.1).
-//
-// - Adopted path: the project has an SDK whose package.json declares the
-//   `./build-tools/fingerprint` export. That entry is loaded in process and
-//   its `computeNativeFingerprint` result's `fingerprint` and `engine` are what
-//   the CLI reports, verbatim.
-//   The SDK owns validation on this path (including Expo CNG projects).
-// - Legacy path: the SDK is not installed, or it does not declare the export.
-//   The CLI's own calculator (./fingerprint.ts) runs, unchanged.
-//
-// The choice is made by looking at the installed SDK, never by trying the
-// calculator and falling back when it fails: a declared calculator that cannot
-// be loaded, has an unsupported contract, throws or returns no usable value is
-// a ValidationError.
+// Prefer the installed SDK's calculator when it advertises one.
 
 import { readFileSync } from "node:fs";
 import path from "node:path";

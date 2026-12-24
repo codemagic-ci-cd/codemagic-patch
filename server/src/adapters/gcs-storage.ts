@@ -1,10 +1,4 @@
-/**
- * GcsStorageAdapter — native Google Cloud Storage implementation.
- *
- * Presents one logical StorageAdapter key space while routing private
- * `_internal/*` keys to a separate internal bucket. Public OTA artifacts stay
- * in the public bucket, so PUBLIC_BASE_URL can safely point at that bucket.
- */
+/** Keep internal objects private even when the delivery bucket allows anonymous reads. */
 
 import { Readable, Transform, type Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";

@@ -1,9 +1,3 @@
-// Wire-shape DTOs derived from server/src/domain/types.ts @ 25b9477
-// The IAM endpoints do NOT emit the raw domain entities: they emit the route
-// models defined in server/src/app/types.ts (IamRoleRouteModel,
-// IamRoleBindingRouteModel, IamInvitationRouteModel) with nested user/role/
-// scope objects. These mirror those wire shapes (Date → ISO string).
-
 import type { ControlPlaneAction } from "./permissions";
 
 /** Nested role reference emitted inside role bindings and invitations. */

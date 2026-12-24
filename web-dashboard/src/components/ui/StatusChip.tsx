@@ -1,8 +1,3 @@
-// Release-status marker. Visual contract: a coloured led + grey label, not a
-// filled pill. Status is conveyed by the text label + led glyph, never color
-// alone. Worker-job status renders via JobBadge, NOT this chip, so the two
-// fields must stay visually distinct.
-
 import { clsx } from "clsx";
 
 import type { ReleaseStatus } from "../../model/release";

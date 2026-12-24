@@ -1,24 +1,5 @@
 #!/usr/bin/env bash
-#
-# Local evaluation bootstrap — one command from a fresh clone to a working
-# stack: brings up docker-compose.dev.yml (server + worker + Postgres + MinIO
-# + dashboard, local sign-in), installs the `cmpatch` CLI globally, waits for
-# readiness, and prints a ready banner with URLs and next steps.
-#
-#   ./scripts/local-eval/up.sh [--skip-cli] [--no-banner]
-#
-# Re-running is safe and cheap: the compose stack is idempotent, and a run
-# against an already-up stack just re-verifies health and reprints the banner
-# (use it as the "where were those URLs again?" command).
-#
-# The CLI step assumes a React Native developer's machine: Node >= 22.20 is a
-# hard requirement and the script FAILS FAST (before any Docker work) when it
-# is missing or too old, rather than half-succeeding. --skip-cli opts out of
-# the CLI entirely (Docker remains the only prerequisite).
-#
-# This is the evaluation stack, NOT a deployment — authentication is disabled
-# and every published port binds to 127.0.0.1. To self-host for real, run
-# scripts/selfhost/install.sh.
+# This stack disables authentication. Keep every published port bound to loopback.
 
 set -euo pipefail
 
@@ -108,11 +89,7 @@ if [ "${SKIP_CLI}" -eq 0 ]; then
     || fail "npm is required for the CLI global install (ships with Node — check your Node installation)"
 fi
 
-# Port check only applies to a fresh start; when the stack's own containers
-# already hold the ports, `up` is an idempotent no-op and must not be blocked.
-# ANY running container of this compose project counts — a stack created
-# before the dashboard service existed still owns 3000/9100/… and must be
-# upgraded by `up`, not aborted as a port conflict.
+# On reruns the existing stack may already own these ports.
 if [ -z "$("${COMPOSE[@]}" ps -q 2>/dev/null)" ]; then
   for port in "${EVAL_PORTS[@]}"; do
     if (exec 3<>"/dev/tcp/127.0.0.1/${port}") 2>/dev/null; then
@@ -122,11 +99,7 @@ if [ -z "$("${COMPOSE[@]}" ps -q 2>/dev/null)" ]; then
   done
 fi
 
-# ---------------------------------------------------------------------------
-# Bring the stack up and wait until it is genuinely ready: the dashboard's
-# /health/ready proxies to the server (DB check included), and the seed
-# container must have exited 0 so the demo app / token actually exist.
-# ---------------------------------------------------------------------------
+# Wait for dashboard readiness to cover both the proxy and the database.
 
 log "bringing up the evaluation stack (first run builds images — a few minutes)"
 "${COMPOSE[@]}" up --build -d
@@ -163,10 +136,7 @@ while :; do
   sleep 1
 done
 
-# ---------------------------------------------------------------------------
-# CLI — global install by default (React Native evaluators have Node). Any
-# failure here fails the whole script; --skip-cli is the opt-out.
-# ---------------------------------------------------------------------------
+# CLI setup is optional. A failed install must leave the evaluation stack usable.
 
 CLI_READY=0
 if [ "${SKIP_CLI}" -eq 0 ]; then

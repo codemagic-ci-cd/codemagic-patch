@@ -23,11 +23,6 @@ import {
   type WebhookUrlRejection,
 } from "./target";
 
-/**
- * What the webhook routes call (`server/specs/webhooks-tech-spec.md`,
- * Management API). Authorization and input shape are the routes' job; these
- * own the rules that need the store or the server's configuration.
- */
 export interface WebhookRouteHandlers {
   create(input: WebhookCreateHandlerInput): Promise<WebhookCreateHandlerResult>;
   delete(webhookId: string): Promise<WebhookEndpoint | null>;

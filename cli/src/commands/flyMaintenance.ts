@@ -1,9 +1,3 @@
-/**
- * `cmpatch selfhost upgrade` on a Fly install, and the preflight and snapshot
- * backup and restore share with it. No secret is read here (D5); see
- * wiki/discussions/fly-setup-wizard.md, "Maintenance".
- */
-
 import { copyFile, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -340,10 +334,6 @@ export function openFlyCommand(
     localRoot: localBackupRoot(new URL(input.target.serverUrl).hostname),
   };
 }
-
-// ---------------------------------------------------------------------------
-// upgrade
-// ---------------------------------------------------------------------------
 
 const UPGRADE = "cmpatch selfhost upgrade";
 

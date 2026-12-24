@@ -1,4 +1,7 @@
 import {
+  formatPreviewRollout,
+  previewRollout,
+  type PreviewRollout,
   releaseFormFromParts,
   releaseFormPoliciesFromUploadPolicy,
 } from "@codemagic/patch-shared";
@@ -81,12 +84,11 @@ type ReleaseDryRunResult = {
     hashAlgorithm?: string;
   };
   targetBinaryVersion: string;
-  uploadSettings: {
+  uploadSettings: PreviewRollout & {
     disabled: boolean;
     isMandatory: boolean;
     /** Absent when the release gets no notes; the command never passes null. */
     releaseNotes?: string | null;
-    rolloutPercentage: number;
   };
   uploadSkipped: true;
   warnings?: Array<{
@@ -140,9 +142,9 @@ export async function executeRelease(
   // so invalid bundles or missing sign-in fail before prompting for rollout
   // (R4 ordering; this means local inspection re-runs on retry, which is fast).
   if (command.rolloutPercentage === undefined && !command.dryRun && deps.prompt !== undefined) {
-    throw new MissingFlagError("rollout-percentage", "Missing required flag --rollout-percentage");
+    await requestRollout(deps, apiTarget, deploymentId);
   }
-  const rolloutPercentage = command.rolloutPercentage ?? 100;
+  const { rolloutPercentage } = command;
 
   // Asked before the archive is built: a declined confirmation (or a missing
   // --yes) should not cost a full compression pass.
@@ -154,7 +156,7 @@ export async function executeRelease(
       ["deploymentId", deploymentId],
       ["targetBinaryVersion", command.targetBinaryVersion],
       ["bundle", `${bundle.resolvedPath} (${bundle.payloadPaths.length} files)`],
-      ["rollout", String(rolloutPercentage)],
+      ["rollout", String(rolloutPercentage ?? "deployment default")],
       ["mandatory", String(command.mandatory)],
       ["disabled", String(command.disabled)],
       ["signed", String(privateKeyPem !== undefined)],
@@ -281,7 +283,14 @@ export async function executeRelease(
             ? { enabled: false }
             : { enabled: true, hashAlgorithm: SIGNATURE_HASH_ALGORITHM },
         targetBinaryVersion: command.targetBinaryVersion,
-        uploadSettings,
+        uploadSettings: {
+          disabled: uploadSettings.disabled,
+          isMandatory: uploadSettings.isMandatory,
+          ...(uploadSettings.releaseNotes !== undefined
+            ? { releaseNotes: uploadSettings.releaseNotes }
+            : {}),
+          ...previewRollout(serverCheck, rolloutPercentage),
+        },
         uploadSkipped: true,
         ...(dryRunGateWarnings.length > 0 ? { warnings: dryRunGateWarnings } : {}),
         zipBytes: bundleZip.byteLength,
@@ -329,6 +338,7 @@ export async function executeRelease(
       // Accepted is not yet served: the server builds the release in the job above.
       `next:         \`${CLI_NAME} release inspect --release-id ${id} --wait\` reports when it is published`,
     ],
+    rolloutPercentage === undefined,
   );
 }
 
@@ -459,8 +469,13 @@ function dryRunOutput(
     : serverCheck !== undefined
       ? `skipped (${serverCheck.reason})`
       : undefined;
+  const { rolloutPercentage, rolloutSource, ...settings } = result.uploadSettings;
   const displayRecord = {
     ...recordFields,
+    uploadSettings: {
+      ...settings,
+      rolloutPercentage: formatPreviewRollout({ rolloutPercentage, rolloutSource }),
+    },
     ...(serverCheckSummary !== undefined
       ? { serverCheckStatus: serverCheckSummary }
       : {}),
@@ -656,4 +671,11 @@ async function loadCallerOwnerTeamIdBestEffort(
     }
     return { known: false };
   }
+}
+
+export async function requestRollout(deps: CliDeps, target: ApiTarget, deploymentId: string): Promise<never> {
+  const result = await authenticatedRequest(deps, target, "/v1/deployments/" + encodeURIComponent(deploymentId), { method: "GET" });
+  const policy = isRecord(result) && isRecord(result.deployment) ? result.deployment.phased_rollout : null;
+  const rolloutDefault = isRecord(policy) && policy.enabled && Array.isArray(policy.steps) ? Number(policy.steps[0]) : 100;
+  throw new MissingFlagError("rollout-percentage", "Missing required flag --rollout-percentage", { rolloutDefault });
 }

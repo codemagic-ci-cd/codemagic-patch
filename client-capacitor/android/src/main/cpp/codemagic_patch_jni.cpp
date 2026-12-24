@@ -1,9 +1,6 @@
-// Ported verbatim from codemagic-ci-cd/codemagic-patch@f22294f7c2599b79979b8620e5cb6db4bf3bdf0a
-// client/android/src/main/cpp/codemagic_patch_jni.cpp (Apache-2.0). No changes — this
-// file has no React Native dependency at all (plain JNI calling into the vendored C
-// libraries), and its native method names already encode io.codemagic.patch.NativeHashing
-// / NativeBundleOps, which is this project's own Android namespace too (see
-// specs/adr/0007-package-and-identifier-naming.md) — so nothing needed adapting here.
+// Adapted from codemagic-ci-cd/codemagic-patch@f22294f7c2599b79979b8620e5cb6db4bf3bdf0a
+// client/android/src/main/cpp/codemagic_patch_jni.cpp (Apache-2.0). The JNI names already
+// match the Android namespace. See specs/adr/0007-package-and-identifier-naming.md.
 #include <jni.h>
 
 #include "codemagic_patch_artifacts.h"

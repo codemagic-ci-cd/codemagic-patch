@@ -1,10 +1,4 @@
-// Wire-shape DTOs and chart helpers for GET /v1/metrics/deployments/:id/timeseries.
-// Server contract (CMP-17 design v2): UTC day buckets, sparse points (missing
-// bucket = zero events), `from` bucket-aligned, the bucket containing `to`
-// partial by definition. `totals` counts each device once per bucket, so it is
-// NOT the sum of `series` — a device spanning two releases in one bucket
-// appears once per series but once in totals. Range totals, the success rate
-// and cumulative Applied come from the server, not from these helpers.
+// Timeseries buckets are UTC days. Missing points represent zero events.
 
 import { formatRelativeTime } from "./format";
 
@@ -116,7 +110,10 @@ export function isPartialBucket(bucketStart: string, to: string): boolean {
 /** One x position of a line chart. */
 export interface ChartBucket {
   key: string;
+  /** Axis tick. Keep this short. */
   label: string;
+  /** Tooltip and screen-reader heading. Defaults to `label`. */
+  heading?: string;
   /** Set when the bucket covers only part of its period, saying which part. */
   partialNote?: string;
 }

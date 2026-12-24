@@ -1,19 +1,4 @@
 #!/usr/bin/env bash
-#
-# Verification tool for the LOCAL EVALUATION stack (docker-compose.dev.yml,
-# see ./up.sh) — not part of the self-host flow. To self-host, run
-# scripts/selfhost/install.sh.
-#
-# Two-release smoke check for the local evaluation stack.
-#
-# Assumes the stack is already up (`docker compose -f docker-compose.dev.yml
-# up --build`) and the seed has finished. Publishes two OTA releases for the
-# same deployment / binary version, then verifies:
-#
-# - a client on the first OTA package sees the second release with patch_url
-# - a client on the embedded bundle sees the second release without patch_url
-# - fallback previous_package_info also remains full-bundle-only
-# - advertised patch and bundle URLs are publicly reachable
 
 set -euo pipefail
 
@@ -24,13 +9,6 @@ DEPLOYMENT_ID="${DEPLOYMENT_ID:-deployment_local_cli_quickstart}"
 DEPLOYMENT_KEY="${DEPLOYMENT_KEY:-dev_local_deployment_key}"
 TARGET_BINARY_VERSION="${TARGET_BINARY_VERSION:-1.0.0}"
 FINGERPRINT="${FINGERPRINT:-local-dev-fingerprint}"
-# Sample Hermes bundles shipped in the repo; baseline->v2 form an OTA patch
-# pair. Deliberately NOT ios-hermes-v1.zip: local-dev-smoke.sh publishes that
-# one to the same deployment, and the server rejects re-publishing the bundle
-# that is already the latest published release (409 duplicate-release). Using
-# a disjoint pair keeps both smoke scripts runnable in any order on a warm
-# stack. Override with BUNDLE_FIRST_PATH=/path/to/first.zip
-# BUNDLE_SECOND_PATH=/path/to/second.zip (contents must differ).
 BUNDLE_FIRST_PATH="${BUNDLE_FIRST_PATH:-${REPO_ROOT}/examples/local-dev/bundles/ios-hermes-baseline.zip}"
 BUNDLE_SECOND_PATH="${BUNDLE_SECOND_PATH:-${REPO_ROOT}/examples/local-dev/bundles/ios-hermes-v2.zip}"
 PUBLIC_BASE_URL="${PUBLIC_BASE_URL:-http://localhost:9100/codemagic-patch}"

@@ -96,12 +96,8 @@ export interface AppAccess {
 }
 
 /**
- * The caller's own access to one team. `roles` are the team role bindings
- * honored for the caller; `permissions` are the team-scoped actions
- * `authorize` grants on that team, which may come from elsewhere (a managed
- * instance grant), so an empty `roles` can come with a full `permissions`.
- * `apps` lists the apps the caller holds an app-scoped binding on (sorted by
- * id); on any other app of the team, `permissions` applies.
+ * Managed instance grants can supply team permissions even when roles is empty. Apps without
+ * explicit bindings inherit team permissions.
  */
 export type TeamAccessResult =
   | {

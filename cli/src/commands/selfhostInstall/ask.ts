@@ -1,10 +1,3 @@
-/**
- * The prompt-side helpers the wizard files share: how a notice is printed, how
- * a value is asked for (a hostname included, since three of the files ask for
- * one), how a console gate holds, how a browser offer is made, and how a
- * Ctrl+C during a wait is heard.
- */
-
 import { openBrowser } from "../../browserOpen";
 import { writeNote, writeWarning } from "../../notice";
 import { onInterrupt } from "../../progress";
@@ -36,17 +29,6 @@ export function notice(
   writeNotice(deps, message);
 }
 
-/**
- * A block the user copies values out of — the DNS records, the OAuth form's
- * values, the origin header — drawn as a titled box so it stands apart from
- * the prose around it, with the same lines printed plainly under the title
- * everywhere the box cannot be drawn.
- *
- * Only short values belong in one. clack's note hard-wraps at the terminal's
- * width, which puts a real newline inside anything wider than the box, and a
- * URL or a policy line wrapped that way pastes broken. Those stay in `notice`,
- * where the terminal soft-wraps and a selection still copies the whole line.
- */
 export function noteBlock(
   deps: CommandDeps,
   title: string,
@@ -59,20 +41,7 @@ export function noteBlock(
 
 export { paletteFor };
 
-/**
- * "The user asked to stop this."
- *
- * A plain `process.on("SIGINT")` is not enough: every wait here animates a
- * clack spinner, and clack holds stdin in raw mode while it does, so the tty
- * generates no SIGINT and clack answers the cancel key itself. `onInterrupt`
- * owns both halves, so the copy that promises "Ctrl+C to stop waiting" is true
- * in a real terminal and not only under a pipe.
- *
- * The press is answered on screen before `action` runs. Whatever is in flight
- * — a request, a sleep — still has to finish, and a press that leaves the
- * display unchanged reads as one that was missed; the terminal has no second
- * press to offer, because clack listened for the first one only.
- */
+/** Clack's raw mode consumes Ctrl+C before it can generate SIGINT. */
 export function onSignal(session: SelfhostSession, action: () => void): () => void {
   return onInterrupt(() => {
     session.progress.detail(renderStopRequested());
@@ -80,20 +49,6 @@ export function onSignal(session: SelfhostSession, action: () => void): () => vo
   });
 }
 
-/**
- * The offer to open a just-printed URL, made only where the wizard then waits
- * for the user to come back from that page with something.
- *
- * Enter means open — the URL stays printed above either way, so declining or a
- * platform with no opener (SSH, containers) loses nothing but the shortcut.
- * `openBrowser` never throws; false is the only failure it reports.
- *
- * `lead` is said before the question: what the page is for, or what to do
- * on it, for the user who says yes and is then looking at the browser rather
- * than at whatever prints here next. `abort: "decline"` is for an offer made
- * once the command's work is done, where Ctrl+C means what "No" means (see
- * `confirmFinishStep`) rather than a failure of work that has succeeded.
- */
 export async function offerBrowserOpen(
   deps: CommandDeps,
   input: {
@@ -129,14 +84,8 @@ export async function offerBrowserOpen(
 }
 
 /**
- * A console gate that takes no for an answer.
- *
- * Every step of the walkthrough leaves something behind that a later step —
- * or install.sh's own verification — needs: the issued certificate, the
- * distribution's id, the key pair. Advancing on a "no" is how each of those
- * ends up absent from a run that otherwise looks finished, so the honest
- * answer holds here and says what the next screen is waiting for. A
- * non-interactive run has nobody to hold for and passes through.
+ * Each step depends on the previous one’s output. Wait for confirmation before an
+ * interactive install can proceed.
  */
 export async function holdUntilConfirmed(
   deps: CommandDeps,
@@ -199,20 +148,7 @@ export async function askDomain(
 }
 
 /**
- * A confirm in the finish phase, where Ctrl+C means what "No" means.
- *
- * Every question from here on is asked once the server has passed health —
- * `commitServerIdentity`'s own adopt question included — and each one already
- * has an answer for "not now": the run ends successfully and the step the user
- * did not take is carried into the closing summary. An abort is that same
- * intent — stop here — so it takes the same exit. Letting `PromptAbortError`
- * unwind instead reported "Install failed." over an install that is complete,
- * and through `cmpatch init` it also skipped the summary and the sign-in that
- * follow.
- *
- * Only this phase treats an abort that way. Everything before the commit can
- * still leave the machine unable to reach a server that is up, so an abort
- * there keeps the failure path.
+ * Once the server is healthy, cancellation skips optional steps without undoing the install.
  */
 export async function confirmFinishStep(
   deps: CommandDeps,
@@ -247,13 +183,8 @@ export function shortImageRef(ref: string): string {
 }
 
 /**
- * The go-ahead in front of `cmpatch selfhost upgrade`, on ssh and on Fly.
- *
- * The plan is a summary, so it is a plain titled note, printed whether or not
- * the run asks: `--yes` skips the question, never the record of what ran. A
- * warning the operator must not read past follows it on the guide line. The
- * question defaults to No, and Ctrl+C at it means No as well: nothing has
- * changed yet, so stopping here is a clean exit, not a failure.
+ * Keep the upgrade plan visible with --yes. Cancelling here is safe because the upgrade
+ * hasn't started.
  */
 export async function confirmUpgradePlan(
   deps: CommandDeps,

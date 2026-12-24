@@ -1,16 +1,5 @@
-// Portal-rendered dropdown panel for the hand-rolled row kebab menus
-// (DeploymentTable / DeploymentDetailPage / MembersPage). The legacy `.menu`
-// panel was an `absolute` child of the `.kebab` wrapper, so it was clipped by
-// the `overflow-auto` table wrapper (TBL_WRAP) — a wide table needs horizontal
-// scroll, and CSS forces the cross-axis (`overflow-y`) to compute as `auto`
-// too, so the panel could never escape the wrapper with overflow alone.
-//
-// Rendering the panel through a portal to <body> with `position: fixed`
-// anchored to the trigger's bounding box takes it out of every clipping
-// ancestor while keeping the right-aligned look. The trigger keeps owning
-// open-state / outside-click / Esc / Arrow focus behavior; this only relocates
-// and positions the panel. Because the portal stays a child of the trigger in
-// the React tree, keydown still bubbles to the wrapper's onKeyDown handler.
+// Portal to the body to escape the table's scroll clipping. React still bubbles keys to the
+// trigger.
 
 import { useLayoutEffect, useState } from "react";
 import { createPortal } from "react-dom";
@@ -18,7 +7,6 @@ import type { ReactNode, RefObject } from "react";
 
 import { MENU } from "./menu";
 
-/** Gap between the trigger and the panel (matches the legacy `mt-2`). */
 const PANEL_GAP = 8;
 /** Min viewport inset kept on the right/top/bottom edges. */
 const VIEWPORT_INSET = 8;

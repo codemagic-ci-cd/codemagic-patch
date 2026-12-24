@@ -5,14 +5,8 @@ import { ensureHydrated, state } from './runtime';
 import type { RunningBundleUpdateMetadata } from './types';
 
 /**
- * Identify the OTA package whose web assets are executing in this process.
- *
- * Reads the hydrated `runningPackage` slot (cold-start rehydration), so
- * the answer is fixed for the process lifetime: installs and `notifyAppReady()`
- * never change it — a newly installed package only becomes the running bundle
- * after the next bridge reload. Resolves to `null` when the embedded binary
- * bundle is running (fresh install, embedded revert, crash rollback with no
- * confirmed package, or binary-version invalidation).
+ * Returns null for bundled assets. Staging a package leaves the running bundle unchanged
+ * until reload.
  */
 export async function getRunningBundleUpdateMetadata(): Promise<RunningBundleUpdateMetadata | null> {
   await ensureHydrated();
@@ -27,5 +21,6 @@ export async function getRunningBundleUpdateMetadata(): Promise<RunningBundleUpd
     label: runningPackage.label,
     packageHash: runningPackage.packageHash,
     releaseNotes: runningPackage.releaseNotes,
+    deploymentKey: runningPackage.deploymentKey,
   };
 }

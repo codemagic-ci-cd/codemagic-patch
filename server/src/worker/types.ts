@@ -1,15 +1,3 @@
-/**
- * Worker pipeline types for the release reconciler.
- *
- * These types model the four-phase reconciliation algorithm:
- *   Phase 1 — Compute Desired State (pure computation)
- *   Phase 2 — Inspect Actual State  (storage reads)
- *   Phase 3 — Diff                  (pure computation)
- *   Phase 4 — Execute               (storage writes + DB transaction)
- *
- * Domain entity types are imported from ../domain/types.ts.
- */
-
 import type {
   BinaryVersionFingerprintSource,
   Deployment,
@@ -110,22 +98,6 @@ export interface DeploymentMeta {
   latestBinaryVersion: string;
 }
 
-// ---------------------------------------------------------------------------
-// Wire-format serialization contract
-// ---------------------------------------------------------------------------
-
-/**
- * Client-facing wire-format JSON for manifest.json (snake_case).
- *
- * Internal types (ManifestContent, PreviousPackageInfo) use camelCase
- * per TypeScript convention. This type represents the over-the-wire
- * shape. A `serializeManifest()` function is the single conversion
- * boundary and must be the sole source of `DesiredManifest.contentHash`.
- *
- * This type is intentionally kept as a plain interface — not used for
- * runtime construction — so that the serializer remains the authoritative
- * mapping and hash computation point.
- */
 interface ManifestWireFormatBase {
   target_package_hash: string | null;
   release_label?: string;
@@ -191,9 +163,7 @@ export interface ManifestSerializer {
   };
 }
 
-// ---------------------------------------------------------------------------
 // Phase 1 output: Desired State Draft
-// ---------------------------------------------------------------------------
 
 /** A desired bundle artifact (internal + public keys). */
 export interface DesiredBundle {
@@ -237,21 +207,13 @@ export interface DesiredDeploymentMetaDraft {
   content: DeploymentMeta | null;
 }
 
-/**
- * Complete desired state draft from Phase 1.
- * Represents everything that should exist before delivery-specific
- * URL materialization and manifest hashing.
- */
+/** Delivery URLs and manifest hashes are computed after this draft. */
 export interface DesiredStateDraft {
   bundle: DesiredBundle | null;
   patches: DesiredPatch[];
   manifests: DesiredManifestDraft[];
   deploymentMeta: DesiredDeploymentMetaDraft;
 }
-
-// ---------------------------------------------------------------------------
-// Rendered desired state — ready for diffing and execution
-// ---------------------------------------------------------------------------
 
 /** A rendered desired manifest file. */
 export interface DesiredManifest {
@@ -287,9 +249,7 @@ export interface DesiredState {
   deploymentMeta: DesiredDeploymentMeta;
 }
 
-// ---------------------------------------------------------------------------
 // Phase 2 output: Actual State
-// ---------------------------------------------------------------------------
 
 /** Describes a storage object that was found to exist. */
 export interface ExistingObject {
@@ -345,9 +305,7 @@ export interface ActualState {
   deploymentMetaContentHash: string | null;
 }
 
-// ---------------------------------------------------------------------------
 // Phase 3 output: Reconcile Plan
-// ---------------------------------------------------------------------------
 
 /**
  * Minimal set of operations needed to converge actual → desired.
@@ -375,10 +333,6 @@ export interface ReconcilePlan {
   affectedPurgePaths: string[];
 }
 
-// ---------------------------------------------------------------------------
-// Reconcile context — input to the reconciler
-// ---------------------------------------------------------------------------
-
 export interface BinaryVersionRegistryEntry {
   binaryVersion: string;
   fingerprint: string | null;
@@ -392,10 +346,6 @@ export interface BinaryVersionRegistryEntry {
   embeddedBundleId: string | null;
 }
 
-/**
- * All context the reconciler loads once at the start of Phase 1.
- * Assembled by the `loadContext` step from DB queries.
- */
 export interface ReconcileContext {
   job: ReleaseJob;
   release: Release;
@@ -455,10 +405,6 @@ export interface ReconcileContext {
   patchWindow: number | null;
 }
 
-// ---------------------------------------------------------------------------
-// Resolved target set — output of resolve_targets step
-// ---------------------------------------------------------------------------
-
 export interface ResolvedTarget {
   binaryVersion: string;
   resolutionSource: "explicit" | "fingerprint";
@@ -489,10 +435,6 @@ export interface EmbeddedBundleSource {
   bundleId: string;
 }
 
-// ---------------------------------------------------------------------------
-// Withdrawn binary version handling
-// ---------------------------------------------------------------------------
-
 /**
  * A binary version that was previously targeted by this release but has
  * been removed from the target set. Its manifests must be retargeted.
@@ -502,10 +444,6 @@ export interface WithdrawnBinaryVersion {
   /** The release to retarget manifests to, or null if no predecessor. */
   retargetToRelease: Release | null;
 }
-
-// ---------------------------------------------------------------------------
-// Worker execution result
-// ---------------------------------------------------------------------------
 
 export type ReconcileResult =
   | { outcome: "succeeded"; planSummary: PlanSummary }
@@ -525,10 +463,6 @@ export interface PlanSummary {
   manifestCount: number;
   needsDeploymentMetaUpdate: boolean;
 }
-
-// ---------------------------------------------------------------------------
-// Source bundle descriptor
-// ---------------------------------------------------------------------------
 
 /**
  * Describes where the reconciler should read the source bundle from.

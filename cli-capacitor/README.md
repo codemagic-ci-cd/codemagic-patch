@@ -21,7 +21,7 @@ It is the only command-line tool a Capacitor team needs for this.
 | `config list \| set \| unset` | This machine's [default server](#from-nothing-to-a-published-update) |
 | `team list \| show` | The teams your account can see, for `--team` |
 | `app create \| list \| show \| rename \| setting \| remove` | [Apps](#apps-and-deployments) — one per platform |
-| `deployment create \| list \| rename \| remove \| clear \| metrics \| history \| timeseries` | Deployments, their **deployment keys**, and their adoption numbers |
+| `deployment create \| list \| rename \| remove \| clear \| metrics \| history \| timeseries \| monthly-active-devices` | Deployments, their **deployment keys**, and their adoption numbers |
 | `deployment \| release failures \| failure-events` | [Why updates fail](#operate-releases): failures by reason and code, and single failure events |
 | `release check` | [Check](#publish-a-release) deployment eligibility (release gates, active rollout, code signing, registered binary version) without archiving or uploading a bundle |
 | `release create` | [Publish](#publish-a-release) built web assets. A bare `release` means the same |
@@ -226,7 +226,7 @@ until it has, and fails if the job failed — put it after `release create` in a
 | `--bundle-path <dir\|zip>` | **Required.** The built web assets — the `webDir`, with `index.html` at its root — or a ZIP of that directory's contents |
 | `--target-binary-version <version>` | **Required.** The exact native app version the release is for (`CFBundleShortVersionString` / `versionName`), e.g. `1.4.0`. Ranges and wildcards are rejected: the server matches versions exactly |
 | the deployment | **Required.** See the table above |
-| `--rollout-percentage <1-100>` | Share of devices offered the release. Default `100` |
+| `--rollout-percentage <1-100>` | Share of devices offered the release. Defaults to the first phased rollout step when enabled, otherwise `100` |
 | `--mandatory` | Mark the release as mandatory. The SDK's `start()` and `sync()` apply a mandatory update as soon as it is installed, reloading the web view, unless the app passes its own `mandatoryInstallMode` |
 | `--disabled` | Upload the release without making it available; `release enable` publishes it later |
 | `--release-notes <text>` | Notes stored with the release |

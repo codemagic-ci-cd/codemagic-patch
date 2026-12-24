@@ -14,7 +14,6 @@ import {
   type WebhookTargetOptions,
 } from "./target";
 
-/** `server/specs/webhooks-tech-spec.md`, Delivery → The delivery loop. */
 export const WEBHOOK_CLAIM_BATCH_SIZE = 20;
 export const WEBHOOK_CLAIM_LEASE_MS = 60_000;
 export const WEBHOOK_MAX_IN_FLIGHT = 5;

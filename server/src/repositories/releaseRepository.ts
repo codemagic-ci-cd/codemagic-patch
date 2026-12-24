@@ -1,3 +1,5 @@
+import { listAutoDisableCandidates, phasedDecision } from "./autoDisable";
+import { decidePhasedRollout, parseStoredPhasedRollout, startingPercentage, type PhasedRolloutDecision } from "../app/phasedRolloutPolicy";
 import type { Pool } from "pg";
 
 import type {
@@ -20,13 +22,6 @@ import {
   type ReleasePreviewBinaryVersionRow,
   type ReleasePreviewResult,
 } from "../app/releasePreview";
-import {
-  parseStoredAutoDisablePolicy,
-  recheckAutoDisableDecision,
-  type AutoDisableJudgment,
-  type StoredAutoDisablePolicy,
-} from "../app/autoDisablePolicy";
-import { isNewestPublishedRelease } from "./autoDisable";
 import type { DatabasePool } from "../db";
 import { withTransaction } from "../db";
 import {
@@ -86,7 +81,7 @@ export interface CreateReleaseInput {
   /** Refused when the app records the other platform. */
   platform?: AppPlatform | null;
   releaseNotes: string | null;
-  rolloutPercentage: number;
+  rolloutPercentage?: number;
   // Required so a caller cannot silently fall into the unsafe warning-only
   // branch by omission; "warn" must be an explicit choice.
   safetyPolicy: {
@@ -149,6 +144,7 @@ export type CreateReleaseResult =
       job: ReleaseJob;
       outcome: "created";
       release: Release;
+      phasedRollout?: PhasedRolloutDecision | null;
       warnings?: ReleaseCreationWarning[];
     }
   | {
@@ -197,6 +193,7 @@ export type GetReleaseResult =
       job: ReleaseJob | null;
       outcome: "found";
       release: Release;
+      phasedRollout?: PhasedRolloutDecision | null;
       targets: ReleaseTargetView[];
     }
   | {
@@ -241,11 +238,9 @@ export interface PatchReleaseInput {
   createdBy: UserId | null;
   isMandatory?: boolean;
   jobId: ReleaseJobId;
-  /**
-   * What the timer judged. Under the locks the patch refuses unless
-   * `recheckAutoDisableDecision` still says `disable`.
-   */
-  requireAutoDisable?: AutoDisableJudgment;
+  precondition?: (
+    client: Queryable, release: Release, now: Date,
+  ) => Promise<boolean | NonNullable<ReleaseJobRow["automation"]>>;
   releaseId: ReleaseId;
   releaseNotes?: string | null;
   rolloutPercentage?: number;
@@ -263,7 +258,7 @@ export interface PromoteReleaseInput {
   noDuplicateReleaseError: boolean;
   releaseId: ReleaseId;
   releaseNotes?: string | null;
-  rolloutPercentage: number;
+  rolloutPercentage?: number;
   sourceReleaseId: ReleaseId;
   targetBinaryVersion?: string;
 }
@@ -297,7 +292,7 @@ export type PatchReleaseResult =
   | {
       outcome: "invalid";
       reason:
-        | "auto_disable_not_applicable"
+        | "automation_not_applicable"
         | "release_not_patchable"
         | "rollout_percentage_decrease"
         | "signature_required"
@@ -316,6 +311,7 @@ export type ReleaseLifecycleCreateResult =
       job: ReleaseJob;
       outcome: "created";
       release: Release;
+      phasedRollout?: PhasedRolloutDecision | null;
       warnings?: ReleaseCreationWarning[];
     }
   | {
@@ -417,6 +413,7 @@ export interface ReleaseRepository {
   createRelease(input: CreateReleaseInput): Promise<CreateReleaseResult>;
   /** Lighter variant of getReleaseById — skips the release_job lookup. */
   findReleaseById(releaseId: ReleaseId): Promise<Release | null>;
+  setRolloutPaused(id: ReleaseId, paused: boolean): Promise<GetReleaseResult>;
   getReleaseById(releaseId: ReleaseId): Promise<GetReleaseResult>;
   /**
    * Unpaginated identity rows (id / label / hash) for mapping metric hashes
@@ -493,6 +490,7 @@ type ReleaseLifecyclePreconditionResult =
     >;
 
 interface InsertSourcedReleaseInput {
+  phasedPolicy: unknown;
   appId: string;
   createdAt: Date;
   createdBy: UserId | null;
@@ -516,8 +514,24 @@ interface InsertSourcedReleaseInput {
   warnings: ReleaseCreationWarning[];
 }
 
+function createdRelease(row: ReleaseRow, value: unknown) {
+  const release = mapReleaseRow(row);
+  const policy = parseStoredPhasedRollout(value);
+  if (!policy.enabled) return { release };
+  const phasedRollout = decidePhasedRollout(policy, {
+    ...release,
+    eligible: false,
+    activeJob: true,
+    advancing: false,
+    lastJobFailed: false,
+    autoDisableBlocked: false,
+  }, null, release.createdAt);
+  return { release, phasedRollout };
+}
+
 export function createPostgresReleaseRepository(
   pool: DatabasePool | Pool,
+  metricPool: Queryable = pool,
 ): ReleaseRepository {
   return {
     async createRelease(input) {
@@ -533,9 +547,8 @@ export function createPostgresReleaseRepository(
         }
 
         const { deploymentRow } = preconditions;
-        // Spec order (server-tech-spec.md, release creation steps): the
-        // fingerprint decision precedes the duplicate check, so a request that
-        // trips both conflicts surfaces the fingerprint evidence first.
+        // Report a fingerprint conflict first when the same request also duplicates an
+        // existing release.
         const fingerprintDisagreement = await findFingerprintDisagreement(
           client,
           input.deploymentId,
@@ -633,7 +646,7 @@ export function createPostgresReleaseRepository(
               input.fingerprint,
               input.fingerprintEngine ?? null,
               input.targetPackageHash,
-              input.rolloutPercentage,
+              input.rolloutPercentage ?? startingPercentage(deploymentRow.phased_rollout),
               input.isMandatory,
               input.releaseNotes,
               input.status,
@@ -680,7 +693,7 @@ export function createPostgresReleaseRepository(
           return {
             job: mapReleaseJobRow(requireRow(insertedJob.rows[0], "release_job")),
             outcome: "created",
-            release: mapReleaseRow(requireRow(insertedRelease.rows[0], "release")),
+            ...createdRelease(requireRow(insertedRelease.rows[0], "release"), deploymentRow.phased_rollout),
             ...(warnings.length > 0 ? { warnings } : {}),
           };
         } catch (error) {
@@ -742,9 +755,21 @@ export function createPostgresReleaseRepository(
       return releaseRow ? mapReleaseRow(releaseRow) : null;
     },
 
+    async setRolloutPaused(id, paused) {
+      const result = await pool.query(
+        `UPDATE release SET phased_rollout = CASE WHEN $2
+          THEN jsonb_build_object('paused_at', COALESCE(phased_rollout->>'paused_at', now()::text))
+          ELSE '{}'::jsonb END, updated_at = now() WHERE id = $1 RETURNING id`,
+        [id, paused],
+      );
+      if (!result.rows.length) return { outcome: "not_found", reason: "release_not_found" };
+      return this.getReleaseById(id);
+    },
+
     async getReleaseById(releaseId) {
-      const releaseResult = await pool.query<ReleaseRow>(
-        "SELECT * FROM release WHERE id = $1",
+      const releaseResult = await pool.query<ReleaseRow & { deployment_policy: unknown }>(
+        `SELECT r.*, d.phased_rollout AS deployment_policy FROM release r
+         JOIN deployment d ON d.id = r.deployment_id WHERE r.id = $1`,
         [releaseId],
       );
       const releaseRow = releaseResult.rows[0];
@@ -795,7 +820,30 @@ export function createPostgresReleaseRepository(
         (version) => targetsByVersion.get(version)!,
       );
 
+      const policy = parseStoredPhasedRollout(releaseRow.deployment_policy);
+      let phasedRollout: PhasedRolloutDecision | null = null;
+      if (policy.enabled) {
+        const now = new Date();
+        let eligible = release.status === "published" && !!release.targetPackageHash;
+        if (eligible && release.rolloutPercentage < 100) {
+          try {
+            const [candidate] = await listAutoDisableCandidates(metricPool, release.deploymentId, release.id);
+            eligible = candidate?.releaseId === release.id && candidate.newest;
+            if (candidate && eligible) phasedRollout = phasedDecision(candidate, now);
+          } catch {
+            // A metrics timeout must not interrupt a release poll.
+          }
+        }
+        const latest = jobResult.rows[0];
+        const activeJob = latest?.status === "queued" || latest?.status === "running";
+        phasedRollout ??= decidePhasedRollout(policy, {
+          ...release, eligible, activeJob, advancing: activeJob && !!latest?.patch_changes?.rollout_percentage,
+          lastJobFailed: latest?.status === "failed" || latest?.status === "dead_letter",
+          autoDisableBlocked: false,
+        }, null, now);
+      }
       return {
+        phasedRollout,
         job: jobResult.rows[0] ? mapReleaseJobRow(jobResult.rows[0]) : null,
         outcome: "found",
         release,
@@ -937,14 +985,11 @@ export function createPostgresReleaseRepository(
         // Take the deployment lock before the release row so patchRelease
         // serializes against binary version registrations in the same lock
         // order as createRelease, promoteRelease, and rollbackDeployment.
-        const deploymentLock = await client.query<{
-          auto_disable: StoredAutoDisablePolicy;
-          id: string;
-        }>("SELECT id, auto_disable FROM deployment WHERE id = $1 FOR UPDATE", [
-          deploymentId,
-        ]);
-        const lockedDeployment = deploymentLock.rows[0];
-        if (!lockedDeployment) {
+        const deploymentLock = await client.query<{ id: string }>(
+          "SELECT id FROM deployment WHERE id = $1 FOR UPDATE",
+          [deploymentId],
+        );
+        if (!deploymentLock.rows[0]) {
           return {
             outcome: "not_found",
             reason: "release_not_found",
@@ -966,8 +1011,8 @@ export function createPostgresReleaseRepository(
 
         const currentRelease = mapReleaseRow(releaseRow);
 
-        if (input.requireAutoDisable !== undefined) {
-          // Before the newest-release read: under the deployment lock no job
+        if (input.precondition) {
+          // Before the judged-release read: under the deployment lock no job
           // can start, so a publish in flight either refuses the patch here or
           // has committed before that read sees it.
           const activeJob = await findActiveDeploymentJob(client, deploymentId as DeploymentId);
@@ -980,24 +1025,11 @@ export function createPostgresReleaseRepository(
           }
         }
 
-        if (
-          input.requireAutoDisable !== undefined &&
-          !recheckAutoDisableDecision({
-            isNewestPublished: await isNewestPublishedRelease(
-              client,
-              deploymentId,
-              currentRelease.id,
-            ),
-            judged: input.requireAutoDisable,
-            now: input.createdAt,
-            policy: parseStoredAutoDisablePolicy(lockedDeployment.auto_disable),
-            release: currentRelease,
-          }).disable
-        ) {
-          return {
-            outcome: "invalid",
-            reason: "auto_disable_not_applicable",
-          };
+        const approval = input.precondition
+          ? await input.precondition(client, currentRelease, input.createdAt)
+          : true;
+        if (!approval) {
+          return { outcome: "invalid", reason: "automation_not_applicable" };
         }
 
         const triggerType = derivePatchTriggerType(currentRelease.status, input.status);
@@ -1113,12 +1145,12 @@ export function createPostgresReleaseRepository(
                 failure_stage,
                 failure_reason,
                 requested_by,
-                patch_changes,
+                patch_changes, automation,
                 created_at,
                 updated_at
               ) VALUES (
                 $1, $2, $3, $4, 'queued', 0, 0, 15,
-                NULL, NULL, NULL, NULL, $5, $7, $6, $6
+                NULL, NULL, NULL, NULL, $5, $7, $8, $6, $6
               )
               RETURNING *
             `,
@@ -1132,6 +1164,7 @@ export function createPostgresReleaseRepository(
               // The release row is about to take the new values, so this is
               // the only place the old ones survive until the job settles.
               describePatchChanges(currentRelease, nextReleaseValues),
+              approval === true ? null : approval,
             ],
           );
         } catch (error) {
@@ -1287,6 +1320,7 @@ export function createPostgresReleaseRepository(
         }
 
         return insertSourcedRelease(client, {
+          phasedPolicy: preconditions.deploymentRow.phased_rollout,
           appId: preconditions.deploymentRow.app_id,
           createdAt: input.createdAt,
           createdBy: input.createdBy,
@@ -1301,7 +1335,7 @@ export function createPostgresReleaseRepository(
               ? source.release_notes
               : input.releaseNotes,
           rollbackOf: null,
-          rolloutPercentage: input.rolloutPercentage,
+          rolloutPercentage: input.rolloutPercentage ?? startingPercentage(preconditions.deploymentRow.phased_rollout),
           signature: source.signature,
           signatureHashAlgorithm: source.signature_hash_algorithm,
           sourceBundleReleaseId: input.sourceReleaseId,
@@ -1323,6 +1357,7 @@ export function createPostgresReleaseRepository(
             app_id: string;
             app_name: string;
             app_platform: AppPlatform | null;
+            phased_rollout: unknown;
             id: string;
             name: string;
             require_code_signing: boolean;
@@ -1336,6 +1371,7 @@ export function createPostgresReleaseRepository(
                 d.name,
                 d.team_id,
                 d.app_id,
+                d.phased_rollout,
                 d.require_promotion,
                 d.require_service_account,
                 a.name AS app_name,
@@ -1450,6 +1486,7 @@ export function createPostgresReleaseRepository(
             deployment: {
               appId: deploymentRow.app_id,
               appName: deploymentRow.app_name,
+              phasedRollout: parseStoredPhasedRollout(deploymentRow.phased_rollout),
               id: deploymentRow.id as DeploymentId,
               name: deploymentRow.name,
               platform: deploymentRow.app_platform,
@@ -1512,6 +1549,7 @@ export function createPostgresReleaseRepository(
         }
 
         return insertSourcedRelease(client, {
+          phasedPolicy: deploymentRow.phased_rollout,
           appId: deploymentRow.app_id,
           createdAt: input.createdAt,
           createdBy: input.createdBy,
@@ -2072,7 +2110,7 @@ async function insertSourcedRelease(
     return {
       job: mapReleaseJobRow(requireRow(jobResult.rows[0], "release_job")),
       outcome: "created",
-      release: mapReleaseRow(requireRow(releaseResult.rows[0], "release")),
+      ...createdRelease(requireRow(releaseResult.rows[0], "release"), input.phasedPolicy),
       ...(input.warnings.length > 0 ? { warnings: input.warnings } : {}),
     };
   } catch (error) {

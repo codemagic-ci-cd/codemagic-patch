@@ -1,10 +1,6 @@
 import Capacitor
 import Foundation
 
-/// Extracted out of `CodemagicPatchPlugin` itself purely to stay under SwiftLint's
-/// `type_body_length` limit (the same reason `CodemagicPatchPlugin+NetworkError.swift`
-/// was split out in Phase 4/5) — this is still plugin-bridging glue, not domain logic,
-/// so it stays an extension of the plugin class rather than moving to its own type.
 extension CodemagicPatchPlugin {
     @objc func verifyJwtSignature(_ call: CAPPluginCall) {
         guard let jwt = call.getString("jwt"), !jwt.isEmpty else {

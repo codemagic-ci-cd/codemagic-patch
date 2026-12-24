@@ -1,6 +1,4 @@
-// Keeps `document.documentElement.dataset.theme` in sync with the stored
-// preference and live `prefers-color-scheme` after the index.html blocking
-// script has already painted the first frame. Mount once at the app root.
+// The blocking script handles the first paint. Keep the theme current after mount.
 
 import { useEffect, useSyncExternalStore } from "react";
 

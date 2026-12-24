@@ -1,11 +1,4 @@
-/**
- * What the CLI needs to know about a paired host, and how it learns it.
- *
- * Everything here is **one round trip**. Dropping ssh multiplexing traded a
- * ~0.5–1 s handshake per call for one code path on every platform, and the
- * compensating design is that the chatty sequences are batched into a single
- * generated script instead of being spread over many connections.
- */
+/** Batch the host survey into the pairing round trip to avoid repeated SSH handshakes. */
 
 import { resolve } from "node:path";
 
@@ -84,18 +77,7 @@ export type RemoteInstallFacts = {
   hasCurl: boolean;
   /** Whether `git` is on the PATH — the clone and every later upgrade need it. */
   hasGit: boolean;
-  /**
-   * Whether the deployment's own `SERVER_URL` answers `/health/ready`, asked
-   * from the server itself. Null when there is no env file to read a URL
-   * from. Readiness, not liveness — see `HEALTH_PROBE_SCRIPT` for why the
-   * distinction decides install-state classification.
-   *
-   * Asked remotely rather than from here on purpose: the question is "is this
-   * deployment up", and a check run from the user's laptop also answers "can
-   * this laptop reach it", which is a different question with the same shape —
-   * a corporate proxy or a captive network would classify a healthy server as
-   * a broken install and offer to discard its volumes.
-   */
+  /** Probe from the host so readiness reflects the deployment's own configuration. */
   healthy: boolean | null;
   /** MemTotal, as reported by the kernel. Null when /proc/meminfo is unreadable. */
   memoryTotalBytes: number | null;
@@ -122,21 +104,7 @@ export type RemoteHostFacts = {
    * presentation shorthand, and only after the absolute path is known.
    */
   backupRoot: string;
-  /**
-   * Whether the checkout's own `backup.sh` understands `--directory`.
-   *
-   * The CLI names the exact output directory rather than letting the script
-   * pick one, which is a flag every deployment installed before that flag
-   * existed does not have: such a script reads `--directory` as the positional
-   * backup root and dies inside `mkdir` with an unrecognised-option error.
-   * Reading it here — from the round trip that already opens the checkout —
-   * is what lets `backup` say "upgrade the server first" instead.
-   *
-   * Null when the question could not be asked at all (no checkout, or no
-   * `backup.sh` in it). That is a broken-checkout case, not a skew case, and
-   * it deliberately does not block: the script run reports it far better than
-   * a skew message would.
-   */
+  /** Check for --directory support before relying on an exact output path. */
   backupScriptSupportsDirectory: boolean | null;
   /** Absolute path of the repo checkout, or null when there is none. */
   checkoutPath: string | null;
@@ -238,26 +206,8 @@ const PROBE_SCRIPT = [
 ].join("\n");
 
 /**
- * The deployment-health question, asked the way the deployment's own compose
- * healthcheck asks it: on the readiness path. `/health` is process liveness
- * and answers ok while the database is down — which is exactly what an
- * install interrupted after the API container came up leaves behind, and it
- * must not classify as a completed install (that classification clears the
- * pending-install record, the one piece of evidence that keeps the recovery
- * edges on offer). `/health/ready` is the DB-backed answer, so it is the one
- * asked first.
- *
- * Only a 2xx claims readiness directly. The liveness fallback covers the
- * answers that say "the ready endpoint did not really answer" without saying
- * the server is broken: 404 and 501 from a checkout that predates the
- * endpoint, and a 3xx — a redirect proves nothing about readiness (a proxy
- * 301 to a login page must not classify as installed), so it gets the same
- * pre-readiness behavior older checkouts get. Any other answer — the ready
- * check's own 503, a proxy error, a refused connection — reads as not
- * healthy, never as "ask the weaker question instead".
- *
- * Exported for its tests: the ok / fallback / fail split lives in shell, and
- * only running it under a real shell (against a scripted `curl`) proves it.
+ * Liveness can pass while the database is down. Fall back only for missing or redirected
+ * readiness endpoints. A real readiness failure must keep install recovery available.
  */
 export const HEALTH_PROBE_SCRIPT = [
   'if [ -n "$server_url" ]; then',
@@ -277,26 +227,7 @@ export const HEALTH_PROBE_SCRIPT = [
 ].join("\n");
 
 /**
- * The two facts the metadata services answer: which cloud the host is on, and
- * the address DNS records must point at.
- *
- * Split out of the survey because it is the one part of it that *needs* curl:
- * every other install fact is read from files or from `command -v`, so a host
- * that turned out to be missing curl loses only these two — and only until the
- * bootstrap installs it, after which asking again is a single round trip
- * instead of a repeat of the whole survey (whose health question already
- * decided the install state and must not be re-answered afterwards).
- *
- * The metadata calls are ordered by the DMI answer rather than tried in
- * sequence, so a host on no cloud at all pays one 1-second local timeout, not
- * five.
- *
- * Self-contained under `set -eu`: it declares the variables it uses and every
- * command in it tolerates failure, so it runs standalone or spliced into the
- * survey with the same result.
- *
- * Exported for its tests: the survey must carry this exact body, since the
- * whole point of the second ask is to answer what the first one could not.
+ * Ask cloud metadata for the public address because the local interface may sit behind NAT.
  */
 export const PUBLIC_ADDRESS_PROBE_SCRIPT = [
   'dmi="$(cat /sys/class/dmi/id/sys_vendor /sys/class/dmi/id/product_name 2>/dev/null | tr "\\n" " " || true)"',
@@ -339,14 +270,8 @@ export const PUBLIC_ADDRESS_PROBE_SCRIPT = [
 ].join("\n");
 
 /**
- * The `scope: "install"` half of the same script.
- *
- * Every command here is failure-tolerant on purpose: the script runs under
- * `set -eu`, and a host without `/sys/class/dmi`, without `curl`, or with a
- * metadata service that black-holes the request must still report the facts it
- * *does* have. A missing field becomes null, which the caller renders as "not
- * detected" — an aborted probe would instead take down an install that had no
- * reason to fail.
+ * Under `set -eu`, each optional probe must tolerate missing tools and unreachable metadata
+ * services so installation can proceed.
  */
 const INSTALL_PROBE_SCRIPT = [
   'printf "arch=%s\\n" "$(uname -m 2>/dev/null || true)"',
@@ -466,20 +391,7 @@ export type RemotePublicAddressFacts = Pick<
   "cloudProvider" | "publicIp"
 >;
 
-/**
- * Re-asks what the metadata services answer, and nothing else.
- *
- * The survey is batched into the pairing round trip, which is before the
- * bootstraps that fix what it found missing — so a host without curl reports no
- * public address, and the DNS step would have no A-record value to print. This
- * is the second ask, after curl exists; the address is what is at stake, the
- * cloud coming free from the DMI strings either way.
- *
- * Deliberately not the whole survey a second time: the survey also asks the
- * deployment's health, and that answer already chose the install edge this run
- * is on. Re-answering it here would let a late reading contradict a decision
- * the user has already been walked through.
- */
+/** Retry metadata discovery after bootstrap installs curl. */
 export async function probeRemotePublicAddress(
   input: Pick<RemoteProbeInput, "identityFile" | "runProcess" | "sshTarget">,
 ): Promise<RemotePublicAddressFacts> {
@@ -558,13 +470,8 @@ function readInstallFacts(values: Record<string, string>): RemoteInstallFacts {
 }
 
 /**
- * The probe's fallback reads the outbound interface's own source address,
- * which on a NATted host (an unrecognised cloud with 1:1 NAT, a VM behind a
- * router) is a private one — an address no public DNS record can usefully
- * carry, and the DNS step would otherwise both print it as the value to add
- * and wait for it. Dropping it here lets the caller fall back to the address
- * the user actually reached the host by. The DNS step applies the same test
- * to an address the user types or that the ssh hostname resolves to.
+ * Behind NAT the outbound interface can have a private address that DNS clients cannot
+ * reach.
  */
 export function publicIpv4OrNull(address: string | null): string | null {
   if (address === null) {
@@ -675,13 +582,7 @@ export async function listRemoteBackups(
     });
   }
 
-  // Newest first, by when the backup was taken. A lexical path sort would NOT
-  // be chronological here: the root deliberately mixes CLI backups
-  // (`<root>/2026-…`) with the scripts' safety backups
-  // (`<root>/pre-*/codemagic-patch-selfhost-…Z`), and comparing those paths
-  // groups by directory family, putting every stale safety backup above every
-  // CLI backup. The timestamps live in `created_at` (or, failing that, in the
-  // directory name); reduced to digits the two naming schemes compare cleanly.
+  // Sort by creation time because CLI and safety backups use different directory layouts.
   return backups.sort(
     (left, right) =>
       chronologyKey(right).localeCompare(chronologyKey(left)) ||

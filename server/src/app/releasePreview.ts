@@ -3,6 +3,7 @@ import type {
   BinaryVersionFingerprintSource,
   BinaryVersionRegistrationValueSource,
   DeploymentId,
+  PhasedRolloutPolicy,
   ReleaseId,
   ReleaseJobId,
   ReleaseTargetResolutionSource,
@@ -139,6 +140,7 @@ export interface ReleasePreviewBinaryVersion {
 }
 
 export interface ReleasePreviewDeploymentInfo {
+  phasedRollout: PhasedRolloutPolicy;
   appId: string;
   appName: string;
   id: DeploymentId;
@@ -490,6 +492,7 @@ export function evaluateReleasePreview(
     deployment: {
       appId: input.deployment.appId,
       appName: input.deployment.appName,
+      phasedRollout: input.deployment.phasedRollout,
       id: input.deployment.id,
       name: input.deployment.name,
       platform: input.deployment.platform,
@@ -772,16 +775,7 @@ function buildFingerprintCheck(input: {
   };
 }
 
-/**
- * Canonical precedence order for release-preview eligibility blockers,
- * matching the exact refusal order of `POST /v1/deployments/:deploymentId/releases`:
- * release gate (`promotion_required`) -> `checkDeploymentAvailable`
- * (`platform_mismatch`, `active_rollout_exists`) -> `checkReleaseCreatePreconditions`
- * (`signature_required`) -> `createRelease` (`fingerprint_disagreement`, `duplicate_release`).
- *
- * Shared by `deriveSummaryReason` and `problemForReleasePreview` so preview
- * summaries and canonical HTTP problems cannot drift.
- */
+/** Preview must report blockers in the same order as release creation. */
 export const RELEASE_PREVIEW_ELIGIBILITY_BLOCKER_ORDER = [
   "release_gate",
   "platform",

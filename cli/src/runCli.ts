@@ -1,3 +1,4 @@
+import { readPhasedStart, resolveDeployment } from "./commands/resolveNames";
 import { promises as fs } from "node:fs";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -453,14 +454,6 @@ async function runCommandLine(
     return 2;
   }
 
-  // The parser defaults rollout to 100 when the flag is absent. Interactive
-  // promote, release-react, and release create ask instead (unless --dry-run),
-  // so the confirm note shows a value the user chose. --yes / --non-interactive
-  // / CI / machine output (explicit JSON, or stdout that is not a terminal when
-  // no format was given) keep the default. An explicit --rollout-percentage is
-  // left alone. `release create` runs its rollout prompt inside execution,
-  // after local bundle/artifact and deployment validation, so invalid paths or
-  // non-files fail fast without asking and `.cmpatch` artifacts are read once.
   const canPromptRollout =
     !(("dryRun" in command) && command.dryRun === true) &&
     !hasOption(replayArgv, "--rollout-percentage") &&
@@ -472,11 +465,14 @@ async function runCommandLine(
     canPromptRollout
   ) {
     try {
-      const rolloutPercentage = await promptRolloutPercentage(
-        deps,
-        deps.prompt!,
-        "100",
+      const destination = await resolveDeployment(
+        command.kind === "release-promote" ? command.destinationDeployment : command.deployment,
+        command.serverUrl, command.token, deps,
       );
+      const start = destination.phasedStart === undefined
+        ? await readPhasedStart(destination.id, command, deps)
+        : destination.phasedStart;
+      const rolloutPercentage = await promptRolloutPercentage(deps, deps.prompt!, String(start ?? 100));
       command = { ...command, rolloutPercentage };
       resolvedFlags = {
         ...resolvedFlags,
@@ -566,16 +562,7 @@ async function runCommandLine(
   if (effectiveOutput.format === "json" && supportsMachineOutputMode(commandToRun)) {
     commandToRun = { ...commandToRun, machineOutput: true };
   }
-  // Execution-stage resource pickers (the team/app selects inside resolvers)
-  // live behind deps.prompt. A JSON run — explicit or defaulted by a piped
-  // stdout — must never stop on a question, and neither may a run that passed
-  // --non-interactive/--yes; withdrawing the prompt dep makes every such path
-  // fall back to its deterministic usage error, whatever command is running,
-  // instead of relying on each executor to thread a flag. Mutation confirms
-  // (deps.confirm) stay: they are a safety stop, drawn on stderr for a user
-  // who is present, and explicit-json runs already force them into the --yes
-  // requirement via withJsonNonInteractiveMode. Commands whose whole point is
-  // a guided session keep their prompts and their own interactivity gates.
+  // Suppress resource pickers for JSON output, including the default when stdout is piped.
   const promptDrivenKinds = new Set(["config", "demo", "init", "login", "selfhost", "wire"]);
   const executionDeps =
     !promptDrivenKinds.has(commandForExecution.kind) &&
@@ -659,11 +646,8 @@ async function runCommandLine(
     } catch (error) {
       if (error instanceof HttpProblemError) {
         if (effectiveOutput.format === "json") {
-          // JSON output, asked for or defaulted by a piped stdout, is
-          // machine-read: forward the full RFC 9457 body as the `error` field on
-          // stdout so a caller can consume server-provided detail (cli-tech-spec
-          // §Error output), with the same remedy human output prints. Data goes
-          // to stdout; the exit code is unchanged.
+          // Preserve the server's RFC 9457 details and the CLI's suggested remedy for
+          // callers parsing stdout.
           writeJson(deps.stdout, {
             error: problemForJsonOutput(error, commandForExecution),
           });
@@ -716,16 +700,7 @@ async function runCommandLine(
 }
 
 /**
- * One rendering for a failed command, wherever it failed: interactive flag
- * resolution talks to the same server, with the same credentials and the same
- * validation, as execution — so its errors must print the same details, carry
- * the same hints, and map to the same exit codes.
- *
- * `format` is the output format resolved before the command ran. Under json a
- * rejected stored credential is printed as `{ "error": … }` on stdout, with the
- * same exit code; every other local failure (usage, validation, a declined
- * confirm) stays stderr text with an empty stdout. Flag resolution and the
- * sign-in offer never run under json, so their failures pass no format.
+ * Resolution and execution can fail on the same request. Use the same diagnostics for both.
  */
 function reportCommandFailure(
   error: unknown,

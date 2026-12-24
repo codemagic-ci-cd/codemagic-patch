@@ -1,27 +1,6 @@
 #!/usr/bin/env bash
-#
-# Verification tool for the LOCAL EVALUATION stack (docker-compose.dev.yml,
-# see ./up.sh) — not part of the self-host flow. To self-host, run
-# scripts/selfhost/install.sh.
-#
-# Hermetic smoke check for the local evaluation sign-in path — no browser
-# needed. Exercises the exact API sequence the dashboard performs:
-#
-#   1. GET  /v1/auth/oauth/web-config   → expect mode=local-dev, provider entry
-#   2. POST /v1/auth/oauth/callback     with code=local:<email> → real session
-#   3. GET  /v1/users/me                with the access token → identity check
-#   4. GET  /v1/users/me                with the seeded API token → the sign-in
-#                                       did not revoke it (the seed pre-links the
-#                                       admin to its local-dev identity)
-#   5. POST /v1/auth/logout             with the refresh token → 204
-#   6. GET  /v1/users/me                again → the session is really revoked
-#
-# Runs against the dashboard origin (same-origin proxy) by default so the
-# Caddy /v1/* route is covered too; point DASHBOARD_URL elsewhere (or at the
-# server directly) to isolate. Real-provider OAuth is intentionally outside
-# this localhost-only smoke.
-#
-# Exits non-zero on any failure so it can be reused from CI later.
+# Exercise local sign-in through the dashboard origin so the smoke test covers the Caddy API
+# route.
 
 set -euo pipefail
 

@@ -1,19 +1,4 @@
 #!/usr/bin/env bash
-#
-# Verification tool for the LOCAL EVALUATION stack (docker-compose.dev.yml,
-# see ./up.sh) — not part of the self-host flow. To self-host, run
-# scripts/selfhost/install.sh.
-#
-# End-to-end smoke check for the local evaluation stack.
-#
-# Assumes the stack is already up (`./scripts/local-eval/up.sh` or
-# `docker compose -f docker-compose.dev.yml up --build`) and the seed has
-# finished. Builds the CLI if needed, posts a
-# release using the bundled fixture, polls until the release is published,
-# and asserts that the resulting manifest and bundle are reachable through
-# the public MinIO URL the manifest itself advertises.
-#
-# Exits non-zero on any failure so it can be reused from CI later.
 
 set -euo pipefail
 

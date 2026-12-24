@@ -1,8 +1,4 @@
-// Whether each native project runs the build metadata step the installed SDK
-// defines (client/specs/build-integration/Spec.md). An SDK at 0.8.0 or later
-// already moves release-time fingerprints onto its own engine, while a project
-// that was never wired again builds without the record. Wire's own inspection
-// decides here, so a warning is one `cmpatch wire` acts on.
+// Check the metadata step against the installed SDK's build integration.
 
 import path from "node:path";
 

@@ -1,7 +1,3 @@
-// `cmpatch deployment monthly-active-devices`: the estimated active devices per
-// UTC month behind the dashboard's Monthly active devices card, from
-// `GET /v1/metrics/deployments/:deploymentId/monthly-active-devices`.
-
 import { monthlyActiveDevicesRows } from "@codemagic/patch-shared";
 import type { DeploymentMonthlyActiveDevicesCommand } from "../commandTypes";
 import { authenticatedRequest } from "../authenticatedRequest";

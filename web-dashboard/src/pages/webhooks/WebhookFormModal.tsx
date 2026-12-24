@@ -1,7 +1,4 @@
-// Create and edit share one form: where events go, which events, and a note.
-// The URL is checked here only for shape; whether http or a private address
-// is allowed depends on the server's configuration, so the server's own field
-// error is shown under the field when it refuses one.
+// Only the server knows whether this installation allows HTTP or private addresses.
 
 import { useState } from "react";
 import type { FormEvent } from "react";

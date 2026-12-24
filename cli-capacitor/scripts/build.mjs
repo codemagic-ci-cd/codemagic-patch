@@ -1,16 +1,5 @@
-// Production build for the published CLI — the same shape as cli/scripts/build.mjs.
-// esbuild bundles the `cmpatch-capacitor` bin into a single self-contained file,
-// inlining our own source AND the private `@codemagic/patch-shared` workspace
-// (resolved from its TypeScript source via the alias below) so the shipped package
-// has no unpublishable workspace dependency.
-//
-// Every package in `dependencies` stays external (installed from the registry). The
-// parsers `doctor` reads projects with (@babel/parser, fast-xml-parser, plist, xcode)
-// and the store-artifact reader's bplist-parser are devDependencies, so they are
-// bundled too, and `fflate` and `yauzl` (the zip reader of `binary register
-// --artifact`) are the installs (specs/doctor/Spec.md › Decisions, 2). The output
-// lives at dist/cmpatch-capacitor.js (one level under dist/) so version.ts's `join(__dirname, "..", "package.json")`
-// resolves to the package root from both src/ and dist/.
+// Bundle the private shared workspace so the published CLI has no workspace dependency. Keep
+// the entry one level below the package root for version lookup.
 
 import { readFile, rm } from "node:fs/promises";
 import { dirname, resolve } from "node:path";

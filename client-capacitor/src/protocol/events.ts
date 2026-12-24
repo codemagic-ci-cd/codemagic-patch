@@ -1,10 +1,5 @@
 // Adapted from codemagic-ci-cd/codemagic-patch@b41c6f556e13346ff9b666eb82490900672f1dd9
-// client/src/events.ts (Apache-2.0). Changes from upstream, documented in
-// specs/UPSTREAM-DIVERGENCE.md:
-// 1. `NativeCodemagicPatch.enqueueMetricEvent(json)` (bare string arg) ->
-//    `CodemagicPatch.enqueueMetricEvent({ eventJson: json })` (this package's
-//    object-wrapped native contract, ../nativeCodemagicPatch).
-// 2. `platform: "react-native"` -> `platform: "capacitor"`.
+// client/src/events.ts (Apache-2.0).
 
 import CodemagicPatch from '../nativeCodemagicPatch';
 

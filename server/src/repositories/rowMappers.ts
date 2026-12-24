@@ -1,3 +1,4 @@
+import { parseStoredPhasedRollout } from "../app/phasedRolloutPolicy";
 import type {
   App,
   AppId,
@@ -106,6 +107,8 @@ export interface ReleaseRow {
   processing_attempt_count: number;
   failure_stage: string | null;
   failure_reason: string | null;
+  phased_rollout?: { paused_at?: string | null };
+  phased_rollout_step_at?: Date | null;
   auto_disabled_at?: Date | null;
   auto_disabled_rate?: number | null;
   auto_disabled_reports?: number | null;
@@ -133,6 +136,7 @@ export interface ReleaseJobRow {
    * Before/after of the fields a PATCH changed, kept for the webhook payload.
    * Read straight from the row; it is not part of the `ReleaseJob` domain type.
    */
+  automation?: { kind: "phased_rollout"; rate: number; reports: number } | null;
   patch_changes?: Record<string, { from: unknown; to: unknown }> | null;
   created_at: Date;
   updated_at: Date;
@@ -217,6 +221,7 @@ export interface DeploymentRow {
   team_id: string;
   name: string;
   deployment_key: string;
+  phased_rollout?: unknown;
   auto_disable?: StoredAutoDisablePolicy;
   require_promotion: boolean;
   require_service_account: boolean;
@@ -453,6 +458,8 @@ export function mapReleaseRow(row: ReleaseRow): Release {
   return {
     appId: asBrand(row.app_id),
     autoDisableAlertedAt: row.auto_disable_alerted_at ?? null,
+    phasedRolloutPausedAt: row.phased_rollout?.paused_at ? new Date(row.phased_rollout.paused_at) : null,
+    phasedRolloutStepAt: row.phased_rollout_step_at ?? null,
     autoDisabledAt: row.auto_disabled_at ?? null,
     autoDisabledReports: row.auto_disabled_reports ?? null,
     autoDisabledRate: row.auto_disabled_rate ?? null,
@@ -505,6 +512,7 @@ export function mapReleaseJobRow(row: ReleaseJobRow): ReleaseJob {
 export function mapDeploymentRow(row: DeploymentRow): Deployment {
   return {
     appId: asBrand(row.app_id),
+    phasedRollout: parseStoredPhasedRollout(row.phased_rollout),
     autoDisable: parseStoredAutoDisablePolicy(row.auto_disable),
     createdAt: row.created_at,
     deploymentKey: row.deployment_key,

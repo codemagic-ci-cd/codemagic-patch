@@ -1,7 +1,3 @@
-// Assembles a `binary register` snippet for the deployment detail Binary
-// versions card, for the CLI of the app's framework — string only, no CLI
-// import.
-
 import type { KnownFramework } from "../model/framework";
 import { pushBooleanFlag, pushFlag, pushPathFlag } from "./commandFlags";
 

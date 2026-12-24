@@ -1,14 +1,5 @@
-// Ported from client/build-tools/writer.ts at a91334717c3e925095746946c6ce768bf36bb34a.
-// Writing, replacing and removing the file are the same. The record differs: no
-// fingerprint is computed, and the tree is the platform's web directory. An
-// earlier `buildTime` is also looked for in a copy of the last record outside the
-// web directory, because the Capacitor CLI empties that directory before every
-// copy (specs/UPSTREAM-DIVERGENCE.md).
-//
-// The Capacitor build-metadata writer (specs/build-metadata.md §5.1, §5.3). It
-// computes the record for one platform and owns CodemagicPatchBuild.json at the
-// root of that platform's web directory. That one file is the only thing it
-// writes, replaces or removes; the web assets it reads are never changed.
+// Adapted from a91334717c3e925095746946c6ce768bf36bb34a client/build-tools/writer.ts. Only
+// the build record may be modified in the platform web directory.
 
 import { randomBytes } from 'node:crypto';
 import { lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -34,7 +25,6 @@ export type WriteInput = {
   webDirectory: string;
   /** The app's `webDir`, checked for the reserved file name; undefined skips the check. */
   sourceWebDirectory?: string;
-  /** Whether the Capacitor config sets `server.url` (spec §5.3 rule 5). */
   usesDevServer: boolean;
   /** Android: `<android>/app/src`, inspected for web directories of other source sets (spec §5.3 rule 6). */
   androidSourceSetsDirectory?: string;
@@ -61,12 +51,10 @@ export type WriteResult =
   /** Other Android source sets add web assets, so the packaged tree depends on the variant. */
   | { outcome: 'variant-assets'; directories: string[] };
 
-/** Only the exact value `1` opts out (§5.1 rule 5). */
 export function isBuildMetadataOptedOut(env: Readonly<Record<string, string | undefined>>): boolean {
   return env[SKIP_BUILD_FINGERPRINT_ENV] === '1';
 }
 
-/** Where the record of a web directory lives: at its root (§2). */
 export function buildMetadataPath(webDirectory: string): string {
   return path.join(webDirectory, BUILD_METADATA_FILE_NAME);
 }
@@ -150,11 +138,8 @@ function keepLastRecord(file: string | undefined, bytes: Buffer): string | undef
 }
 
 /**
- * Writes the record unless the file already holds it with a valid `buildTime`,
- * which is then kept (§5.1 rules 2 and 3). The Capacitor CLI removes the web
- * directory before a copy, so a missing file is not a first build: when the
- * last record written for this platform is the one computed now, the web build
- * is the same and that record goes back as it was, `buildTime` included.
+ * Capacitor clears the web directory on copy. Restore the previous buildTime if the same web
+ * tree was already recorded.
  */
 function writeRecordIfChanged(
   file: string,
@@ -194,10 +179,7 @@ export function removeBuildMetadata(file: string): boolean {
   return true;
 }
 
-/**
- * A file named like the record at the root of the app's `webDir` would reach
- * the web directory and be replaced there, so the name is reserved (§5.3 rule 3).
- */
+/** The generated record would overwrite a file with this name at the web root. */
 function assertNameIsFree(sourceWebDirectory: string | undefined): void {
   if (sourceWebDirectory === undefined) return;
   const reserved = path.join(sourceWebDirectory, BUILD_METADATA_FILE_NAME);

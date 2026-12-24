@@ -9,7 +9,6 @@ export const SDK_QUERY_PARAM = SDK_TAB_GROUP_ID;
 export const SDK_TAB_REACT_NATIVE = 'react-native';
 export const SDK_TAB_CAPACITOR = 'capacitor';
 
-/** Doc ids that should navigate to a counterpart when the SDK dropdown changes. */
 export const SDK_DOC_ALTERNATES: Record<
   string,
   Partial<Record<'react-native' | 'capacitor', string>>

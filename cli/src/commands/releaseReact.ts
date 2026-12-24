@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path, { resolve } from "node:path";
 
-import { serializeArtifact } from "@codemagic/patch-shared";
+import { previewRollout, serializeArtifact } from "@codemagic/patch-shared";
 
 import { resolveReleasePlatform } from "../appPlatform";
 import { buildArtifactFromBundleDir } from "../artifactBuild";
@@ -263,7 +263,7 @@ async function runReleaseReact(
     ["deployment", formatDeploymentSelector(command.deployment)],
     ["platform", command.platform],
     ["targetBinaryVersion", targetBinaryVersion],
-    ["rollout", String(command.rolloutPercentage)],
+    ["rollout", String(command.rolloutPercentage ?? deployment.phasedStart ?? "deployment default")],
     ["mandatory", String(command.isMandatory)],
     ["disabled", String(command.disabled)],
     ["fingerprint", fingerprint],
@@ -316,6 +316,7 @@ async function runReleaseReact(
               : ("block" as const),
           },
           serverCheck: dryRunCheck.serverCheck,
+          uploadSettings: previewRollout(dryRunCheck.serverCheck, command.rolloutPercentage),
           serverUrl: command.serverUrl,
           signing: {
             enabled: command.privateKeyPath !== undefined,
@@ -449,12 +450,8 @@ async function runReleaseReact(
 }
 
 /**
- * Build a self-describing `.cmpatch` artifact — the `bundle` command. Reuses the
- * same bundling pipeline as `release-react`, then packages the payload into an
- * artifact and writes it to disk instead of uploading. It talks to no
- * control-plane API and needs no credentials; with base-bytecode default-on it
- * does make one best-effort, unauthenticated fetch to the public delivery origin
- * (skippable with `--base-bytecode off`), degrading quietly when offline.
+ * Bundling needs no credentials. The optional base-bytecode fetch uses the public delivery
+ * origin and can fail offline without blocking the build.
  */
 export async function executeBundle(
   command: BundleCommand,
@@ -644,13 +641,8 @@ async function bundleReactIntoPayload(
 }
 
 /**
- * Best-effort acquisition of the previous release's Hermes bytecode, or of the
- * registered embedded bundle's when there is no previous release, to compile
- * the new bundle against (`-base-bytecode`), shrinking the predecessor patch.
- * The previous release is looked up under the key of the deployment the release
- * goes to, from the server; the native SDK config stands in when the server
- * gives none. Default-on; returns `undefined` and emits at most one quiet info
- * line whenever the optimization cannot apply — it never blocks or slows a release.
+ * Reuse previous or embedded bytecode when available. Missing bytecode must not block a
+ * release.
  */
 async function resolveBaseBytecodeForBuild(
   context: ReleaseReactContext,
@@ -2006,15 +1998,7 @@ async function resolveExpoResolveAppEntryPath(
   }
 }
 
-// React Native 0.87 narrowed its package `exports` map, dropping the `./*` and
-// `./*.js` subpath wildcards that previously made `react-native/cli.js`
-// resolvable by specifier. The file still ships at the package root, so when the
-// specifier is not exported, fall back to an on-disk lookup relative to
-// `react-native/package.json` (which stays exported). Metro absorbs the same
-// change the same way, by falling back to file-based resolution.
-//
-// Throws the original resolution error when neither path yields a readable file,
-// so the caller's package-manager fallbacks and error message are unchanged.
+// React Native 0.87 stopped exporting cli.js via subpath wildcards.
 async function resolveReactNativeCliPath(
   requireFromProject: ReturnType<typeof createRequire>,
 ): Promise<string> {

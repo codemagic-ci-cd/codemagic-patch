@@ -1,13 +1,5 @@
-// Ported from client/build-tools/embeddedTree.ts at a91334717c3e925095746946c6ce768bf36bb34a.
-// The walk, the name checks and the descriptor-based hashing are the same. What
-// differs is the tree: the whole web directory instead of one bundle file, minus
-// what each platform's packaging leaves out, and Android's handling of `.gz`
-// (specs/UPSTREAM-DIVERGENCE.md).
-//
-// Selects the embedded web tree (specs/build-metadata.md §4.1, §4.2 rules 4 to
-// 6) and derives both embeddedPackageHash and embeddedFiles from ONE canonical
-// entry set. The tree is the one the native build packages, not the one the
-// Capacitor CLI copied: the two differ, and specs/spikes/ has the evidence.
+// Adapted from a91334717c3e925095746946c6ce768bf36bb34a client/build-tools/embeddedTree.ts.
+// Derive both the hash and file list from the assets the native build actually packages.
 
 import { createHash } from 'node:crypto';
 import {
@@ -48,10 +40,7 @@ const READ_BUFFER_SIZE = 64 * 1024;
 // defines neither flag; there the `fstat` check alone applies.
 const OPEN_FLAGS = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0);
 
-/**
- * Producer path limits of PROTOCOL.md › Full Bundle Archive Format: the one
- * parser rule (spec §4.3 rule 9) the walk below does not already guarantee.
- */
+/** The directory walk alone cannot guarantee that paths fit the bundle archive. */
 const MAX_PATH_BYTES = 512;
 const MAX_SEGMENT_BYTES = 255;
 
@@ -99,11 +88,7 @@ function lstatOrNull(target: string): Stats | null {
   }
 }
 
-/**
- * Directory entry names exactly as the file system returned them (§4.1 rule
- * 7). A name that is not valid UTF-8 cannot be recorded without replacing
- * bytes, so it is an error instead of a silently different path.
- */
+/** Reject invalid UTF-8 before decoding can silently replace bytes in a filename. */
 function readNames(directory: string): string[] {
   let raw: Buffer[];
   try {
@@ -181,9 +166,8 @@ function fileDigest(absolutePath: string): string {
 }
 
 /**
- * The digest of what the Android build stores for a `.gz` asset: the
- * decompressed bytes (§4.2 rule 5). The Android build fails on a `.gz` file
- * that is not a gzip stream, so that is an error here too.
+ * Android stores decompressed bytes for .gz assets. Hash those bytes and reject invalid
+ * streams as the build does.
  */
 function decompressedDigest(absolutePath: string): string {
   const fd = openRegularFile(absolutePath);
@@ -226,13 +210,8 @@ export type WebTree = EmbeddedPair & {
 };
 
 /**
- * Reads the embedded web tree of one platform from its native web directory.
- * Returns null when the directory does not exist. The directory itself may be
- * reached through a symlink; it is resolved, and symlinks inside the tree are
- * rejected, never followed.
- *
- * The metadata file at the root is never an entry (§4.1 rule 4); a file of that
- * name anywhere else is an ordinary one.
+ * Resolve a symlink at the root but reject symlinks within the tree. Only the root metadata
+ * file is reserved.
  */
 export function collectWebTree(platform: CapacitorPlatform, webDirectory: string): WebTree | null {
   let root: string;

@@ -59,7 +59,7 @@ export interface ReleaseCreationMetadata {
   noDuplicateReleaseError: boolean;
   platform: AppPlatform | null;
   releaseNotes: string | null;
-  rolloutPercentage: number;
+  rolloutPercentage?: number;
   safetyPolicy: {
     fingerprintMismatch: "block" | "warn";
   };
@@ -117,15 +117,13 @@ export function parseReleaseCreationMetadata(
     };
   }
 
-  const rolloutPercentage =
-    metadataBody.rollout_percentage === undefined
-      ? 100
-      : metadataBody.rollout_percentage;
+  const rolloutPercentage = metadataBody.rollout_percentage;
   if (
-    typeof rolloutPercentage !== "number" ||
-    !Number.isInteger(rolloutPercentage) ||
-    rolloutPercentage < 1 ||
-    rolloutPercentage > 100
+    rolloutPercentage !== undefined &&
+    (typeof rolloutPercentage !== "number" ||
+      !Number.isInteger(rolloutPercentage) ||
+      rolloutPercentage < 1 ||
+      rolloutPercentage > 100)
   ) {
     return {
       kind: "error",
@@ -474,13 +472,13 @@ export function parseReleasePromoteInput(
     };
   }
 
-  const rolloutPercentage =
-    body.rollout_percentage === undefined ? 100 : body.rollout_percentage;
+  const rolloutPercentage = body.rollout_percentage;
   if (
-    typeof rolloutPercentage !== "number" ||
-    !Number.isInteger(rolloutPercentage) ||
-    rolloutPercentage < 1 ||
-    rolloutPercentage > 100
+    rolloutPercentage !== undefined &&
+    (typeof rolloutPercentage !== "number" ||
+      !Number.isInteger(rolloutPercentage) ||
+      rolloutPercentage < 1 ||
+      rolloutPercentage > 100)
   ) {
     return {
       kind: "error",

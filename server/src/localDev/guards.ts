@@ -1,15 +1,4 @@
-/**
- * Boot guards for local evaluation mode. Belt-and-braces on top of the
- * structural guard (local auth is only reachable via dist/localDev/entry.js,
- * which nothing in the self-host path ever runs): enabling local auth against
- * a stock deployment requires two explicit opt-ins, because the server image
- * bakes NODE_ENV=production — a copy-pasted `command:` override alone refuses.
- *
- * The opt-in check is enforced INSIDE the adapter factories
- * (localDevAuthAdapters.ts), not just at the entrypoint, so no future caller
- * of the ServerRuntimeOptions seam can construct an auth-disabled server by
- * forgetting to check.
- */
+/** Refuse unsafe settings even when the evaluation entrypoint is invoked directly. */
 
 export interface LocalDevEntryEnv {
   CODEMAGIC_PATCH_LOCAL_AUTH?: string;

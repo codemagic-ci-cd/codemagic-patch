@@ -1,8 +1,4 @@
-/**
- * "How did you hear about us?": one optional question after a first install,
- * asked once per machine and sent apart from the server's usage report.
- * Contract: specs/telemetry/install-survey-v1.md.
- */
+/** The optional survey runs once per machine, separately from server telemetry. */
 
 import { PRODUCT_NAME } from "../../branding";
 import { loadCliConfig, saveCliConfig } from "../../configStore";
@@ -51,16 +47,8 @@ export type InstallSurveyInput = {
 };
 
 /**
- * Asks, and sends the answer if there is one. Call it only where a first
- * install has just succeeded, before the closing summary.
- *
- * Nothing here can change the install's outcome: Ctrl+C on the question, a
- * config file that cannot be written, and a collector that is unreachable all
- * end the same way, silently, with the install still a success.
- *
- * It returns once the question is answered, not once the answer is sent, so
- * the summary never waits on the collector. The request in flight keeps the
- * process alive until it settles, for its timeout at most.
+ * Offer the survey only after the first successful install. Survey failures must not change
+ * the outcome.
  */
 export async function askInstallSurvey(
   deps: CommandDeps,
@@ -72,7 +60,7 @@ export async function askInstallSurvey(
       void sendAnswer(deps, answer).catch(() => {});
     }
   } catch {
-    // See above: every failure is a skip.
+    // Survey failures must not interrupt a successful installation.
   }
 }
 

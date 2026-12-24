@@ -1,20 +1,34 @@
 ---
-title: 'Migrate from Expo Updates (EAS) to self-hosted OTA'
+title: 'Migrate from Expo Updates (EAS) to Codemagic Patch'
 sidebar_label: Migrating from Expo Updates
 pagination_label: Migrating from Expo Updates
-description: Move from Expo Updates or EAS Update to Codemagic Patch.
+description: >-
+  Move an app from Expo Updates or EAS Update to Codemagic Patch. Use hosted
+  Patch, free up to 100,000 MAU, or self-host.
 llmsDescription: >-
-  Expo Updates/EAS to Patch: local eval PoC on your app, then SDK swap and
-  cutover. Self-host by default; Codemagic can host.
+  Expo Updates/EAS to Patch: SDK swap and cutover. Use hosted Patch or
+  self-host.
+llmsAppendix: |
+  Install the Patch skill, then ask your coding agent to migrate this app from Expo Updates.
+
+  ```text
+  Install the patch-react-native-setup skill from codemagic-ci-cd/codemagic-skills
+  ```
 sidebar_custom_props:
   sdk: react-native
 ---
 
+import LlmsAppendix from '@site/src/components/LlmsAppendix';
+import PatchSkillInstall from '@site/src/components/PatchSkillInstall';
+
 # Migrating from Expo Updates
 
-This guide covers moving from [Expo Updates](https://docs.expo.dev/versions/latest/sdk/updates/) / EAS Update to Codemagic Patch. You can keep EAS Build for native binaries if you want; only the update delivery layer changes. Start against the [local evaluation stack](/docs/local-quickstart) with your own app before provisioning domains. For trade-offs, see [How Patch compares](/docs/introduction/comparison#vs-expo-updates).
+You can migrate to Patch using the [hosted service](/docs/hosted-quickstart), or by self-hosting the server.
 
-Patch is designed to be simple to self-host, but if you would prefer us to host it then email [sales@codemagic.io](mailto:sales@codemagic.io).
+- The hosted service is free up to 100,000 monthly active users, then $99/month per further 100k
+- Self hosting requires a Linux machine or Fly.io account, and is free up to a million users
+
+This guide covers moving from [Expo Updates](https://docs.expo.dev/versions/latest/sdk/updates/) / EAS Update to Codemagic Patch. You can keep EAS Build for native binaries if you want; only the update delivery layer changes. For trade-offs, see [How Patch compares](/docs/introduction/comparison#vs-expo-updates).
 
 :::warning
 Patch requires a **development build** (not Expo Go) and a **new native binary** with the Patch SDK embedded. Plan a store or internal build before OTA can flow through Patch.
@@ -33,27 +47,16 @@ Patch requires a **development build** (not Expo Go) and a **new native binary**
 | `expo-updates` config in `app.config` | [Config plugin for CNG](#generated-native-projects) or [manual native configuration](#manually-maintained-native-projects) |
 | EAS project credentials | OAuth sign-in + `cm_pat_…` tokens on your Patch instance |
 
-## 1. Stand up Patch
+## 1. Get started with the Skill.md
 
-For a proof of concept on your own Expo app, start with the [Local quickstart](/docs/local-quickstart) (`cmpatch selfhost local-eval`). That runs the real API, storage, and dashboard on your laptop without domains or OAuth. Use [Install](/docs/install) when you want a shared Staging/Production server, or use a Codemagic-hosted instance if you already have one.
+Paste this to your coding agent, then ask it to migrate the app from Expo Updates:
 
-| | Local eval | Running on VM |
-| --- | --- | --- |
-| API (`apiUrl`) | `http://localhost:3000` | `https://updates.example.com` |
-| Download base (`downloadBaseUrl`) | `http://localhost:9100/codemagic-patch` | `https://storage-updates.example.com/codemagic-patch` |
+<LlmsAppendix />
+<PatchSkillInstall />
 
-Create apps for your product (skip the seeded `demo-app-*` apps unless you are only trying the bundled on-device demo):
+The skill asks whether to use hosted Patch or self-host. Hosted creates an account, or signs you into an existing team. Self-host sets up a server. It then creates the apps and wires the SDK.
 
-```bash
-cmpatch init      # from your Expo project root: signs in, creates one app per platform, links the project
-cmpatch deployment list --app MyApp-iOS --format table
-```
-
-Map each EAS channel you use today to a Patch deployment (e.g. EAS `preview` → Patch `Staging`, EAS `production` → Patch `Production`). Use each deployment key in the native integration you choose in the next step. To build Staging and Production binaries from one project, see [Build for different deployments](/docs/setup/native-setup#build-for-different-deployments).
-
-:::info
-Local eval is enough to answer "does Patch work on our app?" It is not a production host: authentication is disabled and ports bind to localhost. A phone on the network cannot reach it. See [Reach a real phone with ngrok](/docs/local-quickstart#ngrok).
-:::
+To do the same steps yourself, follow the [Hosted quickstart](/docs/hosted-quickstart) or [Install](/docs/install).
 
 ## 2. Replace the client integration
 
@@ -189,7 +192,7 @@ If your app reads `EXPO_PUBLIC_*` variables, set them in the `release-react` job
 
 ## 4. Cut over
 
-1. [Install](/docs/install) Patch on your domains (or keep using local only until the PoC is done).
+1. Use [Codemagic-hosted Patch](/docs/hosted-quickstart), [Install](/docs/install) Patch on your domains, or keep using local only until the PoC is done.
 2. Set the production API and download URLs in your Expo plugin or manually maintained native configuration; ship a **development or store build** with the appropriate deployment keys (Staging first).
 3. Publish an OTA with `cmpatch release-react` targeting the binary version users install.
 4. Confirm updates on real devices; then promote the same workflow to Production.
@@ -197,12 +200,12 @@ If your app reads `EXPO_PUBLIC_*` variables, set them in the `release-react` job
 
 ## Checklist
 
-- [ ] Local eval, [Install](/docs/install), or a Codemagic-hosted instance running; apps and deployments created
+- [ ] Hosted Patch, local eval, or a self-hosted server running; apps and deployments created
 - [ ] `expo-updates` removed, including its previous native integration when maintaining native projects manually
 - [ ] Chosen integration completed (local URLs for PoC): CNG — configure the Patch plugin and run `expo prebuild`; manual — apply Patch's native configuration and bundle selection directly
 - [ ] New development/release binary built and installed (not Expo Go)
 - [ ] `sync()` (or manual API) replaces Expo Updates calls
 - [ ] Local `cmpatch release-react` lands an update on that binary
-- [ ] Production server ready (self-host Install or Codemagic-hosted) before any shared/Staging cutover
+- [ ] Hosted Patch or a self-hosted server ready before any shared/Staging cutover
 - [ ] CI publishes with `cmpatch` instead of `eas update`
 - [ ] New native binary in users' hands; Staging validated before Production

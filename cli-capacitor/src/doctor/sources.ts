@@ -1,9 +1,5 @@
-// Bounded, read-only access to project files for doctor's discovery. Copied from
-// cli/src/doctor/discovery.ts (@codemagic/patch-cli 0.6.0): `readDoctorSource`,
-// `parseSource` and `withoutComments`. One difference: a path below a file (ENOTDIR)
-// reads as missing, like a path that does not exist. Nothing here executes project code;
-// a file that is too large, a symlink, or anything that is not a regular file is
-// reported, never followed.
+// Ported from cli/src/doctor/discovery.ts (0.6.0). Never follow symlinks or execute project
+// code during discovery.
 
 import { lstat, open } from "node:fs/promises";
 

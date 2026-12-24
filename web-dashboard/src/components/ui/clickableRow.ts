@@ -1,12 +1,4 @@
-// Row-level click affordance for `.tbl` rows whose first cell already links to
-// a detail page.
-//
-// The <Link> keeps owning navigation semantics — keyboard focus, middle-click,
-// "open in new tab", the status-bar URL preview. This is strictly a pointer
-// convenience layered on top, so it deliberately stands down whenever the click
-// belongs to something else: an interactive descendant (the row kebab, a copy
-// button, the link itself), a modified click the browser would handle its own
-// way, or a click that merely ends a text selection in a cell.
+// Leave keyboard navigation and modified clicks to the row's link.
 
 import type { MouseEvent } from "react";
 

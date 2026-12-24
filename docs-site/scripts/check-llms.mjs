@@ -7,7 +7,6 @@ import {fileURLToPath, pathToFileURL} from 'node:url';
 const siteDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const buildDir = path.join(siteDir, 'build');
 
-// Resolved site config from the build that just ran.
 const {default: siteConfig} = await import(
   pathToFileURL(path.join(siteDir, '.docusaurus', 'docusaurus.config.mjs')).href
 );

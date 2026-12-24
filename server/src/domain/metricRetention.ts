@@ -1,9 +1,4 @@
-/**
- * Whole UTC days a day's raw `metric_event` rows are kept after it ends.
- * Older days survive only as daily aggregates, which carry every count the
- * dashboard reads but not the per-event failure detail. Fixed by design
- * (CMP-95): not configurable, and folding cannot be turned off.
- */
+/** Keep raw events beyond the client retry window so a fold sees the complete day. */
 export const METRIC_RAW_RETENTION_DAYS = 8;
 
 /**
@@ -65,15 +60,8 @@ export function isFutureMetricEvent(emittedAt: Date, receivedAt: Date): boolean 
 }
 
 /**
- * True when the event is dated on or before the retention cutoff, so ingest
- * acknowledges it without storing it.
- *
- * The cutoff day is refused even while its raw rows are still kept: it is
- * folded as soon as the UTC date changes, which can happen mid-request. A
- * later day needs the date to change twice before it is folded, so an event
- * accepted here is stored before any fold can reach its day, with no
- * watermark read or lock. An event younger than 7 days at receipt, the
- * client's own limit, always falls after the cutoff.
+ * Reject the entire cutoff day before folding can start. This avoids a watermark lock on
+ * ingest.
  */
 export function isExpiredMetricEvent(
   emittedAt: Date,

@@ -1,7 +1,3 @@
-/* ============================================================================
-   Codemagic Patch — Web Dashboard
-   Reset / base styles.
-   ============================================================================ */
 /* `border:0 solid` is the one preflight rule Tailwind v4 utilities depend on
    (border-* sets a width; the style must already be solid). All existing rules
    use `border: 1px solid …` shorthands, which override both — visually inert. */

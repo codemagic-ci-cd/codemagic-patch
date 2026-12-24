@@ -13,10 +13,6 @@ import NativeCodemagicPatch, {
   type NativePackageMetadata,
 } from "./NativeCodemagicPatch";
 
-// ---------------------------------------------------------------------------
-// Module-level singletons
-// ---------------------------------------------------------------------------
-
 export function createInitialRuntimeState(): RuntimeState {
   return {
     binaryVersion: null,
@@ -68,10 +64,7 @@ export function nowIso(): string {
   return new Date(nowMs()).toISOString();
 }
 
-/**
- * Runs `report` once every earlier report about the running package has settled
- * (Spec §Reports About the Running Package). `report` must not queue another.
- */
+/** Serialize reports for the running package. A report must never enqueue another report. */
 export function queueRunningPackageReport<T>(report: () => Promise<T>): Promise<T> {
   const run = state.runningPackageReportQueue.then(report);
   state.runningPackageReportQueue = run.then(
@@ -101,10 +94,6 @@ export function toUpdateMetadata(
     isFirstRun,
   };
 }
-
-// ---------------------------------------------------------------------------
-// Hydration (Spec §Cold-Start Rehydration)
-// ---------------------------------------------------------------------------
 
 function createRuntimePackageFromNativeMetadata(
   metadata: NativePackageMetadata,
@@ -151,21 +140,8 @@ export interface BootHydrationInputs {
 }
 
 /**
- * Hydrate the disk-mirroring slots and derive `runningPackage` per the layer
- * split (Spec §Cold-Start Rehydration). This is the single source of truth
- * for translating native disk pointers into JS in-memory state.
- *
- *   state.json.current        → confirmedPackage
- *   state.json.pending        → pendingPackage
- *   state.json.previous       → previousPackage
- *   state.json.failed_install → failedInstall
- *   bootSource          → runningPackage alias
- *     embedded → null
- *     current  → confirmedPackage
- *     pending  → pendingPackage
- *
- * When `bootSource` is omitted, the alias is inferred from which seeds are
- * present (pending wins over confirmed wins over embedded).
+ * Restore the running package from the boot snapshot. A staged update may still be waiting
+ * for activation.
  */
 export function applyBootHydration(inputs: BootHydrationInputs): void {
   const confirmed = inputs.confirmed ?? null;
@@ -236,10 +212,6 @@ export async function ensureHydrated(): Promise<void> {
   await state.hydrationPromise;
 }
 
-// ---------------------------------------------------------------------------
-// AppState lifecycle (Spec §Trigger Policy)
-// ---------------------------------------------------------------------------
-
 let appStateSubscription: { remove(): void } | null = null;
 
 function isBackgroundAppState(appState: string): boolean {
@@ -296,10 +268,6 @@ async function handleBackgroundTransition(backgroundDurationMs = 0): Promise<voi
 }
 
 setupAppStateListener();
-
-// ---------------------------------------------------------------------------
-// Activation state machine
-// ---------------------------------------------------------------------------
 
 export function clearSuspendActivationTimer(): void {
   if (!state.suspendActivationTimer) {
@@ -397,10 +365,6 @@ export function scheduleSuspendActivationIfDue(): void {
     void handleBackgroundTransition(backgroundDurationMs());
   }, delayMs);
 }
-
-// ---------------------------------------------------------------------------
-// Restart control (Spec §Restart Suppression)
-// ---------------------------------------------------------------------------
 
 export async function restartApp(onlyIfUpdateIsPending = false): Promise<void> {
   await ensureHydrated();

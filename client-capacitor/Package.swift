@@ -2,11 +2,8 @@
 import Foundation
 import PackageDescription
 
-// `-include`'s argument is resolved by the compiler at its own working directory, not
-// relative to this manifest — a package-root-relative string here silently fails to
-// resolve at actual compile time (verified: "file not found" with the relative form).
-// #filePath is this manifest's own absolute path, recomputed fresh on every machine/CI
-// run that evaluates it, so building the absolute path from it is portable.
+// Resolve the header from the manifest because the compiler interprets relative paths from
+// its working directory.
 let packageDirectory = URL(fileURLWithPath: #filePath).deletingLastPathComponent().path
 let zstdPrefixHeaderPath = "\(packageDirectory)/native/libs/zstd/codemagic_patch_zstd_prefix.h"
 
@@ -19,22 +16,13 @@ let package = Package(
             targets: ["CodemagicPatchPlugin"])
     ],
     dependencies: [
-        // An explicit closed-open range, not `from:` (SPM's "up to next major" operator,
-        // i.e. .upToNextMajor) — `from: "8.5.1"` resolves to >=8.5.1 <9.0.0, which makes
-        // this package unresolvable for any real Capacitor 7 app's generated CapApp-SPM
-        // (it depends on capacitor-swift-pm 7.x). The support policy is Capacitor 7 or
-        // 8 (README.md, package.json's peerDependencies) — state that floor/ceiling
-        // directly rather than relying on an operator that only expresses one bound.
+        // SwiftPM's `from` stops at the next major version. The plugin supports both
+        // Capacitor 7 and 8.
         .package(url: "https://github.com/ionic-team/capacitor-swift-pm.git", "7.0.0"..<"9.0.0")
     ],
     targets: [
-        // Vendored C libraries (specs/NATIVE-LIBS-UPSTREAM.md) — a separate SPM target
-        // because a target's sources must live under its own `path`, and this repo
-        // deliberately keeps native/libs/ as a single copy shared by both platforms'
-        // build systems (mirrored by android/CMakeLists.txt) rather than duplicating it
-        // under ios/. Source list, include paths and preprocessor defines mirror
-        // android/CMakeLists.txt and CodemagicCapacitorPatch.podspec exactly — all
-        // three must be kept in sync by hand if the vendored set ever changes.
+        // SwiftPM needs a separate target for the shared C sources. Keep this list in sync
+        // with the podspec and android/CMakeLists.txt.
         .target(
             name: "CodemagicPatchNativeLibs",
             path: "native/libs",
@@ -68,9 +56,8 @@ let package = Package(
                 "hdiffpatch/dirDiffPatch/dir_patch/new_stream.c",
                 "hdiffpatch/dirDiffPatch/dir_patch/ref_stream.c",
                 "hdiffpatch/dirDiffPatch/dir_patch/res_handle_limit.c"
-                // hpatchz.c is NOT listed here — it is never compiled as its own
-                // translation unit, only #include-d directly by
-                // codemagic_patch_hpatch.c. See specs/NATIVE-LIBS-UPSTREAM.md.
+                // codemagic_patch_hpatch.c includes hpatchz.c directly. Compiling it
+                // separately would duplicate symbols.
             ],
             publicHeadersPath: ".",
             cSettings: [
@@ -84,34 +71,19 @@ let package = Package(
                 .define("ZSTD_DISABLE_ASM", to: "1"),
                 .define("ZSTD_LIB_DEPRECATED", to: "0"),
                 .define("_IS_USED_MULTITHREAD", to: "0"),
-                // Isolates the vendored zstd's C symbols behind a CMPATCH_ prefix so
-                // they cannot collide with another copy of zstd/xxhash linked into the
-                // host app — see specs/NATIVE-LIBS-UPSTREAM.md and the header's own comment.
-                // Mirrors podspec's OTHER_CFLAGS and CMakeLists.txt's
-                // target_compile_options, both force-including the same file.
+                // Prefix vendored symbols to prevent collisions with the host's zstd or
+                // xxhash.
                 .unsafeFlags(["-include", zstdPrefixHeaderPath])
             ]),
-        // Objective-C++ bridge (CodemagicPatchHashing/CodemagicPatchBundleOps) to the
-        // vendored C libraries — its own target because SPM does not support mixing
-        // Swift and Objective-C/C++ source files in one target (unlike CocoaPods,
-        // which upstream's own single-podspec setup relies on). No React Native
-        // dependency either way — see specs/NATIVE-LIBS-UPSTREAM.md.
+        // SwiftPM requires separate targets for Swift and Objective-C++ sources.
         .target(
             name: "CodemagicPatchObjCBridge",
             dependencies: ["CodemagicPatchNativeLibs"],
             path: "ios/Sources/CodemagicPatchObjCBridge",
             publicHeadersPath: ".",
             cSettings: [
-                // Depending on a target does not put its headers on this target's
-                // plain-quoted #include search path (verified: "file not found"
-                // without these) — CodemagicPatchHashing.mm/CodemagicPatchBundleOps.mm
-                // use `#include "package_hash_v1.h"` / `"codemagic_patch_artifacts.h"`
-                // verbatim from upstream, so this target needs those two directories
-                // explicitly, the same way CodemagicPatchNativeLibs' own cSettings do.
-                // Unlike `-include`'s unsafeFlags argument above, headerSearchPath
-                // specifically requires a relative path (an absolute one is rejected
-                // at manifest-resolution time) — relative to this target's own `path`,
-                // ios/Sources/CodemagicPatchObjCBridge, three levels up is the repo root.
+                // A target dependency alone does not add headers to the quoted include
+                // search path.
                 .headerSearchPath("../../../native/libs/hashing"),
                 .headerSearchPath("../../../native/libs/artifacts")
             ]),
@@ -126,13 +98,7 @@ let package = Package(
     ]
 )
 
-// Declared only where the XCTest sources exist. Source distributions of this package
-// that ship without test trees would otherwise fail to load at all: SwiftPM rejects a
-// root package whose test target points at a missing directory, which would take
-// `xcodebuild -scheme CodemagicCapacitorPatch` down with it for no test-related reason.
-// SwiftPM caches an evaluated manifest by its text, not by the filesystem it looked at —
-// after adding or removing the directory in an existing checkout, pass
-// `--manifest-cache none` once (or clear the cache) to see the change.
+// Public source distributions omit the XCTest tree.
 let testsPath = "ios/Tests/CodemagicPatchPluginTests"
 if FileManager.default.fileExists(atPath: "\(packageDirectory)/\(testsPath)") {
     package.targets.append(

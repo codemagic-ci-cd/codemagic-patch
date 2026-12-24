@@ -1,18 +1,6 @@
 // Adapted from codemagic-ci-cd/codemagic-patch@f22294f7c2599b79979b8620e5cb6db4bf3bdf0a
 // client/android/src/main/java/io/codemagic/patch/CodemagicPatchStorage.kt (Apache-2.0).
-// No logic changes — the on-device layout (codemagic-patch/{packages,state,downloads,
-// tmp,events}), atomic write-to-temp-then-rename with fsync, and the package-hash safety
-// regex are all protocol/security properties, not RN-specific ones. One shape change:
-// `root` is now an explicit constructor parameter (defaulted to the real on-device
-// location) rather than always derived from `context.filesDir`, so tests can point it
-// at an isolated temp directory without touching the real app storage — see
-// CodemagicPatchStateMachineTest.kt.
-//
-// The release-time condition in `metadataMatchesBinary`
-// (`codemagicPatchMetadataMatchesBinary`) is ported from the same upstream file at the
-// internal monorepo's commit a91334717c3e925095746946c6ce768bf36bb34a (CMP-176). The build time
-// is a constructor parameter for the same reason `root` is; it defaults to the app's own
-// build record.
+// Release age checks from a91334717c3e925095746946c6ce768bf36bb34a.
 package io.codemagic.patch
 
 import android.system.Os
@@ -78,13 +66,7 @@ internal class CodemagicPatchStorage(
         durableWrite(relativePath, json.toString().toByteArray(Charsets.UTF_8))
     }
 
-    /**
-     * Writes [text] verbatim rather than through [writeJson] — used for a metric event
-     * envelope, which native "does not add, strip, or transform" (client/specs/metrics/
-     * Spec.md § Native Queue Bridge Contract): re-parsing it into a `JSONObject` and
-     * re-serializing is semantically a no-op for a JSON *object*, but writing the
-     * original string sidesteps the question entirely.
-     */
+    /** Store the original event envelope so native JSON serialization cannot alter it. */
     fun writeText(
         relativePath: String,
         text: String,

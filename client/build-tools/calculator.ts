@@ -1,19 +1,5 @@
-// The SDK-owned native fingerprint calculator (specs/build-metadata.md §6; why
-// the SDK owns it: wiki/discussions/build-time-fingerprint.md).
-//
-// - The engine is the `@expo/fingerprint` this SDK depends on, resolved from
-//   the SDK's own package directory, never from the app or a hoisted copy of
-//   another version. Its version must equal the SDK's exact pin.
-// - No `preset` is passed: the engine default (`balanced`) applies unless the
-//   project's fingerprint.config.js selects another.
-// - Bare version normalization runs through `fileHookTransform`, after the
-//   project's own hook, and is off under `preset: 'strict'`.
-// - The engine's Bare/CNG decisions are followed: a native directory source
-//   whose hash is null (excluded as generated) is a valid result.
-// - `engine` names the engine, the SDK's own rule set
-//   (`codemagic-patch-rules@<n>`: added ignore paths, app-root resolution,
-//   sort order) and,
-//   when it ran, version normalization (`version-normalization@<m>`).
+// Resolve the SDK's pinned fingerprint engine so builds and CLI releases use identical
+// rules. Apply version normalization after the project hook except in strict mode.
 
 import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -35,13 +21,8 @@ export const SDK_PACKAGE_NAME = "@codemagic/react-native-patch";
 export const ENGINE_PACKAGE_NAME = "@expo/fingerprint";
 
 /**
- * Version of everything this calculator does to the hash outside version
- * normalization: the ignore paths it adds (`SDK_IGNORE_PATHS`,
- * `SWIFTPM_IGNORE_PATHS` and the condition under which the SwiftPM list
- * applies), resolving the app root to its real path and the locale-independent
- * sort order (`withNodeEnvironment`). Recorded in `engine` as
- * `codemagic-patch-rules@<n>`. Raise it whenever a change to those rules can
- * change the output for any input.
+ * Bump this version when changes to ignore paths, root resolution, or sorting can change a
+ * fingerprint. Version normalization is tracked separately.
  */
 export const SDK_FINGERPRINT_RULES_VERSION = 1;
 
@@ -228,23 +209,8 @@ function resolveAppRoot(appRoot: unknown): string {
   return realpathSync.native(resolved);
 }
 
-// Files a build, an IDE or a release tool writes into the native directories
-// of one machine and that a clean checkout never has; the engine's default
-// ignore list does not cover them, and a native directory is hashed whatever
-// .gitignore says. Without them a binary built on one machine records a
-// fingerprint that a checkout elsewhere cannot reproduce.
-// - android/.kotlin: the Kotlin daemon keeps sessions/*.salive only while it
-//   compiles (and writes errors/ on a daemon failure), so a write step
-//   running during a Kotlin compile would hash a file no later computation
-//   sees.
-// - local.properties, .idea, *.iml, xcuserdata, DerivedData: what React
-//   Native's template .gitignore lists as local to Android Studio and Xcode.
-// - android/*/build, .gradle and .cxx: Gradle's output for buildSrc and for
-//   every module, where the engine only knows android/ itself and android/app.
-// - Keystores: CI writes the upload keystore into android/app before a build.
-// - *.ipa and *.dSYM.zip: fastlane writes them into the directory it runs in.
-// A change to this list, SWIFTPM_IGNORE_PATHS or isSwiftPMProject raises
-// SDK_FINGERPRINT_RULES_VERSION.
+// Ignore machine-local build, signing and IDE artifacts. Bump SDK_FINGERPRINT_RULES_VERSION
+// whenever the exclusions or SwiftPM detection change.
 const SDK_IGNORE_PATHS = [
   "**/android/.kotlin/**/*",
   "**/android/local.properties",
@@ -262,13 +228,8 @@ const SDK_IGNORE_PATHS = [
 ];
 
 /**
- * The `Package.resolved` Xcode writes into a React Native SwiftPM-mode app
- * (`npx react-native spm add`) on a developer's machine: React Native's
- * SwiftPM setup gitignores it, so a CI clone never has it. Applied to iOS in
- * that mode only; a CocoaPods project that commits a `Package.resolved` keeps
- * it in the hash. cmpatch's own calculator has the same rule
- * (`SWIFTPM_FINGERPRINT_IGNORES` in cli/src/fingerprint.ts). A `!` line in
- * `.fingerprintignore` puts a file back.
+ * Xcode generates this lockfile locally in SwiftPM mode. A clean CI checkout may not have
+ * it.
  */
 const SWIFTPM_IGNORE_PATHS = [
   "ios/**/xcshareddata/swiftpm/Package.resolved",
@@ -329,14 +290,8 @@ export async function computeNativeFingerprint(input: {
   return withNodeEnvironment(() => computeFingerprint(input));
 }
 
-// What the engine takes from the process, pinned for the length of one
-// computation and restored before the next call is released:
-// - It spawns node/npx by name, even when this process was started through an
-//   absolute NODE_BINARY. PATH keeps all its children on this Node.
-// - It orders sources and directory entries with `localeCompare`, so the
-//   digest follows the locale Node.js was started in (LC_ALL, LANG): a build
-//   under et_EE and a release under en_US would disagree. The comparison is
-//   the en-US one, which is also what Node.js uses under the C locale.
+// Pin the child Node executable and sort locale for each computation. Restore process
+// settings before allowing another calculation.
 let pendingCalculation: Promise<unknown> = Promise.resolve();
 const SORT_COLLATOR = new Intl.Collator("en-US");
 

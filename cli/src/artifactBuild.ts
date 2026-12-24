@@ -42,13 +42,8 @@ export type BuildArtifactInput = {
 };
 
 /**
- * Package a built bundle directory into a full in-memory {@link Artifact}: zip the
- * payload deterministically, compute the package hash, optionally code-sign it, and
- * assemble the `cmpatch.json` descriptor (including provenance). The caller serializes
- * it to a `.cmpatch` (bundle command) or uploads it.
- *
- * Node-only: it spawns nothing, but it touches the filesystem (zip + reads) and the
- * private key, so it never runs in the browser.
+ * Build a deterministic {@link Artifact} for either upload or a local .cmpatch file.
+ * Requires Node for filesystem and signing key access.
  */
 export async function buildArtifactFromBundleDir(
   deps: ArtifactBuildDeps,

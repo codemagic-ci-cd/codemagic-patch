@@ -1101,16 +1101,8 @@ async function getRoleDefinition(
 }
 
 /**
- * Creates the user's membership in the team if it is missing, and in either
- * case holds its row lock until the transaction ends. Every write that adds
- * a role binding calls this before inserting the binding, and every write
- * that removes bindings locks the same row first (lockMembership), so a
- * grant and a cleanup of the same user in the same team run one after the
- * other: cleanup cannot delete a membership a binding is being added under.
- *
- * Lock order: app row, then membership, then role binding.
- *
- * Returns true when the membership was created.
+ * Lock app, membership and binding in order so cleanup cannot remove a membership while a
+ * grant is in progress.
  */
 export async function holdMembership(
   pool: Queryable,
@@ -1206,13 +1198,8 @@ export async function insertRoleBindingIfMissing(
 }
 
 /**
- * The owners the last-owner guard counts: active, and honored in this team.
- * An owner binding held by another team's service account grants nothing
- * (see app/serviceAccount.ts), so it is not an owner to be left with.
- *
- * Over a role binding `rb` and its user `u`, with the owner role id as
- * `$2`. Both the guard (lockActiveOwnerBindings) and the member list's
- * restriction use it, so the list cannot promise what the guard refuses.
+ * Use the same active-owner rule in the member list and the removal guard. Service accounts
+ * from other teams cannot satisfy it.
  */
 const COUNTED_OWNER_SQL = `(
   rb.scope_type = 'team'

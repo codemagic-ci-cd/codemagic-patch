@@ -1,8 +1,4 @@
-// The command the SDK's `capacitor:copy:after` and `capacitor:sync:after` scripts
-// run (specs/build-metadata.md §5.3). It takes no arguments: the Capacitor CLI
-// says which app and platform through the environment. This file applies the
-// opt-out, removes a record a run must not leave behind, and decides what to
-// print and which exit code to give.
+// Capacitor passes the app and platform to copy and sync hooks through the environment.
 
 import { BUILD_METADATA_FILE_NAME } from './buildMetadata';
 import { isBuildToolsError } from './errors';

@@ -43,6 +43,7 @@ export type {
   App,
   AppPlatform,
   AutoDisablePolicy,
+  PhasedRolloutPolicy,
   Deployment,
   Release,
   ReleaseJob,

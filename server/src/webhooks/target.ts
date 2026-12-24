@@ -2,12 +2,8 @@ import { lookup as dnsLookup } from "node:dns/promises";
 import { BlockList, isIP } from "node:net";
 
 /**
- * Checks on where a webhook may be sent
- * (`server/specs/webhooks-tech-spec.md`, Target addresses).
- *
- * The URL is checked when an endpoint is saved, and the resolved address is
- * checked again at every attempt: a public name can be pointed at a private
- * address after it was registered.
+ * Check the resolved address on every attempt because a public hostname can later resolve to
+ * a private address.
  */
 
 export const WEBHOOK_URL_MAX_LENGTH = 2048;

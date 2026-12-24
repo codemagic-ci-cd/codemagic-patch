@@ -1,7 +1,4 @@
-// How a command's result is shown to a person — the three shapes of
-// cli/src/resultView.ts (@codemagic/patch-cli 0.4.0): a list is a table, a single
-// thing is a set of labelled fields, and an action is a sentence about what changed.
-// `--format json` bypasses all of it and prints the server's response as it came.
+// Adapted from cli/src/resultView.ts (0.4.0).
 
 import type { Column, CommandOutput } from "./command";
 import { isRecord, type OutputFormat } from "./output";

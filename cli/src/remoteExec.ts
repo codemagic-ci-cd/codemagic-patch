@@ -1,25 +1,6 @@
 /**
- * The ssh layer for the `selfhost` command family.
- *
- * Everything here exists to drive `scripts/selfhost/*.sh` on a remote host
- * without reimplementing any of them locally: assemble an ssh invocation,
- * generate a small shell program that exports the answers and execs the
- * script, and pipe that program to `ssh <target> bash -s`.
- *
- * Two rules shape the whole file.
- *
- * 1. **Secrets never reach argv.** OAuth client secrets, API tokens, and access
- *    keys travel as env assignments inside the piped script, which lives only
- *    on the local process's stdin and the remote shell's memory. A remote argv
- *    is world-readable through `ps` on the VPS; a local one is world-readable
- *    on the developer's machine.
- * 2. **No connection multiplexing.** Every remote call is an independent `ssh`
- *    invocation on every platform (see the plan's Platform section): Win32
- *    OpenSSH has no ControlMaster, a persisted master would silently reuse the
- *    stale group set right after the docker-group fix, and a master whose TCP
- *    died during a long console step hangs the next call instead of
- *    reconnecting. `assembleSshArgs` therefore never emits a control option,
- *    and a test asserts that.
+ * Drive the deployment's own scripts over SSH. Send secrets on stdin to keep them out of
+ * process listings.
  */
 
 import { spawn } from "node:child_process";
@@ -76,17 +57,7 @@ export class RemoteExecError extends Error {
 }
 
 export type SshInvocation = {
-  /**
-   * Host-key policy. `"yes"` verifies against known_hosts and fails on an
-   * unknown host, so a batch-mode call can never be the one that records a
-   * first-contact key — that confirmation belongs to an interactive channel
-   * where the fingerprint reaches the user. `"accept-new"` trusts an unknown
-   * host on first sight and is reserved for the console-paste pairing poll,
-   * the one connection that is unavoidably first contact with nobody to ask
-   * (the paste one-liner proves control of the host through the provider's
-   * console instead). Unset leaves ssh's default "ask" for the interactive
-   * bootstrap.
-   */
+  /** Batch connections must never trust a new host key on first contact. */
   strictHostKeyChecking?: "accept-new" | "yes";
   /**
    * Never fall back to a password/keyboard-interactive prompt. Set on every
@@ -168,16 +139,8 @@ function assembleConnectionOptions(invocation: SshInvocation): string[] {
     `ConnectTimeout=${String(
       invocation.connectTimeoutSeconds ?? DEFAULT_CONNECT_TIMEOUT_SECONDS,
     )}`,
-    // ConnectTimeout only covers dialling; nothing bounds an established
-    // connection that stops answering. The build call runs ~20 minutes and the
-    // backup scp moves gigabytes, long enough for a NAT mapping to expire or a
-    // laptop to change networks, and kernel TCP keepalive would not notice for
-    // ~2 hours — the run would sit on a dead socket with the spinner still
-    // animating, since completion is judged by exit code. 15s x 8 probes fails
-    // a dead path in ~2 minutes. The counter resets on any packet received, so
-    // an active transfer never trips it; the slack is for a host too busy to
-    // schedule sshd — the documented 2 GB first-install build can thrash swap
-    // long enough that a tighter budget would abort a build that finishes.
+    // ConnectTimeout stops applying after connection. Keepalives detect stalled builds and
+    // transfers.
     "-o",
     `ServerAliveInterval=${String(SERVER_ALIVE_INTERVAL_SECONDS)}`,
     "-o",
@@ -234,15 +197,8 @@ export function assembleScpArgs(
 }
 
 /**
- * `user@host:/path`.
- *
- * Deliberately NOT quoted. scp's two transports disagree about quoting: the
- * legacy rcp protocol expands the remote path through a shell, while OpenSSH 9's
- * default SFTP transport takes it literally — so a quoted path would either be
- * unquoted or arrive with the quote characters in the filename, depending on
- * the scp on the user's machine. Every path this is called with is
- * CLI-generated or came back from `pwd -P`, so the safe rule is to require a
- * plain path and refuse anything a shell would have reinterpreted.
+ * Legacy scp expands remote paths in a shell, while SFTP treats quotes literally. Restrict
+ * paths to characters safe for both.
  */
 export function formatScpRemotePath(target: string, path: string): string {
   if (!path.startsWith("/")) {
@@ -340,17 +296,7 @@ export function serializeEnvAssignment(name: string, value: string): string {
   return `${name}=${quoteShellValue(name, value)}`;
 }
 
-/**
- * The one shell serializer. Single quotes are the only form that survives every
- * value the wizard collects — `$`, backticks, spaces, double quotes, and `!`
- * are all literal inside them — with `'\''` for an embedded single quote.
- *
- * The rejected shapes are rejected because they cannot be represented, not
- * because they are suspicious: a newline would split the assignment into two
- * shell words and a NUL cannot cross the process boundary at all. The error
- * deliberately names the variable and never echoes the value, so a rejected
- * secret does not land in a terminal or a log.
- */
+/** Single-quote shell values to prevent interpolation of credentials and other user input. */
 export function quoteShellValue(label: string, value: string): string {
   if (value.includes("\0")) {
     throw new RemoteExecError(

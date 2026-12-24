@@ -1,17 +1,3 @@
-/**
- * `cmpatch selfhost upgrade | backup | restore`, and the
- * namespace's dispatch.
- *
- * Every one of these is a thin wrapper: resolve the ssh target, pair if
- * needed, run the existing `scripts/selfhost/*.sh` over ssh, and render its
- * output. No script logic is reimplemented here. (A server recorded as a Fly
- * install has no ssh host; its upgrade runs through flyctl in
- * `flyMaintenance.ts`, and its backup and restore in `flyBackup.ts`.) The interactive
- * layers are **selection and confirmation only**; every prompt has a flag
- * equivalent, and a non-interactive run behaves exactly like the flags-only
- * command it was before this namespace existed.
- */
-
 import { mkdir, readdir, stat } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 
@@ -117,10 +103,6 @@ export async function executeSelfhostCommand(
   }
 }
 
-// ---------------------------------------------------------------------------
-// upgrade
-// ---------------------------------------------------------------------------
-
 const UPGRADE_FLAGS = {
   ...COMMON_FLAGS,
   "--build-from-source": "boolean",
@@ -202,8 +184,7 @@ async function runUpgrade(
   const parsed = parseArgs(argv, UPGRADE_FLAGS);
   const sshTarget = takeSingleTarget(parsed, "upgrade");
 
-  // An explicit user@vps is always the ssh path (plan D2). Without one, a
-  // server recorded as a Fly install is upgraded through flyctl instead.
+  // An explicit SSH target overrides any recorded Fly install.
   const resolved = sshTarget === undefined ? await resolveCommandTarget(deps, undefined) : undefined;
   if (resolved?.recorded.kind === "resolved-fly") {
     return runFlyUpgrade(deps, parsed, resolved.recorded.target);
@@ -324,16 +305,7 @@ async function runUpgrade(
   }
 }
 
-/**
- * Settles what the upgrade does, by reads alone. Without a flag: the newest
- * release's published image, under its tag (on `main`, the migration onto
- * it). `--image` and `--build-from-source` move to the newest image-install
- * tag, else a tag checkout stays at its own tag and `main` is fast-forwarded;
- * `--build-from-source` on `main` always fast-forwards and rebuilds (the
- * escape hatch the downgrade refusal names). A release tag that happens to
- * sit at a branch's HEAD is not a target: detaching there would run that
- * release's older upgrade.sh.
- */
+/** Resolve the target without modifying the checkout before confirmation. */
 async function planUpgrade(
   deps: CommandDeps,
   checkout: RemoteCheckout,
@@ -598,13 +570,8 @@ async function checkOutRemoteTag(
 }
 
 /**
- * The read-only half of a move to a release tag, run before the confirmation
- * so a move that would be refused is never asked about: fetch tags, and refuse
- * a target that is not a descendant of HEAD. On `main` that is a branch with
- * commits of its own (diverged) or one ahead of the latest tag, whose database
- * may already carry migrations the release does not know. The database itself
- * is checked after this, by `checkRemoteSchema`.
- * `checkOutRemoteTag` checks the ancestry again as it moves.
+ * Reject divergent targets before asking for confirmation. The current branch may already
+ * have applied migrations unknown to the release. Checkout rechecks ancestry.
  */
 async function checkRemoteTagIsAhead(
   deps: CommandDeps,
@@ -648,16 +615,7 @@ async function checkRemoteTagIsAhead(
 }
 
 /**
- * The database half of the read-only checks, before the confirmation: the
- * server's `schema-check.sh` (run from the current checkout, which stays
- * put) pulls the image the upgrade would run and runs that image's own
- * schema check against the deployment's database. An applied migration the
- * image does not know means the database is newer than the server the
- * upgrade would start, so it is refused. A source build has no image before
- * the build: upgrade.sh checks it after the build, before the restart. A
- * checkout from before `schema-check.sh` has none to run; the target's
- * `upgrade.sh` runs the same check before it changes anything. Returns
- * whether the check pulled the target image.
+ * Run the target image's schema check from the current checkout before asking for approval.
  */
 async function checkRemoteSchema(
   deps: CommandDeps,
@@ -871,10 +829,6 @@ function shortRevision(revision: string): string {
   return revision.length >= 7 ? revision.slice(0, 7) : revision || "unknown";
 }
 
-// ---------------------------------------------------------------------------
-// backup
-// ---------------------------------------------------------------------------
-
 const BACKUP_FLAGS = {
   ...COMMON_FLAGS,
   "--download": "boolean",
@@ -973,21 +927,8 @@ async function runBackup(
 }
 
 /**
- * Refuses a backup the server's own scripts cannot take.
- *
- * `backup` names the exact output directory (`--directory`), and every
- * deployment installed before that flag existed has a `backup.sh` that reads
- * it as the positional backup root and dies inside `mkdir`. The alternative —
- * falling back to a bare positional run — would put the CLI back to guessing
- * which of the directories the script created is the one it just made, which
- * is the newest-directory guess this design exists to avoid. So the skew is
- * named instead, with both routes out of it — the upgrade, and the by-hand run
- * for the dirty or diverged checkout the upgrade itself refuses — and nothing
- * runs.
- *
- * Only a definite "no" refuses: a checkout whose `backup.sh` the probe could
- * not read, or that has none at all, reports null, and its own failure says
- * more than a version-skew message would.
+ * Older backup scripts treat --directory as a positional path. Refuse only confirmed
+ * incompatibility. Guessing the newest backup could select another run.
  */
 function requireDirectoryCapableBackupScript(session: SelfhostSession): void {
   if (session.facts.backupScriptSupportsDirectory !== false) {
@@ -1056,10 +997,6 @@ async function downloadBackup(
   return localPath;
 }
 
-// ---------------------------------------------------------------------------
-// restore
-// ---------------------------------------------------------------------------
-
 const RESTORE_FLAGS = {
   ...COMMON_FLAGS,
   "--restore-env": "boolean",
@@ -1124,13 +1061,8 @@ async function runRestore(
   });
 
   let staged: string | null = null;
-  // The staged copy is removed on success, failure, AND interruption (the
-  // plan's 1e promise): the finally below covers the first two, and this hook
-  // covers Ctrl-C / SIGTERM during the upload or the remote run, where Node's
-  // default handler would exit without unwinding the stack — leaving a full
-  // backup, secrets included, in the server's /tmp. A cleanup hook rather
-  // than a signal listener because the run animates a spinner for both, and
-  // under one the press never becomes a signal.
+  // A spinner can intercept Ctrl-C before it becomes a signal, bypassing finally. Register
+  // cleanup so an interrupted upload leaves no backup secrets on the server.
   const removeInterruptHook = onInterruptCleanup(async () => {
     if (staged !== null) {
       await cleanUpStagedBackup(deps, session, staged);
@@ -1197,16 +1129,7 @@ async function runRestore(
       }
     }
 
-    // A restore with nothing left in its scope is refused rather than run — and
-    // refused *before* the typed gate, which exists to approve a destructive
-    // change and must never be asked for a no-op. On a fully external
-    // deployment the backup holds only the settings file, so without
-    // --restore-env `restore.sh` puts nothing back, yet it would still stop the
-    // stack, take a safety backup, and let the CLI report "your data is
-    // restored". The settings answer is the only thing that can fill the scope,
-    // so this sits directly after it and covers the flags-only path too. It is
-    // a usage problem because the remedy is a flag or the provider's own
-    // tooling, like this command's other refusals.
+    // Reject an empty restore scope before asking for destructive confirmation.
     if (describeRestoredComponents(session.coverage, restoreEnv).length === 0) {
       throw new UsageError(renderRestoreNoOp(session.coverage));
     }
@@ -1237,13 +1160,8 @@ async function runRestore(
     if (!smoke) {
       args.push("--skip-smoke");
     } else {
-      // Printed on every --smoke run, interactive or not. This is information,
-      // not a prompt, and the run that needs it most is the scripted one: when
-      // the smoke fails, restore.sh prints its own rollback command for a
-      // restore that has in fact completed, and this line is the only thing
-      // standing between the operator and undoing good data. On the --yes
-      // path nothing has settled the survey spinner yet, and its redraw would
-      // erase exactly this line.
+      // A failed smoke check can suggest rolling back a successful restore. Stop the spinner
+      // so the warning stays visible even with --yes.
       session.progress.settle();
       writeNotice(
         deps,
@@ -1295,17 +1213,7 @@ async function runRestore(
   }
 }
 
-/**
- * `--smoke` needs a credential the CLI cannot mint.
- *
- * The one credential that can authenticate a post-restore publish check is a
- * personal access token that already existed when the backup was taken, so it
- * survives the restore as a row in the restored database. The CLI cannot prove
- * that (api_token rows are in that same database and the stored value carries
- * no creation time), which is why the flag warns about the condition instead of
- * checking it. What it can do is refuse the two cases that are certainly wrong:
- * no token at all, and a token that is not a PAT.
- */
+/** A post-restore smoke test needs a token valid in the restored database. */
 function readSmokeToken(deps: CommandDeps): string {
   const token = deps.env.CODEMAGIC_PATCH_TOKEN?.trim();
 
@@ -1420,12 +1328,8 @@ function formatSize(sizeBytes: number | null): string {
 }
 
 /**
- * Copies a local backup folder to a remote `mktemp -d` so `restore.sh` — which
- * only ever reads a directory on its own host — can use it. Removed again on
- * success, failure, and interruption alike: `onStaged` hands the path to the
- * caller the moment the remote directory exists — before the upload, which is
- * exactly the long phase an interruption is most likely to land in — and the
- * caller's finally / interrupt hook own the cleanup from then on.
+ * The remote restore reads a local directory. Register it for cleanup before the upload can
+ * be interrupted.
  */
 async function stageLocalBackup(
   deps: CommandDeps,
@@ -1521,10 +1425,6 @@ async function cleanUpStagedBackup(
     // restore over, and the message would land after the outcome anyway.
   }
 }
-
-// ---------------------------------------------------------------------------
-// Shared helpers
-// ---------------------------------------------------------------------------
 
 function isSubcommand(value: string): value is Subcommand {
   return (SUBCOMMANDS as readonly string[]).includes(value);

@@ -1,13 +1,7 @@
 import type { SqlMigration } from "./index";
 
-// Adds GitHub-handle invitations alongside the existing email invitations.
-// An invitation now targets EITHER an email (satisfied by whoever proves that
-// verified email via OAuth) OR an immutable OAuth identity — `(oauth_provider,
-// oauth_subject)`, resolved from the handle at invite time. `github_handle` is
-// the handle as typed, kept for display only. Email is now nullable; the
-// `chk_team_invitation_target` constraint enforces exactly one target kind.
-// `chk_team_invitation_status_fields` (0009) governs only the accepted/revoked
-// bookkeeping columns and never references email, so it is left untouched.
+// Invitations have exactly one target. Acceptance and revocation rules are independent of
+// the target kind.
 export const teamInvitationGithubHandleMigration: SqlMigration = {
   name: "0011_team_invitation_github_handle",
   sql: `

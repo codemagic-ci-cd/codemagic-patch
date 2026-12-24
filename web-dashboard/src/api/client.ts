@@ -1,22 +1,4 @@
-// The single transport layer for every /v1 call (API base, auth, transport,
-// and the cross-cutting idempotency pattern). Control flow
-// ported from cli/src/authenticatedRequest.ts + cli/src/http.ts — their
-// node-bound glue (fs credential store, CommandDeps) is reimplemented for the
-// browser:
-//   - JSON in/out with problem-aware errors: every non-ok response throws
-//     HttpProblemError (synthesized from the status when the body is not
-//     application/problem+json);
-//   - refresh-once on 401 `authentication-required` with token rotation, plus
-//     the SPA-only additions: proactive near-expiry refresh and a
-//     single-flight refresh promise — rotation invalidates the previous
-//     refresh token, so parallel rotations would log the user out;
-//   - Idempotency-Key support: the key is caller-owned (one per submission,
-//     reusable across that submission's retries); 409 idempotency-in-progress
-//     gets exactly one delayed retry with the same key honoring Retry-After;
-//     422 idempotency-mismatch is never retried.
-// `fetch` is read from globalThis at call time so vitest can stub it.
-// Framework-free: no React imports — api/hooks bind this layer to
-// TanStack Query and never touch fetch.
+// Reuse an idempotency key only for retries of the same submission.
 
 import {
   clearSession,
@@ -101,22 +83,8 @@ export function request<T>(spec: ApiClientSpec): Promise<T> {
   return send<T>(spec, undefined);
 }
 
-/**
- * Bearer-authenticated request with the full auth lifecycle:
- *   1. proactive refresh when the access token is absent (refresh token
- *      present) or expires within `ACCESS_TOKEN_EXPIRY_SKEW_MS`;
- *   2. on 401 `authentication-required`, one single-flight refresh rotation,
- *      then one retry of the original request;
- *   3. refresh failure (or no refresh token) clears the session and throws
- *      the ORIGINAL 401; a 401 on the retry also clears the session.
- */
-/**
- * Authenticated multipart upload with the full auth lifecycle (proactive refresh,
- * 401 refresh-once, idempotency retry) but WITHOUT a `content-type` header, so
- * the browser sets the multipart boundary itself. Used for release create, whose
- * body the server consumes as multipart (metadata + bundle + sourcemap) — the
- * exact shape the CLI sends, so no server change is needed.
- */
+/** If refresh fails, clear the session and surface the original 401. */
+/** Let the browser set Content-Type so the multipart boundary matches the body. */
 export function authenticatedMultipartRequest<T>(spec: {
   method: HttpMethod;
   path: string;
@@ -168,12 +136,8 @@ export async function authenticatedRequest<T>(spec: ApiClientSpec): Promise<T> {
 let refreshInFlight: Promise<void> | null = null;
 
 /**
- * Single-flight `POST /v1/auth/refresh` rotation: concurrent callers share
- * one in-flight promise, and the rotated pair is stored via the credential
- * store before it resolves. ANY failure (revoked/expired refresh token,
- * network error, invalid payload, or no refresh token at all) clears the
- * session and rejects. Exported for the boot-time session
- * restore so it shares the same in-flight promise as early queries.
+ * Boot and concurrent requests must share one refresh because rotation invalidates the
+ * previous token.
  */
 export function refreshSession(): Promise<void> {
   refreshInFlight ??= performRefresh().finally(() => {
@@ -181,10 +145,6 @@ export function refreshSession(): Promise<void> {
   });
   return refreshInFlight;
 }
-
-// ---------------------------------------------------------------------------
-// Internals
-// ---------------------------------------------------------------------------
 
 async function performRefresh(): Promise<void> {
   const refreshToken = getRefreshToken();

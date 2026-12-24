@@ -1,15 +1,6 @@
 /**
- * The one TLS question the install wizard asks: when the distribution is
- * greeted with the *viewer* hostname, does it offer a certificate for that
- * name?
- *
- * This is the check `fetch` cannot make. A request to the distribution domain
- * sends the distribution domain as SNI, and CloudFront answers it with its
- * default `*.cloudfront.net` certificate whether or not the alternate domain
- * name is attached — so every fetch-based probe passes on a distribution that
- * would serve nothing after the cutover. Sending the viewer name as SNI asks
- * the question the cutover is about to ask for real, while the DNS record is
- * still safely pointing at the server.
+ * Use the viewer hostname for TLS verification even when connecting directly to the
+ * distribution.
  */
 
 import { checkServerIdentity, connect, type PeerCertificate } from "node:tls";

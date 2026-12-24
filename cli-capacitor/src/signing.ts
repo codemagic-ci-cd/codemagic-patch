@@ -1,8 +1,4 @@
-// Copied from cli/src/signing.ts (@codemagic/patch-cli 0.4.0). What differs: the
-// UsageError import path, the flag name in the two messages (--private-key-path,
-// the flag this CLI actually has), and `loadRsaPrivateKey` being exported so the
-// release command can reject a bad key before it asks for confirmation.
-// See cli-capacitor-tech-spec › Provenance.
+// Ported from cli/src/signing.ts (0.4.0). Validate the key before requesting confirmation.
 
 import { createPrivateKey, createSign, type KeyObject } from "node:crypto";
 import { promises as fs } from "node:fs";

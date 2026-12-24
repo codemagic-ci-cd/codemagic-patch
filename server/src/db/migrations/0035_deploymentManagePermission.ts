@@ -1,10 +1,8 @@
 import type { SqlMigration } from "./index";
 
 /**
- * `deployment.manage` lets a developer (typically a CI service account)
- * create deployments and rename or delete unprotected ones. The `true`
- * default backfills existing rows and keeps rows written by a pre-0035 server
- * (during a rolling deploy) protected; the new server always writes the value.
+ * Default existing deployments to protected, including writes by older servers during
+ * rolling upgrades.
  */
 export const deploymentManagePermissionMigration: SqlMigration = {
   name: "0035_deployment_manage_permission",

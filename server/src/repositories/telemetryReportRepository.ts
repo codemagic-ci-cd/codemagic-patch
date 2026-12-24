@@ -2,16 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import { QUERY_TIMEOUT_MS, queryWithTimeout, type DatabasePool } from "../db";
 
-/**
- * Reads behind the daily usage report (`app/telemetryReport.ts`). Everything
- * here is read-only except `ensureInstanceId`. The day's counts come from the
- * raw `metric_event` rows of that UTC day (it is always inside the raw
- * retention window, never folded yet) and from `release`; only counts leave
- * the database, never a device id, failure reason, or package hash.
- *
- * The day is passed as `YYYY-MM-DD` text and bounded in UTC in SQL, so the
- * server's own time zone never shifts it.
- */
+/** Bound the reporting day in UTC and return only aggregate counts from the database. */
 
 /** Counts of one UTC day; every value is zero when the day had no data. */
 export interface TelemetryReportDayCounts {
@@ -141,14 +132,7 @@ const ACTIVE_DEVICES_SQL = `
   ) per_deployment
 `;
 
-/**
- * Applied and failed with a target package hash are the success-rate pair;
- * failures without one are reported apart so nothing is dropped silently.
- * Historical `Success` rows count as `Applied`, as the fold and the
- * dashboard count them. Active teams and apps count any event name. Grouping by (team, app) first
- * keeps the distinct counts to a few thousand groups instead of sorting the
- * whole day: an app belongs to one team, so each group is one app.
- */
+/** Report untargeted failures separately so they do not distort the package success rate. */
 const EVENTS_SQL = `
   SELECT
     COALESCE(SUM(applied), 0)::integer AS applied,

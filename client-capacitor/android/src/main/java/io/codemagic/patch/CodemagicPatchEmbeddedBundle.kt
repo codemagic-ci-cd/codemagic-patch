@@ -8,12 +8,8 @@ import java.io.FileOutputStream
 import java.io.InputStream
 
 /**
- * The embedded pair of the app's build record (`embeddedPackageHash`, `embeddedFiles`,
- * specs/build-metadata.md): the baseline a patch can apply to while the embedded bundle
- * runs. Read in full the first time it is needed, apart from the `buildTime` head read
- * at boot, and kept for the process.
- *
- * [openFile] opens a listed path of the embedded tree; staging reads through it.
+ * Cache the embedded patch baseline on first use. Boot reads only the build time to avoid
+ * parsing the file list.
  */
 internal class CodemagicPatchEmbeddedBundle(
     private val readRecord: () -> InputStream?,

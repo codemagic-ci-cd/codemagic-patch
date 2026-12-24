@@ -632,11 +632,12 @@ export function renderReleaseCheckTable(
       ? palette.ok(`eligible (${preview.summary_reason})`)
       : palette.err(`blocked (${preview.summary_reason})`);
     lines.push(`Verdict:    ${verdict}`);
+    // `can_deploy` is only about the caller's credential, not the verdict.
     lines.push(
-      `Can deploy: ${
+      `Permission: ${
         preview.can_deploy
-          ? palette.ok("yes")
-          : palette.warn(`no (${preview.deploy_blocker_reason ?? "blocked"})`)
+          ? palette.ok("allowed")
+          : palette.warn(`denied (${preview.deploy_blocker_reason ?? "blocked"})`)
       }`,
     );
   }
@@ -682,10 +683,16 @@ export function renderReleaseCheckTable(
   lines.push("");
   const checkRows = preview.checks.map((check) => [
     check.code,
-    formatCheckStatus(check.status, palette),
+    check.status,
     formatCheckDetail(check),
   ]);
-  lines.push(renderTable(["CHECK", "STATUS", "DETAIL"], checkRows).trimEnd());
+  lines.push(
+    renderTable(["CHECK", "STATUS", "DETAIL"], checkRows, (cell, column) =>
+      column === 1
+        ? formatCheckStatus(cell as ReleasePreviewCheck["status"], palette)
+        : cell,
+    ).trimEnd(),
+  );
 
   if (preview.targets.length > 0) {
     lines.push("");

@@ -1,13 +1,6 @@
 /**
- * One-time "Star us on GitHub" courtesy line after a first accepted release,
- * shared by `cmpatch` and `cmpatch-capacitor`.
- *
- * Both CLIs point at the same state file under the shared config home, so a
- * machine that has seen the line from either CLI does not see it again from
- * the other.
- *
- * No `node:` imports here: the dashboard bundles this package's index, so the
- * file system is handed in by each CLI.
+ * Both CLIs share one marker. Inject file access to keep Node dependencies out of the
+ * dashboard bundle.
  */
 
 import { isDoNotTrack, isEnabled } from "./envFlags";

@@ -1,14 +1,3 @@
-// The native bundle-selection hook: the app or scene delegate prefers the OTA bundle and
-// MainApplication feeds the OTA bundle path to React Native. The same seam
-// the Expo config plugin wires at prebuild, transformed here for projects
-// that maintain their native code — with the conflict checks a prebuild
-// template never needed: another OTA integration, a hand-written override,
-// or an anchor that is not where the template put it all make the step the
-// developer's rather than silently stacking a second update mechanism.
-//
-// Every search runs on comment-stripped text, which keeps the original's
-// length, so a match index is spliced straight into the original source.
-
 import path from "node:path";
 
 import {
@@ -88,8 +77,6 @@ function ensureImport(
   if (last === null) return null;
   return splice(contents, last.index + last[0].length, `${eolOf(contents)}${line}`);
 }
-
-// --- iOS -------------------------------------------------------------------
 
 const SWIFT_IMPORT = "import CodemagicPatchClient";
 /** `internal import Expo`, `@_exported import X`: modifiers come before `import`. */
@@ -201,12 +188,8 @@ const SCENE_DELEGATE = /SceneDelegate\.(swift|mm|m)$/;
 const SELECTS_BUNDLE = /\bbundleURL\b|jsbundle/;
 
 /**
- * The delegate that selects the JS bundle, among the app target's sources;
- * when Xcode's synchronized folders hide the file list, among the delegates
- * next to the target's Info.plist. React Native 0.88's template moved bundle
- * selection from AppDelegate into a SceneDelegate, and an app can have a scene
- * delegate for other reasons (CarPlay, a second window), so a scene delegate
- * is the host only when it names the bundle and the AppDelegate does not.
+ * React Native 0.88 moved bundle selection to SceneDelegate. Other scenes can serve
+ * unrelated roles, so prefer AppDelegate when it still selects the bundle.
  */
 export async function locateIosAppDelegate(
   sources: string[],
@@ -246,8 +229,6 @@ export async function locateIosAppDelegate(
     language: file.endsWith(".swift") ? "swift" : "objc",
   };
 }
-
-// --- Android ---------------------------------------------------------------
 
 const KOTLIN_IMPORT = "import io.codemagic.patch.CodemagicPatch";
 const KOTLIN_IMPORT_LINE = /^[ \t]*import .*$/gm;

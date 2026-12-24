@@ -1,15 +1,4 @@
-// `cmpatch logout --all`: sign the account out everywhere. `POST
-// /v1/auth/credentials/revoke-all` ends every session of the signed-in user,
-// this one included, and revokes every API token. It is its own branch, not a
-// variant of plain logout: plain logout reads only the stored credential,
-// forgets a stored token without asking the server, and forgets the credential
-// even when revocation fails. This one authenticates as any command does
-// (`--token`, then CODEMAGIC_PATCH_TOKEN, then the stored sign-in), confirms,
-// returns the server's counts, and forgets the stored credential only once the
-// server has confirmed.
-//
-// The route takes a session only: an API token is refused with 403
-// `session_required`, and nothing is removed.
+// A successful revoke-all invalidates the current session too.
 
 import { authenticatedRequest } from "../authenticatedRequest";
 import type { LogoutCommand } from "../commandTypes";

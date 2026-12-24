@@ -1,7 +1,4 @@
-// deployment create | list | rename | remove | clear | metrics | history —
-// cli/src/commands/deployment*.ts (@codemagic/patch-cli 0.4.0): the same endpoints and
-// bodies, and the same rule for what needs confirmation (`remove` and `clear`).
-// See cli-capacitor-tech-spec › Provenance.
+// Ported from cli/src/commands/deployment*.ts (0.4.0).
 
 import { authenticatedRequest } from "../authenticatedRequest";
 import {

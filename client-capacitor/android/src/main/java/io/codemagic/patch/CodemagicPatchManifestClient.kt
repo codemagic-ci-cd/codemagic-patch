@@ -1,13 +1,6 @@
 // Adapted from codemagic-ci-cd/codemagic-patch@f22294f7c2599b79979b8620e5cb6db4bf3bdf0a
-// client/android/src/main/java/io/codemagic/patch/CodemagicPatchModule.kt's fetchManifest()
-// (Apache-2.0) — same URL construction, parallel meta.json fetch, and primary/fallback
-// 404 handling. One deliberate divergence, documented in specs/UPSTREAM-DIVERGENCE.md:
-// upstream uses OkHttp for this call (and plain HttpURLConnection for downloadUpdate());
-// this port uses HttpURLConnection for both, so the project doesn't need a new external
-// HTTP dependency just for a small JSON GET — manifest.json/meta.json have no need for
-// OkHttp's connection pooling or interceptor machinery. The parallel meta.json fetch
-// uses java.util.concurrent.CompletableFuture (API 24+, matching this project's own
-// minSdkVersion) instead of OkHttp's async dispatcher.
+// client/android/src/main/java/io/codemagic/patch/CodemagicPatchModule.kt (Apache-2.0).
+// HttpURLConnection avoids adding a network dependency for two JSON requests.
 package io.codemagic.patch
 
 import java.io.IOException
@@ -50,18 +43,7 @@ internal class CodemagicPatchManifestClient(
         val isSuccess: Boolean get() = status in 200..299
     }
 
-    /**
-     * `PROTOCOL.md` § Manifest Path Rule: try the primary path
-     * (`{deploymentKey}/{binaryVersion}/{runningPackageHash}/manifest.json`) when a
-     * package is currently running; on a 404 there (or when there is no running
-     * package to try a primary path for at all), fall back to
-     * `{deploymentKey}/{binaryVersion}/manifest.json`. On the embedded bundle with a
-     * usable embedded hash, the primary path is asked at that hash, unless the memory
-     * says it was missing and the binary-version answer has not changed since.
-     * `meta.json` is fetched in parallel and is informational only — any failure there
-     * yields `null` and never fails or delays this call (`PROTOCOL-CONFORMANCE.md` M5).
-     * [deploymentKey] replaces the configured key for this fetch and its memory.
-     */
+    /** A missing package-specific manifest falls back to the binary version. */
     fun fetchManifest(
         binaryVersion: String,
         runningPackageHash: String?,
@@ -99,16 +81,7 @@ internal class CodemagicPatchManifestClient(
                 else -> getWithStatus(fallbackUrl) to "binary-version"
             }
 
-        // Code-review finding (critical): this used to wait up to 10 real seconds
-        // *after* the manifest request had already resolved, so a stalled meta.json
-        // origin delayed every OTA check — directly contradicting this method's own
-        // doc comment and PROTOCOL-CONFORMANCE.md's M5 row (both already claimed
-        // "never delays this call", which the code didn't actually do). meta.json is
-        // informational-only and fetched in parallel specifically so a slow origin can
-        // never hold up the manifest path — so this now polls with a zero timeout: use
-        // the result only if it is *already* available the instant the manifest
-        // request completes, otherwise fall back to null immediately, exactly as an
-        // outright meta.json failure already does.
+        // Metadata is optional. A stalled meta.json request must not delay the manifest.
         val metaJson =
             try {
                 metaFuture.get(0, TimeUnit.SECONDS)

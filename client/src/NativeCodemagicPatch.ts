@@ -1,12 +1,4 @@
-/**
- * TurboModule contract for the native CodemagicPatch module.
- *
- * This is the narrow JS/native boundary.
- * Native owns CodemagicPatch storage, boot selection, artifact I/O, package
- * finalization, metrics WAL/delivery, and crypto resources. JS consumes only
- * package-scoped and lifecycle-specific methods; there is no generic config,
- * storage, path, or file bridge here.
- */
+/** Native owns storage and cryptography. Keep bridge methods scoped to package operations. */
 
 import { TurboModuleRegistry, type TurboModule } from "react-native";
 
@@ -29,10 +21,8 @@ export interface NativeBootState {
   previousPackageHash: string | null;
   failedInstall: NativeFailedInstall | null;
   /**
-   * Why this app's previous process ended, as an `ApplicationExitInfo` reason
-   * name. Android 11+ only; null everywhere else. Carried on the boot snapshot
-   * because the value is fixed for the process and every `Failed` payload
-   * wants it (PROTOCOL.md §Metric Event `Failed` Payload).
+   * Android 11+ reports the previous process's exit reason. Cache it at boot for failure
+   * reports.
    */
   androidPreviousProcessExit: string | null;
 }
@@ -57,12 +47,8 @@ export interface NativeManifestContext {
   publicKeyConfigured: boolean;
 }
 
-// Flat struct rather than a discriminated union. RN 0.76's ObjC++ TurboModule
-// codegen rejects a union return type ("Union types are unsupported in
-// structs"), so the status/manifestJson correlation is a runtime contract
-// upheld by the native module instead of being expressed in the type:
-//   - status "ok"        → `manifestJson` is a non-null JSON string
-//   - status "not-found" → `manifestJson` is null and `source` is "binary-version"
+// React Native 0.76 codegen rejects union returns. Native code must supply manifestJson on
+// success and a null value with source "binary-version" on "not-found".
 export interface NativeManifestFetchResult {
   // `status` is "ok" | "not-found"; `source` is one of `NativeManifestSource`.
   // Both typed `string` because RN 0.76's ObjC++ codegen rejects string-literal
@@ -130,6 +116,9 @@ export interface NativeInstallUpdateRequest {
 export interface NativeSetPackageDeploymentKeyRequest {
   packageHash: string;
   deploymentKey: string;
+  /** The label and notes `deploymentKey`'s deployment gives this package. */
+  label: string;
+  releaseNotes: string | null;
 }
 
 export interface NativeDiscardPendingUpdateRequest {

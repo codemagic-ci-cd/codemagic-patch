@@ -1,21 +1,4 @@
-/**
- * DeliveryAdapter — public download URL resolution and cache purge abstraction.
- *
- * The server never serves manifests or artifacts directly. The
- * DeliveryAdapter maps storage keys to publicly downloadable URLs and
- * triggers cache invalidation after manifest updates.
- *
- * Design rationale:
- *   - OSS deployments may serve directly from object storage.
- *   - Production deployments may put a CDN in front; provider-specific
- *     delivery adapters, such as CloudflareDeliveryAdapter, implement purge
- *     behind this same interface.
- *   - Purge is best-effort and must never fail a release job.
- */
-
-// ---------------------------------------------------------------------------
-// Core interface
-// ---------------------------------------------------------------------------
+/** Clients fetch artifacts directly from the delivery origin. */
 
 export interface DeliveryAdapter {
   /**
@@ -43,10 +26,6 @@ export interface DeliveryAdapter {
    */
   purge(paths: string[], options: PurgeOptions): Promise<PurgeResult>;
 }
-
-// ---------------------------------------------------------------------------
-// Supporting types
-// ---------------------------------------------------------------------------
 
 export interface PurgeResult {
   /** Number of paths for which purge was requested. */

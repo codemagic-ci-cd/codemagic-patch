@@ -202,7 +202,6 @@ export async function executeMemberRotateToken(
     nonInteractive: command.nonInteractive === true,
     yes: command.yes === true,
   };
-  // As in member remove: the note names the account the reads find.
   assertMutationConfirmable(deps, safety);
 
   const teamId = await resolveTeamId(

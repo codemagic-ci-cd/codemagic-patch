@@ -39,7 +39,7 @@ export const releaseCreate: CommandDefinition = {
     },
     ...DEPLOYMENT_SELECTOR_FLAGS,
     {
-      help: "Share of devices offered the release (default: 100)",
+      help: "Share of devices offered the release (default: deployment policy)",
       name: "rollout-percentage",
       type: "string",
       value: "1-100",

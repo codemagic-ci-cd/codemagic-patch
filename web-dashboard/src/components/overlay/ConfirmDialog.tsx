@@ -1,19 +1,4 @@
-// Confirmation dialog implementing the two confirmation tiers on top
-// of Modal:
-//   tier 1 `variant="summary"` — reversible-but-impactful mutations (disable,
-//     increase rollout, promote, rollback): title + explicit mutation-summary
-//     rows (the UI's `--yes` equivalent) + Confirm/Cancel. The confirm button
-//     is never default-focused — Modal's default focus is the dialog
-//     container — which satisfies "destructive confirm not default-focused".
-//   tier 2 `variant="typeToConfirm"` — irreversible mutations (delete
-//     app/deployment, clear history, revoke token): the red destructive
-//     button stays disabled until the user types the exact confirmation
-//     string. The text input IS default-focused (safe: the destructive
-//     button is disabled until the string matches).
-// `busy` renders a pending confirm (spinner + disabled controls) and blocks
-// dismissal so an in-flight mutation cannot be abandoned mid-submit; `error`
-// is an inline problem slot (e.g. the 409 active-release-job blocking notice
-// — pair it with confirmLabel="Retry") announced assertively.
+// Reserve typed confirmation for irreversible actions.
 
 import { useRef, useState } from "react";
 import type { ReactNode } from "react";

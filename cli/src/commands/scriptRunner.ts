@@ -1,13 +1,4 @@
-/**
- * Running one of the repo's shell scripts through the shared presentation:
- * the milestone view on the progress renderer, the byte-for-byte log file,
- * the Ctrl+C hook, and the failure report.
- *
- * The `selfhost` maintenance commands run their script over ssh and
- * `selfhost local-eval` runs its script as a child of this process; the only
- * difference between them is how the process is launched, which is the one
- * thing taken as input here.
- */
+/** Keep the full script output in the log even when the terminal shows only milestones. */
 
 import { writeMessage } from "../notice";
 import { isInteractiveOutput, writeLine } from "../output";
@@ -108,14 +99,6 @@ export async function runRenderedScript(
     writeLine(deps.stderr, input.interruptNotice(log?.path).join("\n"));
   });
 
-  // Where the full output goes, said before the long step and not only on
-  // failure: a build that runs for minutes is exactly when the user wants a
-  // second terminal on the raw log, and until now the path was printed only
-  // once there was nothing left to watch. Interactive runs only — a CI log
-  // already ends with the result, and names the path if the script fails.
-  // The step in flight is settled first (a paragraph under an animating
-  // spinner corrupts both), and a step of its own opens so the output before
-  // the script's first milestone still has a line to repaint.
   const subject = input.wording?.subject ?? "the remote script";
   if (
     log !== null &&

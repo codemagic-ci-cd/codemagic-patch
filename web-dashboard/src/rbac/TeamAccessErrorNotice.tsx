@@ -1,8 +1,4 @@
-// Inline notice for a screen whose actions are gated by useTeamRole while the
-// screen itself still works: when the access read failed, the actions are
-// unavailable because the dashboard does not know the caller's permissions,
-// not because a role denies them. Renders nothing otherwise. Screens that are
-// gated entirely (Members, Webhooks) show a full ErrorState instead.
+// A failed access check leaves permissions unknown. Offer a retry without hiding the page.
 
 import { Button } from "../components/ui/Button";
 import { CALLOUT, CALLOUT_TONE } from "../components/ui/callout";

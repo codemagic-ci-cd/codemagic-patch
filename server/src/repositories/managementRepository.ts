@@ -1,3 +1,4 @@
+import { phasedRolloutPolicyToJson, type PhasedRolloutPatch } from "../app/phasedRolloutPolicy";
 import type { Pool, PoolClient, QueryConfig } from "pg";
 
 import type {
@@ -187,6 +188,7 @@ export type UpdateAppResult =
 export interface UpdateDeploymentInput {
   /** False refuses a rename of a protected deployment, checked on the locked row. */
   allowProtected: boolean;
+  phasedRollout?: PhasedRolloutPatch;
   autoDisable?: AutoDisablePolicyPatch;
   name?: string;
   protected?: boolean;
@@ -917,6 +919,7 @@ export function createPostgresManagementRepository(
               SET
                 name = $2,
                 auto_disable = $3::jsonb,
+                phased_rollout = $8::jsonb,
                 require_promotion = COALESCE($4, require_promotion),
                 require_service_account = COALESCE($5, require_service_account),
                 protected = COALESCE($7, protected),
@@ -932,6 +935,7 @@ export function createPostgresManagementRepository(
               input.requireServiceAccount ?? null,
               input.updatedAt,
               input.protected ?? null,
+              JSON.stringify(phasedRolloutPolicyToJson({ ...beforeDeployment.phasedRollout, ...input.phasedRollout })),
             ],
           );
 
@@ -1383,13 +1387,8 @@ async function loadDeploymentDeleteStaticState(
 }
 
 /**
- * Waits out a metric fold in progress and holds the next one off until this
- * transaction ends. Taken before the deployment or app row lock by anything
- * that then deletes or rewrites metric rows. A fold deletes a day's raw rows
- * while holding the watermark and then needs a key-share lock on each
- * deployment it writes aggregates for, so locking the deployment first and
- * deleting its rows second deadlocks with it. Rewriting raw rows a fold is
- * deleting can also deadlock on the row locks alone, taken in another order.
+ * Wait for the fold before locking deployments. A fold deletes raw events before acquiring
+ * deployment locks, so reversing this order can deadlock.
  */
 async function waitForMetricFold(client: Queryable): Promise<void> {
   await client.query(

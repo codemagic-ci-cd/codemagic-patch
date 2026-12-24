@@ -1,7 +1,3 @@
-// Zero-apps panel: welcome copy, Create app, CLI note, and a docs-style
-// framework picker for the setup-skill paste-to-agent prompt. Left-aligned
-// (not the centered EmptyState chrome) so it reads as page content.
-
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 
 import {

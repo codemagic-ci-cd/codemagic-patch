@@ -1,20 +1,4 @@
-/**
- * What a backup on *this* deployment actually contains, in plain words.
- *
- * The wizard installs bundled database and storage, but `backup`, `upgrade`,
- * and `restore` are offered to any server — including the advanced direct
- * `install.sh` deployments on an external database or S3/GCS storage, which is
- * exactly who this command family is most valuable to. `backup.sh` excludes
- * those components by design and `restore.sh` skips restoring them, so a fixed
- * "the database, uploaded release files, and the settings file" would be a
- * false claim of a complete disaster-recovery snapshot on those deployments.
- *
- * The answer is copy and gating in the CLI only — no script change, and no
- * early rejection: refusing external modes outright would take the tooling
- * away from the deployments that need it most. What the user gets instead is
- * the missing half named, with the provider's own tooling, **before** the
- * confirmation rather than in raw script output after the work starts.
- */
+/** Backup contents depend on which services run locally on this deployment. */
 
 export type DeploymentModes = {
   databaseMode: string | null;

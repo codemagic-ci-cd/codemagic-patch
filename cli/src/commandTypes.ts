@@ -91,15 +91,15 @@ export type ReleaseCreateCommand = {
   platformSource?: PlatformSource;
   /**
    * The policy flags the caller set explicitly, used only on the artifact path to
-   * override the artifact's baked-in defaults. Absent flags fall back to those
-   * defaults rather than to the CLI's own defaults.
+   * override the artifact's defaults. An enabled deployment schedule takes
+   * precedence over the embedded percentage when the flag is absent.
    */
   policyOverrides?: Partial<UploadPolicy>;
   privateKeyPath?: string;
   projectRoot: string;
   /** `null`: cleared with an empty `--release-notes`. */
   releaseNotes?: string | null;
-  rolloutPercentage: number;
+  rolloutPercentage?: number;
   serverUrl: string;
   sourcemapPath?: string;
   /** Optional only on the artifact path, where it comes from the descriptor. */
@@ -160,7 +160,7 @@ export type ReleaseReactCommand = {
   projectRoot: string;
   /** `null`: cleared with an empty `--release-notes`. */
   releaseNotes?: string | null;
-  rolloutPercentage: number;
+  rolloutPercentage?: number;
   serverUrl: string;
   sourcemapOutputPath?: string;
   targetBinaryVersion?: string;
@@ -258,6 +258,7 @@ export type AppSettingCommand = {
 
 export type DeploymentSettingCommand = {
   /** Absent fields are omitted from the PATCH; omit all to read. */
+  phasedRollout?: Record<string, unknown>;
   autoDisable?: boolean;
   /** `null` clears the disable threshold (`--auto-disable-disable-threshold=none`). */
   autoDisableDisableThreshold?: number | null;
@@ -380,11 +381,7 @@ export type TokenRevokeCommand = {
   yes?: true;
 };
 
-/**
- * The event types this CLI version knows of, for help text only
- * (`server/specs/webhooks-tech-spec.md`). The server decides which types are
- * valid, so `--event` values are not checked against this list.
- */
+/** Help text only. The server may accept newer event types. */
 export const WEBHOOK_EVENT_TYPES = [
   "release.published",
   "release.promoted",
@@ -979,10 +976,11 @@ export type ReleasePatchCommand = {
    * Set when the command was invoked via the `release disable` / `release
    * enable` aliases so prompts and errors name what the user actually typed.
    */
-  commandLabel?: "release disable" | "release enable";
+  commandLabel?: "release disable" | "release enable" | "release pause-rollout" | "release resume-rollout";
   kind: "release-patch";
   nonInteractive?: true;
   patch: {
+    paused?: boolean;
     is_mandatory?: boolean;
     /** `null` clears the notes. */
     release_notes?: string | null;
@@ -1005,7 +1003,7 @@ export type ReleasePromoteCommand = {
   noDuplicateReleaseError: boolean;
   /** `null`: cleared with an empty `--release-notes`. */
   releaseNotes?: string | null;
-  rolloutPercentage: number;
+  rolloutPercentage?: number;
   serverUrl: string;
   sourceRelease: ReleaseSelector;
   targetBinaryVersion?: string;

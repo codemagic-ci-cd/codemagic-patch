@@ -1,31 +1,11 @@
 /**
- * The native contract for `@codemagic/capacitor-patch`.
- *
- * This mirrors the table in `specs/ARCHITECTURE.md` § 4 ("The native contract"),
- * itself derived from the `Spec` in upstream
- * `codemagic-ci-cd/codemagic-patch`'s `client/src/NativeCodemagicPatch.ts`. Native owns
- * storage, boot selection, artifact I/O, package finalisation, metrics WAL/delivery and
- * crypto resources; JS consumes only these package-scoped and lifecycle-specific
- * methods. There is deliberately no generic config, storage, path or file bridge here —
- * see `specs/adr/0001-fork-protocol-layer-propose-patch-core.md`.
- *
- * Divergence from the upstream RN client: several upstream types are widened to bare
- * `string`, and one result is a flat struct instead of a discriminated union, because
- * "RN 0.76's ObjC++ codegen rejects string-literal unions as struct fields" (verbatim
- * comment in the upstream source). Capacitor's bridge has no such constraint, so this
- * file uses proper discriminated unions throughout. The wire contract is unchanged —
- * see `specs/UPSTREAM-DIVERGENCE.md`.
- *
- * Phase 0 implements `getBootState()` on both platforms. Every other method exists here
- * as a locked type contract but rejects with `CodemagicPatchErrorCode.Unimplemented`
- * until its owning phase lands — see the `@phase` tag on each method below and
- * `specs/IMPLEMENTATION-PLAN.md`. None of this is stubbed to silently succeed: a caller
- * gets a clear rejection, never a fake result.
+ * Native owns storage, boot selection and cryptography. Capacitor supports discriminated
+ * unions without changing the wire format
+ * (specs/adr/0001-fork-protocol-layer-propose-patch-core.md).
  */
 
 import type { Plugin } from '@capacitor/core';
 
-/** Where the currently running package came from. `PROTOCOL.md` § On-Device Package Layout. */
 export type BootSource = 'embedded' | 'current' | 'pending';
 
 /** A previously attempted install that failed to reach `confirmPendingUpdate()`. */
@@ -42,25 +22,16 @@ export interface BootState {
   pendingPackageHash: string | null;
   previousPackageHash: string | null;
   failedInstall: FailedInstall | null;
-  /**
-   * Why this app's previous process ended, as an `ApplicationExitInfo` reason name.
-   * Android 11+ only; `null` everywhere else (including every iOS boot). Carried on the
-   * boot snapshot because the value is fixed for the process and every `Failed` metric
-   * payload wants it (`PROTOCOL.md` § Metric Event `Failed` Payload).
-   */
+  /** Previous process exit reason on Android 11+. Null when unavailable or on iOS. */
   androidPreviousProcessExit: string | null;
 }
 
-/** Which manifest path rule produced a result. `PROTOCOL.md` § `manifest.json` › Path Rule. */
 export type ManifestSource = 'running-package' | 'embedded-package' | 'binary-version';
 
 export interface ManifestContext {
   deploymentKey: string;
   binaryVersion: string | null;
-  /**
-   * `buildTime` from the app's `public/CodemagicPatchBuild.json`, Unix ms. Null when
-   * the record or the member is missing. `PROTOCOL.md` § Releases Older Than the Binary.
-   */
+  /** Binary build time in Unix milliseconds, or null when missing from the build record. */
   buildTime: number | null;
   runningPackageHash: string | null;
   /**
@@ -72,17 +43,11 @@ export interface ManifestContext {
   publicKeyConfigured: boolean;
 }
 
-/**
- * Result of a manifest fetch. A proper discriminated union — see the divergence note
- * above. `metaJson` may be present alongside either variant: `meta.json` is fetched in
- * parallel and is informational only (`PROTOCOL.md` § `meta.json` › Semantics), so its
- * presence or absence never changes which branch of this union is returned.
- */
+/** Metadata can arrive independently of the manifest result. */
 export type ManifestFetchResult =
   | {
       status: 'ok';
       source: ManifestSource;
-      /** Raw JSON text of `manifest.json`. Parsed by `src/protocol/manifest.ts`, not here. */
       manifestJson: string;
       metaJson: string | null;
       context: ManifestContext;
@@ -148,6 +113,9 @@ export interface InstallUpdateRequest {
 export interface SetPackageDeploymentKeyRequest {
   packageHash: string;
   deploymentKey: string;
+  /** The label and notes `deploymentKey`'s deployment gives this package. */
+  label: string;
+  releaseNotes: string | null;
 }
 
 export interface DiscardPendingUpdateRequest {
@@ -159,36 +127,19 @@ export interface JwtVerificationRequest {
   contentHash: string;
 }
 
-/**
- * Stable, machine-checkable error codes. Prefer checking `error.code` over parsing
- * `error.message` — messages may gain detail over time, codes will not change meaning.
- *
- * One taxonomy for both the plugin-boundary layer (this file, `src/web.ts`) and the
- * protocol layer (`src/protocol/*`) — see `specs/adr/0008-unified-error-taxonomy.md` for
- * why these aren't two separate error classes. The `NetworkError`-through-
- * `InvalidUpdateTarget` values are ported from upstream `client/src/types.ts`
- * verbatim (same string values); `Unimplemented`, `UnsupportedOnWeb` and
- * `ConfigurationInvalid` are specific to this plugin-boundary layer and have no
- * upstream equivalent.
- */
+/** Branch on code. Error messages may change. */
 export enum CodemagicPatchErrorCode {
-  /** The requested method's implementation has not landed yet (see the method's `@phase` tag). */
   Unimplemented = 'UNIMPLEMENTED',
-  /** Called from the web platform, where OTA updates have no meaning (see `src/web.ts`). */
   UnsupportedOnWeb = 'UNSUPPORTED_ON_WEB',
   /** A required `capacitor.config.ts` plugin option is missing or malformed (see ADR-0003). */
   ConfigurationInvalid = 'CONFIGURATION_INVALID',
-  /** Manifest fetch, or another network call in the sync pipeline, failed. */
   NetworkError = 'NETWORK_ERROR',
   /** `manifest.json` was fetched but failed schema validation (`src/protocol/parser.ts`). */
   InvalidManifest = 'INVALID_MANIFEST',
   /** A signature-enforced target's JWT did not verify against the configured public key. */
   SignatureMismatch = 'SIGNATURE_MISMATCH',
-  /** A downloaded or installed package failed a hash/integrity check. */
   IntegrityError = 'INTEGRITY_ERROR',
-  /** `downloadUpdate()` called while a download is already in flight. */
   DownloadInProgress = 'DOWNLOAD_IN_PROGRESS',
-  /** `sync()` called while a previous `sync()` call is still in flight. */
   SyncInProgress = 'SYNC_IN_PROGRESS',
   /** `installUpdate()` was called for a package with no completed download, or whose download was replaced by a later one. */
   NotDownloaded = 'NOT_DOWNLOADED',
@@ -211,63 +162,38 @@ export class CodemagicPatchError extends Error {
   }
 }
 
-/**
- * Extends Capacitor's own `Plugin` for `addListener`/`removeAllListeners` — every
- * registered Capacitor plugin gets these at runtime regardless of whether its own
- * interface declares them (verified in `ionic-team/capacitor`
- * `core/src/web-plugin.ts` and `core/src/runtime.ts`); declaring the extension here
- * just makes the type match what already works. `Phase 4`'s progress-event contract
- * (`src/protocol/downloadUpdate.ts`) is the first consumer. Mirrors upstream's own
- * `NativeCodemagicPatch.ts`, whose `Spec extends TurboModule` for the same reason.
- */
+/** Capacitor supplies the listener methods at runtime. */
 export interface CodemagicPatchPlugin extends Plugin {
-  /**
-   * @phase 0 — implemented on both platforms.
-   * Returns embedded/current/pending state plus confirmed, pending, previous and
-   * running package hashes, and the last failed install if any.
-   */
   getBootState(): Promise<BootState>;
 
   /**
-   * @phase 4 — fetches `manifest.json` (and `meta.json` in parallel) from the static
-   * delivery origin. Native performs the fetch so the configured URLs and device id
-   * never cross into JS; the returned JSON strings are parsed by `src/protocol/manifest.ts`.
-   * When `deploymentKey` is set, it replaces the configured key for the request URLs,
-   * embedded-manifest memory, `context.deploymentKey`, and rejection data.
+   * An explicit deployment key also scopes cached manifest state, the response context and
+   * any rejection.
    */
   fetchManifest(options: FetchManifestRequest): Promise<ManifestFetchResult>;
 
-  /** @phase 4 — a stable per-install identifier, used for rollout bucketing. */
+  /** Stable per installation for rollout bucketing. */
   getDeviceId(): Promise<{ deviceId: string }>;
 
-  /** @phase 3 — reads `update.json` next to `packages/{packageHash}/contents/`. */
   getPackageMetadata(options: { packageHash: string }): Promise<{ metadata: PackageMetadata | null }>;
 
-  /** @phase 5 — appends to the on-device metrics write-ahead log; delivery is native's problem. */
+  /** Native owns delivery after the event reaches the write-ahead log. */
   enqueueMetricEvent(options: { eventJson: string }): Promise<void>;
 
-  /** @phase 4 — downloads a full bundle or patch artifact by {@link UpdateArtifactType}. */
   downloadUpdate(options: DownloadUpdateRequest): Promise<void>;
 
-  /**
-   * @phase 3/4 — stages a downloaded package as pending and applies it via
-   * `WebView.setServerBasePath`. Does not persist — see
-   * `specs/adr/0004-update-application-and-boot-selection.md`.
-   */
+  /** Stage the package without switching the running WebView. */
   installUpdate(options: InstallUpdateRequest): Promise<void>;
 
   /**
-   * @phase 3 — promotes the pending package to confirmed in `state/state.json` only.
-   * Deliberately does **not** call Capacitor's own `WebView.persistServerBasePath` — see
-   * `specs/adr/0004-update-application-and-boot-selection.md`'s "Spike resolution":
-   * `state.json` is the sole source of truth for boot selection, resolved fresh by the
-   * native plugin's `load()` on every cold boot. Called at the start of `sync()`.
+   * Confirm in state.json, the source of truth on cold boot
+   * (specs/adr/0004-update-application-and-boot-selection.md).
    */
   confirmPendingUpdate(): Promise<void>;
 
   /**
-   * Updates `update.json.deployment_key` on an installed package and clears
-   * `last_active_reported_at` when a check under another deployment key finds the package current.
+   * Updates `update.json.deployment_key`, `label` and `release_notes` on an installed package and
+   * clears `last_active_reported_at` when a check under another deployment key finds the package current.
    */
   setPackageDeploymentKey(options: SetPackageDeploymentKeyRequest): Promise<void>;
 
@@ -277,18 +203,15 @@ export interface CodemagicPatchPlugin extends Plugin {
    */
   discardPendingUpdate(options: DiscardPendingUpdateRequest): Promise<void>;
 
-  /** @phase 3 — handles `target_package_hash: null` by reverting to the embedded bundle. */
+  /** Stage a return to bundled assets for a null target hash. */
   stageEmbeddedRevert(): Promise<void>;
 
-  /** @phase 3 — test-only escape hatch. Never called from application code. */
+  /** Test-only reset. */
   clearUpdatesForTests(): Promise<void>;
 
-  /**
-   * @phase 4 — the one method with no upstream RN equivalent in spirit: RN reloads the
-   * JS bundle, Capacitor reloads the WebView after `setServerBasePath`.
-   */
+  /** Reload the WebView to activate the selected package. */
   reloadBundle(): Promise<void>;
 
-  /** @phase 7 — verifies a release JWT against the configured public key, if any. */
+  /** Verify the release JWT against the configured key. */
   verifyJwtSignature(options: JwtVerificationRequest): Promise<{ valid: boolean }>;
 }

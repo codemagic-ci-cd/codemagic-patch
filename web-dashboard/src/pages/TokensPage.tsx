@@ -1,20 +1,3 @@
-// API tokens screen.
-// Account-scoped: tokens are per-user, so no team context is read. The table
-// renders the server's `maskedPrefix` VERBATIM (only the masked
-// prefix is ever shown — the `cpk_live_…` strings are placeholders,
-// not a format contract) and, per the column list, omits the
-// derived "Status" column. Create validates client-side
-// (display_name required; expires_in_days empty OR an integer 1–3650) and on
-// 201 swaps into the SHOW-ONCE secret modal: `disableEscapeClose`
-// kills Esc/overlay/X, and the single exit ("Done") stays disabled until the
-// "I've saved it" acknowledgement is checked; the copy control is the
-// auto-focused element (Modal initialFocusRef). Revoke is tier-2
-// type-to-confirm per the ConfirmDialog contract ("irreversible: … revoke
-// token"); a 404 means the token is already gone → toast + refetch
-// ("Revoke 404 if not found"). "Sign out everywhere" (revoke-all) is tier-2
-// too; it signs this browser out as well, so RequireAuth ends it on the
-// sign-in screen.
-
 import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router";
 import type { FormEvent, ReactNode } from "react";
@@ -377,10 +360,6 @@ export function TokensPage() {
   );
 }
 
-// ---------------------------------------------------------------------------
-// Create modal (request side)
-// ---------------------------------------------------------------------------
-
 interface CreateTokenModalProps {
   onClose: () => void;
   onCreated: (created: ApiTokenCreateResponse) => void;
@@ -525,10 +504,6 @@ function CreateTokenModal({ onClose, onCreated }: CreateTokenModalProps) {
   );
 }
 
-// ---------------------------------------------------------------------------
-// Show-once secret modal (reveal side)
-// ---------------------------------------------------------------------------
-
 interface TokenSecretModalProps {
   secret: ApiTokenCreateResponse;
   onDone: () => void;
@@ -623,10 +598,6 @@ function TokenSecretModal({ secret, onDone }: TokenSecretModalProps) {
     </Modal>
   );
 }
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
 
 /** Selects a node's full text content (manual-copy fallback). */
 function selectNodeContents(node: HTMLElement | null): void {

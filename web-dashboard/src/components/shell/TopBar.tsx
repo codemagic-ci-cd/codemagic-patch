@@ -1,8 +1,3 @@
-// Mobile topbar: hamburger + brand home link. Below --breakpoint-shell the
-// sidebar is hidden, so this bar keeps navigation and branding reachable.
-// Desktop chrome lives in the sidebar (including Profile); this header is
-// `hidden` above the shell breakpoint so it does not leave an empty strip.
-
 import { Link } from "react-router";
 
 import { PRODUCT_NAME } from "../../branding";

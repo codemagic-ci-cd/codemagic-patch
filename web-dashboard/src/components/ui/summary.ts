@@ -1,6 +1,3 @@
-// Mutation-summary literals (legacy `.summary` family — the UI's `--yes`
-// equivalent). Shared by ConfirmDialog's summary variant and the bespoke
-// previews in RollbackModal / RolloutModal / TeamOverviewPage.
 export const SUMMARY =
   "my-3.5 rounded-md border border-border bg-surface-2 px-4 py-1";
 

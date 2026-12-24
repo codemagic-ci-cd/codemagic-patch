@@ -256,13 +256,7 @@ function isStorable(value: unknown): boolean {
 }
 
 /**
- * Decodes `attributes.payload` (PROTOCOL.md §Metric Event `Failed` Payload).
- *
- * Every rejection path returns null rather than a validation problem: the
- * payload is best-effort detail, and dropping a `Failed` event because its
- * detail blob was malformed would lose the count that actually matters. The
- * raw string stays in `attributes` regardless, so an undecodable payload is
- * still recoverable from the stored row.
+ * Treat malformed details as absent. Losing a diagnostic must not drop the failure itself.
  */
 export function decodeFailurePayload(
   attributes: Record<string, unknown> | null,
@@ -558,10 +552,8 @@ export function extractAcknowledgeableEventId(body: unknown): string | null {
 }
 
 /**
- * SDK releases before the Ready/Applied rename (0.4.x and earlier) still emit
- * `Installed` and `Success`. Ingest stores them under the new names so a server
- * upgrade does not drop metrics from apps already in the field (PROTOCOL.md
- * §Metric Lifecycle Names). Remove the aliases once those SDKs are unsupported.
+ * SDKs through 0.4.x send Installed and Success. Keep these aliases until those versions are
+ * unsupported.
  */
 function resolveMetricEventName(
   value: unknown,

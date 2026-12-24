@@ -1,20 +1,11 @@
-// BuildMetadataV1 (specs/build-metadata.md §3): the record the React Native
-// writer emits and its deterministic serialization. Pure functions; nothing
-// here touches the file system.
-//
-// The writer does not carry a copy of the parser. Its inputs are valid by
-// construction (the calculator checks the digest, embeddedTree.ts builds the
-// list), and test/build-tools/buildMetadata.test.ts runs what it writes
-// through the shared parser.
-
 export const BUILD_METADATA_FILE_NAME = "CodemagicPatchBuild.json";
 export const BUILD_METADATA_SCHEMA_VERSION = 1;
-/** The last instant an ECMAScript date can hold (§3.1 rule 6). */
+/** Maximum timestamp supported by JavaScript Date. */
 export const BUILD_METADATA_MAX_BUILD_TIME = 8_640_000_000_000_000;
 
 export type BuildMetadataV1 = {
   schemaVersion: 1;
-  /** Unix milliseconds when the writer last wrote the record (§5.1 rule 3). */
+  /** Unix milliseconds at the last write. */
   buildTime: number;
   fingerprint: string | null;
   engine: string | null;
@@ -24,10 +15,9 @@ export type BuildMetadataV1 = {
 
 export type ReactNativePlatform = "ios" | "android";
 
-/** The fixed React Native layouts of spec §4.2, relative to the payload root. */
+/** Payload paths are relative to the React Native bundle root. */
 export type ReactNativeLayout = {
   platform: ReactNativePlatform;
-  /** The only supported bundle file name (§4.2 rule 3). */
   bundleFileName: string;
   /** Directory whose regular files join the tree, or null when none does. */
   assetsDirectory: string | null;
@@ -43,10 +33,7 @@ export type EmbeddedPair = {
   embeddedFiles: string[];
 };
 
-/**
- * The React Native writer's record. `embedded` is null only for an
- * intentionally Metro-served development build (spec §5.2).
- */
+/** Only development builds served by Metro can omit the embedded bundle. */
 export function buildReactNativeRecord(input: {
   buildTime: number;
   fingerprint: string;

@@ -1,11 +1,3 @@
-// Worker-job status badge (release detail header / activity + release rows).
-// Visual contract: the `.status` pill with the job palette —
-// `st-queued`/`st-running live`/`st-succeeded`/`st-failed`/`st-dead`, ported
-// to the statusPill utility literals. Distinct from StatusChip by convention:
-// lowercase verbatim labels (`dead_letter`, not "Dead letter") plus the
-// job-only queued/dead-letter colors; a visually hidden "job" prefix keeps the
-// distinction for screen readers too.
-
 import { clsx } from "clsx";
 
 import type { ReleaseJobStatus } from "../../model/release";

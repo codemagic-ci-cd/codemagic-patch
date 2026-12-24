@@ -1,6 +1,3 @@
-// Wire-shape DTOs derived from server/src/domain/types.ts @ 25b9477
-// Server `Date` fields serialize to ISO strings on the wire.
-
 export type ReleaseStatus =
   | "uploaded"
   | "processing"
@@ -33,6 +30,14 @@ export interface ReleaseTarget {
 }
 
 export interface Release {
+  phasedRollout?: {
+    state: "waiting" | "advancing" | "blocked" | "paused" | "completed" | "not_eligible";
+    blockers: string[];
+    next_percentage: number | null;
+    next_step_earliest_at: string | null;
+    paused_at: string | null;
+    health: { rate: number; reports: number } | null;
+  } | null;
   id: string;
   teamId: string;
   appId: string;

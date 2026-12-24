@@ -91,8 +91,7 @@ For React Native apps it also shows each version's fingerprint and engine, and
 the command builder writes `cmpatch binary register`; for Capacitor apps it
 shows no fingerprint, a version only named by releases reads "not registered",
 and the command builder writes `cmpatch-capacitor binary register`. The list
-refreshes when you return to the browser tab, or from the card's refresh
-button.
+refreshes when you return to the browser tab.
 
 ## Step 2b — Upload from the CLI
 

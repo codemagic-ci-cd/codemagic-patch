@@ -1,16 +1,4 @@
-/**
- * `cmpatch selfhost local-eval [up|down|status]` — the evaluation stack on
- * this machine, for trying the product. Not a deployment: sign-in is
- * disabled and every port binds to localhost.
- *
- * A thin wrapper, like its ssh siblings: the bring-up is
- * `scripts/local-eval/up.sh`, unchanged, run from a checkout the CLI keeps
- * for a user who installed it from npm and has no clone. What the CLI adds
- * is everything around the script that a first run tripped over — Docker
- * not installed or not started, a port held by another dev server — and the
- * two things the script's own banner could only tell the user to do by hand:
- * pointing `cmpatch` at the stack and opening the dashboard.
- */
+/** Local evaluation disables real sign-in and is only safe on this machine. */
 
 import { join } from "node:path";
 
@@ -109,10 +97,6 @@ function takeVerb(parsed: ParsedArgs): Verb {
 function isVerb(value: string): value is Verb {
   return (VERBS as readonly string[]).includes(value);
 }
-
-// ---------------------------------------------------------------------------
-// up
-// ---------------------------------------------------------------------------
 
 async function runUp(deps: CommandDeps, parsed: ParsedArgs): Promise<string> {
   const startedAt = deps.now();
@@ -246,14 +230,8 @@ export function formatElapsed(ms: number): string {
 }
 
 /**
- * The dashboard, offered — with what to do on it said first, because the
- * user who says yes is looking at the browser from then on, not at the
- * banner that prints here afterwards. The sign-in itself stays with the
- * user: that flow is part of what is being evaluated.
- *
- * Not offered over SSH. Every port the stack publishes is bound on the
- * machine this runs on, so a browser opened from here would reach the wrong
- * localhost; the printed address, and how to forward it, is the whole answer.
+ * Explain sign-in before the browser takes focus. Over SSH, the browser's localhost would
+ * point to the wrong machine.
  */
 async function offerDashboard(deps: CommandDeps, parsed: ParsedArgs): Promise<void> {
   if (!canAsk(deps, parsed)) {
@@ -287,13 +265,8 @@ export function isSshSession(env: Record<string, string | undefined>): boolean {
 }
 
 /**
- * What the user needs right after the stack is up, and nothing else: where
- * it is, how to run the guided demo, how to sign in separately, and how to
- * stop it. The demo handles sign-in and uses the evaluation checkout.
- * Everything else up.sh's banner prints — Silo, the seeded token, the
- * sample release command — is reference material, and `status` is where it
- * lives. The spinner has already said the stack is ready, so there is no
- * title.
+ * Keep the setup summary brief. The seeded token and sample commands remain available in
+ * `status`.
  */
 export function renderBanner(input: { defaulted: boolean }): string {
   const serverNote = input.defaulted
@@ -314,10 +287,6 @@ export function renderBanner(input: { defaulted: boolean }): string {
     "Evaluation only — no authentication, localhost only.",
   ].join("\n");
 }
-
-// ---------------------------------------------------------------------------
-// down
-// ---------------------------------------------------------------------------
 
 async function runDown(deps: CommandDeps, parsed: ParsedArgs): Promise<string> {
   const checkout = resolveCheckout(deps, parsed);
@@ -393,10 +362,6 @@ async function confirmDeleteData(
     })) ?? false
   );
 }
-
-// ---------------------------------------------------------------------------
-// status
-// ---------------------------------------------------------------------------
 
 /**
  * The reference view: everything the ready banner leaves out. This is the

@@ -1,11 +1,3 @@
-/**
- * Answers, from flags and the environment.
- *
- * The non-interactive half of the wizard: what a flags-only run reads, what it
- * refuses to run without, and the mirror of each of those the interactive path
- * consults before it decides to ask.
- */
-
 import { SELFHOST_DOCS_URL } from "../../branding";
 import { checkAccessKeyId } from "../../providers/cloudfront";
 import { findZoneApex } from "../../selfhostDns";
@@ -33,18 +25,8 @@ import {
 import { UsageError, type CommandDeps } from "../shared";
 
 /**
- * One answer a run was handed without being asked, and which of the two ways it
- * arrived.
- *
- * The flag wins over the variable, as it does everywhere in this command. The
- * value is returned exactly as it was given — an empty one included — because
- * what an empty answer means is the call site's to decide: a missing secret is
- * "not supplied", while an empty `--cloudflare-api-token` is still a token this
- * run must not re-ask for.
- *
- * `origin` exists so the sites that used to re-derive it — to name the flag or
- * the variable in an error, or to decide whether a value can be asked for again
- * — read it off the same lookup instead.
+ * Preserve the answer source so validation errors can identify the flag or environment
+ * variable.
  */
 export function supplied(
   deps: CommandDeps,
@@ -87,10 +69,6 @@ export function deliveryFlagsComplete(
   return supplied(deps, parsed, { flag: "--cloudfront-distribution-id", env: "CLOUDFRONT_DISTRIBUTION_ID" })?.value !== undefined;
 }
 
-// ---------------------------------------------------------------------------
-// Answers, from flags and the environment
-// ---------------------------------------------------------------------------
-
 export async function readInstallAnswers(
   deps: CommandDeps,
   parsed: ParsedArgs,
@@ -125,17 +103,7 @@ export async function readInstallAnswers(
     storageDomain,
   };
 }
-/**
- * The download-domain default, with the zone apex resolved first.
- *
- * `deriveStorageDomain` needs to know whether the server domain IS the apex
- * (suggest `storage.` under it) or sits below one (suggest the hyphenated
- * sibling — see its comment for why nesting breaks Cloudflare's Universal SSL
- * wildcard). The SOA walk is the same one the DNS step runs later, just moved
- * before the download-domain prompt; when it cannot answer (port 53 blocked),
- * `findZoneApex` returns null and the derivation falls back to the dot form,
- * the direction that can never fabricate a domain the user does not own.
- */
+/** Resolve the zone apex before suggesting a sibling hostname. */
 export async function suggestStorageDomain(
   deps: CommandDeps,
   apiDomain: string,
@@ -304,23 +272,7 @@ function secret(
 const ACCESS_KEY_ID_FLAG = "--cloudfront-access-key-id";
 const ACCESS_KEY_ID_VARIABLE = "CLOUDFRONT_ACCESS_KEY_ID";
 
-/**
- * The access key ID supplied without a prompt, held to the same check the
- * typed answer gets.
- *
- * The shape checks exist to catch a wrong CloudFront value before the
- * ~20-minute build, and every one of them used to be skipped by exactly the
- * runs that cannot recover interactively: a scripted or CI install passing
- * `--cloudfront-access-key-id`, and a shell exporting
- * `CLOUDFRONT_ACCESS_KEY_ID` from an SSO session — which hands out precisely
- * the temporary `ASIA` key nothing in this deployment can use. Those runs got
- * no diagnosis at all, only `verify_cloudfront` failing at the end.
- *
- * It stays a rejection rather than a warning, and rather than a fallback to
- * the prompt: a non-interactive run has no prompt to fall back to, and the
- * escape for a legitimate-but-unusual key is to correct the value that was
- * passed — which is why the error names the flag or the variable it came from.
- */
+/** Validate supplied keys as strictly as prompted ones before provisioning CloudFront. */
 export function suppliedAccessKeyId(
   deps: CommandDeps,
   parsed: ParsedArgs,

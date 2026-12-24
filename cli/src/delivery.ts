@@ -1,7 +1,4 @@
-// Shared helpers for talking to the public delivery origin (the CDN / object
-// storage that serves manifests and bundle artifacts). These are unauthenticated
-// reads against `CodemagicPatchDownloadBaseUrl`-style origins, used by `doctor`'s
-// download preflight and by base-bytecode acquisition.
+// Delivery reads must work without credentials, just as they do on devices.
 
 export type DeliveryJsonResponse = {
   body: unknown;
@@ -11,17 +8,7 @@ export type DeliveryJsonResponse = {
   url: string;
 };
 
-/**
- * Join `pathSegments` onto a delivery base URL. Segments are joined RAW (not
- * percent-encoded) to match how the native SDKs and the server build and serve
- * these keys — they interpolate the deployment key, binary version, and package
- * hash directly. Those segments are restricted to path-safe characters by the
- * server, and crucially `+` (legal in a binary version) must survive verbatim:
- * `encodeURIComponent` would turn it into `%2B` and 404 against the real object.
- * `new URL` still percent-encodes any genuinely-unsafe character during
- * serialization. The static-delivery key layout joins segments such as
- * `[deploymentKey, binaryVersion, "manifest.json"]` verbatim.
- */
+/** Keep path segments raw to match native SDK and server delivery paths. */
 export function buildDownloadUrl(
   downloadBaseUrl: string,
   pathSegments: string[],

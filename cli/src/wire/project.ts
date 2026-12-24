@@ -1,8 +1,3 @@
-// What `cmpatch wire` learns about a project before it plans anything: how
-// packages are installed, whether Expo generates the native projects, which
-// native directories exist, and whether the Patch SDK is already there.
-// Read-only, and every answer here is what the plan preview shows.
-
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 

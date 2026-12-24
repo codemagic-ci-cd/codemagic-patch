@@ -1,14 +1,5 @@
 /**
- * The DNS half of the install wizard.
- *
- * Two things make this more than a lookup. The wait is against the zone's
- * **authoritative** nameservers rather than the system resolver, because a
- * resolver that has just answered NXDOMAIN caches that answer for the zone's
- * negative TTL — often an hour — and a user who adds the record while the
- * wizard waits would otherwise sit through it. And a lookup that does not
- * return the expected address is never reported as "verification failed":
- * there are three distinct causes, each with a different fix, and naming the
- * wrong one sends the user to change something that was already right.
+ * Query authoritative nameservers to avoid waiting for cached negative responses to expire.
  */
 
 import { Resolver } from "node:dns/promises";
@@ -16,14 +7,8 @@ import { Resolver } from "node:dns/promises";
 export type DnsClient = {
   resolveTxt?: (hostname: string) => Promise<string[]>;
   /**
-   * A records for `hostname`, resolved through `servers` when given.
-   *
-   * Two kinds of nothing, told apart on purpose: a name that answers nothing
-   * (no record, NXDOMAIN) resolves to `[]`, while a resolver that could not be
-   * asked at all — a timeout, a refused connection, SERVFAIL — rejects. The
-   * waits fall back to the system resolver on the second and must not on the
-   * first; an empty array for both would read every network that blocks port
-   * 53 as "the record is not there yet", for the whole wait.
+   * Return [] for a missing record and reject on resolver failure. Only the latter warrants
+   * falling back to the system resolver.
    */
   resolveA: (
     hostname: string,
@@ -73,10 +58,6 @@ export async function findZoneApex(
   return null;
 }
 
-// ---------------------------------------------------------------------------
-// Provider detection
-// ---------------------------------------------------------------------------
-
 export type DnsProvider = {
   /** Where the user goes to add the record. */
   consoleUrl: string;
@@ -84,14 +65,8 @@ export type DnsProvider = {
 };
 
 /**
- * Nameserver pattern → the console the records are added in.
- *
- * Detection exists to replace "add these records at your DNS provider" with
- * "add these records in Cloudflare, under DNS > Records". Patterns rather than
- * suffixes because the identifying token is not always at the end: Route 53
- * hands out `ns-1234.awsdns-56.org`, `.co.uk`, `.net`, and `.com` — four
- * different suffixes around one label. An unrecognised nameserver is not a
- * failure; the copy falls back to naming what was found.
+ * Match provider labels because a single provider can use several suffixes, as Route 53
+ * does.
  */
 const PROVIDER_BY_NAMESERVER: ReadonlyArray<[RegExp, DnsProvider]> = [
   [
@@ -188,10 +163,6 @@ export function detectDnsProvider(
   return null;
 }
 
-// ---------------------------------------------------------------------------
-// Cloudflare's published edge ranges
-// ---------------------------------------------------------------------------
-
 /**
  * https://www.cloudflare.com/ips-v4, as of this writing.
  *
@@ -263,10 +234,6 @@ function ipv4ToNumber(address: string): number | null {
   return value;
 }
 
-// ---------------------------------------------------------------------------
-// What a lookup means
-// ---------------------------------------------------------------------------
-
 export type RecordDiagnosis =
   /** The address is there. */
   | { kind: "match" }
@@ -297,10 +264,6 @@ export function diagnoseRecord(input: {
     ? { found: [...input.found], kind: "cloudflare-proxied" }
     : { found: [...input.found], kind: "different" };
 }
-
-// ---------------------------------------------------------------------------
-// The wait
-// ---------------------------------------------------------------------------
 
 export type DnsWaitOutcome =
   | { kind: "abandoned" }
@@ -337,17 +300,7 @@ export type DnsWaitInput = {
 export const DEFAULT_POLL_INTERVAL_MILLISECONDS = 10_000;
 export const DEFAULT_POLL_TIMEOUT_MILLISECONDS = 30 * 60 * 1_000;
 
-/**
- * Polls until the hostname resolves to the server's address — or, when the
- * caller passes its own `isReady`, until the diagnosis it is waiting for.
- *
- * Queried against the zone's own nameservers wherever they can be found, so a
- * record added thirty seconds ago is seen thirty seconds later instead of
- * after the resolver's negative-cache TTL expires. When the authoritative
- * servers cannot be reached (a split-horizon network, egress rules on port
- * 53), it falls back to the system resolver and the caller says so — an honest
- * slower answer beats a wait that never completes.
- */
+/** Allow callers to wait for proxy activation as well as direct address resolution. */
 export async function waitForDnsRecord(
   input: DnsWaitInput,
 ): Promise<DnsWaitOutcome> {
@@ -476,12 +429,8 @@ export async function lookupAuthoritative(
 }
 
 /**
- * CNAME targets from the zone's own nameservers, falling back to the system
- * resolver — `lookupAuthoritative` for the query the ACM validation record
- * answers. Authoritative routing matters even more here than for the A wait:
- * the poll starts before the record exists, so the system resolver's first
- * answer is an NXDOMAIN it then caches for the zone's negative TTL, and every
- * later attempt would re-read that cache instead of seeing the live record.
+ * Query authoritative servers first. A local resolver may cache the initial NXDOMAIN past
+ * the point when the validation record appears.
  */
 export async function lookupAuthoritativeCname(
   client: DnsClient,
@@ -507,10 +456,6 @@ export async function lookupAuthoritativeCname(
     return [];
   }
 }
-
-// ---------------------------------------------------------------------------
-// The ACM validation record
-// ---------------------------------------------------------------------------
 
 export type CnameDiagnosis =
   /** The record is there and points where AWS asked. */
@@ -559,23 +504,7 @@ export type CnameWaitOutcome =
   | { kind: "ready" }
   | { kind: "timed-out"; last: CnameDiagnosis };
 
-/**
- * Polls until the ACM validation record is live.
- *
- * A CNAME lookup, necessarily: the record is a CNAME to a name with no A
- * records behind it, so an address lookup answers empty for a correctly-added
- * record and could never tell a missing record from a present one. The doubled
- * name is checked on every attempt rather than once, because the mistake is
- * usually made *during* the wait — the user is adding the record while this
- * runs.
- *
- * Queried against the zone's own nameservers, exactly like the A-record wait
- * and for a sharper version of its reason: this poll *always* starts before
- * the record exists, so the system resolver's first answer is a negative-cache
- * entry that would keep reporting "missing" for a live record until the
- * negative TTL expires. The validation name lives in the user's domain zone,
- * so its doubled sibling is asked through the same authority.
- */
+/** ACM validation targets may have no address records. Query the CNAME directly. */
 export async function waitForCnameRecord(input: {
   client: DnsClient;
   /** The name a zone-appending console would have produced, if any. */

@@ -1,8 +1,3 @@
-// `cmpatch server status`: the server's own view of what it sits on — its
-// database, object storage, disk, download origin and version — as reported by
-// `GET /v1/server/status`, the route behind the dashboard's Status page.
-// `cmpatch doctor` answers a different question: what this machine can reach.
-
 import type { ServerStatusCommand } from "../commandTypes";
 import { authenticatedRequest } from "../authenticatedRequest";
 import { formatBytes, isRecord } from "../output";

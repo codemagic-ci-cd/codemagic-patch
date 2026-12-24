@@ -63,10 +63,8 @@ backup_manifest_value() {
   printf '%s' "${line#*=}"
 }
 
-# CMP-60: the manifest decides which artifacts this backup must contain and
-# which components the restore touches. Backups without one predate the mode
-# split and are bundled(x)bundled by construction. Unrecognized values fail
-# hard — guessing a mode here would wipe or skip the wrong component.
+# Backups without a manifest predate external services and bundle both components. Never
+# guess an unknown mode during restore.
 BACKUP_DB_MODE=bundled
 BACKUP_STORAGE_MODE=bundled
 if [ -f "$BACKUP_MANIFEST_FILE" ]; then
@@ -86,13 +84,7 @@ case "$BACKUP_STORAGE_MODE" in
   *) fail_selfhost "${BACKUP_MANIFEST_FILE} records storage_mode=${BACKUP_STORAGE_MODE}, which this restore.sh does not recognize (allowed values: bundled, s3, gcs). The backup may come from a newer release — run its matching restore.sh — or the manifest was edited; fix it before restoring." ;;
 esac
 
-# Cross-check the manifest against the backup's OWN env file before trusting
-# it. backup.sh derives the manifest from that env, so a disagreement means the
-# backup was edited or hand-assembled — and on a fresh host, where there is no
-# current deployment to compare against, a manifest claiming external modes
-# would otherwise waive the dump/archive requirements while the backup's env
-# assembles a bundled stack: an empty deployment reported as a successful
-# restore.
+# Verify modes against the backup's own env file before trusting its manifest.
 BACKUP_ENV_DB_MODE="$(SELFHOST_ENV_FILE="${BACKUP_DIR}/env.selfhost" selfhost_mode_from_env_file SELFHOST_DATABASE_MODE)"
 BACKUP_ENV_STORAGE_MODE="$(SELFHOST_ENV_FILE="${BACKUP_DIR}/env.selfhost" selfhost_mode_from_env_file SELFHOST_STORAGE_MODE)"
 if [ "${BACKUP_ENV_DB_MODE:-bundled}" != "$BACKUP_DB_MODE" ]; then
@@ -120,23 +112,14 @@ if [ "$BACKUP_STORAGE_MODE" = "bundled" ]; then
     fail_selfhost "missing ${BACKUP_DIR}/minio-codemagic-patch.tar.gz"
   fi
 fi
-# A gcs deployment cannot boot without the service-account key the storage
-# overlay mounts. The key may come from the backup OR already sit at the host
-# path (backup.sh refuses to produce a keyless gcs backup, but backups from
-# before that guard exist, and operators legitimately keep the key out of
-# off-site backups) — only when NEITHER exists is the restore unbootable.
+# The GCS overlay mounts the service account key directly. A missing key prevents startup.
 if [ "$BACKUP_STORAGE_MODE" = "gcs" ] &&
   [ ! -f "${BACKUP_DIR}/gcs-service-account.json" ] &&
   [ ! -f "$SELFHOST_GCS_KEY_FILE" ]; then
   fail_selfhost "this backup records storage_mode=gcs but contains no gcs-service-account.json, and none exists at ${SELFHOST_GCS_KEY_FILE} — the restored stack cannot boot without the service-account key. Use a backup that contains it, or place the key at ${SELFHOST_GCS_KEY_FILE} yourself, then rerun."
 fi
 
-# CMP-60: refuse a cross-mode restore before ANY action — including the safety
-# backup and the --restore-env env install — so no flag can bypass it.
-# Switching a deployment between bundled and external database/storage is a
-# manual data migration these scripts do not perform. On a fresh host (no env
-# file) there is nothing to compare: the backup's env gets installed, and the
-# cross-check above has verified it agrees with the manifest.
+# Refuse cross-mode restores before the safety backup or any configuration changes.
 CURRENT_DB_MODE="$(selfhost_mode_from_env_file SELFHOST_DATABASE_MODE)"
 CURRENT_DB_MODE="${CURRENT_DB_MODE:-bundled}"
 CURRENT_STORAGE_MODE="$(selfhost_mode_from_env_file SELFHOST_STORAGE_MODE)"
@@ -196,11 +179,7 @@ fi
 postgres_volume="${SELFHOST_PROJECT_NAME}_postgres-selfhost-data"
 minio_volume="${SELFHOST_PROJECT_NAME}_minio-selfhost-data"
 
-# Reinstall a MISSING gcs key before the safety backup: backup.sh (invoked for
-# the safety backup below) refuses to run a gcs-mode backup without the key,
-# so a lost key would otherwise deadlock the exact restore that is meant to
-# bring it back. The --restore-env overwrite of an existing key stays below,
-# after the safety backup has captured the current one.
+# A missing GCS key also prevents the safety backup from starting.
 if [ -f "${BACKUP_DIR}/gcs-service-account.json" ] && [ ! -f "$SELFHOST_GCS_KEY_FILE" ]; then
   if [ -d "$SELFHOST_GCS_KEY_FILE" ]; then
     # A compose up that ran while the key was missing leaves an empty
@@ -214,19 +193,8 @@ if [ -f "${BACKUP_DIR}/gcs-service-account.json" ] && [ ! -f "$SELFHOST_GCS_KEY_
   log_selfhost "restored missing ${SELFHOST_GCS_KEY_FILE} from the backup (required before the safety backup can run in gcs mode)"
 fi
 
-# US28: back up the current data before the destructive replacement. Run this
-# with the CURRENT env (before any --restore-env overwrite below), so a failed
-# restore can be rolled back. Keyed on the env file, not on the bundled data
-# volumes: backup.sh is mode-aware and dumps only what is bundled, and even an
-# external-mode deployment has an env + override worth a safety copy.
-#
-# The bundled components keep their "only when there is existing data to lose"
-# guard, though: with bundled modes but NONE of their volumes present (a fresh
-# host with a restored env file, or after a documented reset) the safety
-# backup would first CREATE fresh empty volumes — and a fresh MinIO brought up
-# without minio-init has no bucket, so the nested backup.sh would fail the
-# whole restore. external(x)external has no bundled volumes by design; its
-# config-only safety backup (the --restore-env rollback path) still runs.
+# Use the current deployment's settings for the safety backup. On fresh hosts, avoid
+# starting empty bundled volumes just to back them up.
 SAFETY_HAS_BUNDLED_COMPONENT=0
 SAFETY_HAS_BUNDLED_DATA=0
 if [ "$CURRENT_DB_MODE" = "bundled" ]; then
@@ -345,11 +313,7 @@ cleanup() {
   CLEANUP_DONE=1
 
   rm -rf "${restore_tmp:-}"
-  # After the destructive step any failure leaves the stack mid-restore; point
-  # the operator at the safety backup so they can roll back. --restore-env is
-  # required so the safety backup's original env is restored too (this run may
-  # have replaced .env.selfhost via --restore-env); --skip-safety-backup avoids
-  # re-backing-up the broken intermediate state, which could block recovery.
+  # Once replacement starts, recovery may require the safety backup.
   if [ "$exit_code" -ne 0 ] && [ "$RESTORE_COMPLETE" -ne 1 ] && [ -n "$SAFETY_BACKUP_DIR" ]; then
     warn_selfhost "restore did not complete. Roll back to the previous state with: scripts/selfhost/restore.sh --restore-env --skip-safety-backup ${SAFETY_BACKUP_DIR}"
   fi
@@ -390,11 +354,8 @@ fi
 
 if [ "$BACKUP_DB_MODE" = "bundled" ]; then
   log_selfhost "restoring PostgreSQL"
-  # pg_restore --clean --if-exists routinely reports ignorable errors (it issues
-  # DROPs for objects that never existed in the freshly wiped database) and exits
-  # non-zero. Under set -e that benign status would abort the script with the
-  # volumes already wiped and the database half-loaded. Capture the status and
-  # verify the actual result below instead of trusting the exit code.
+  # pg_restore --clean can fail on missing objects in a fresh database. Verify the restored
+  # state before treating its exit status as fatal.
   set +e
   compose_selfhost exec -T postgres \
     pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --clean --if-exists \

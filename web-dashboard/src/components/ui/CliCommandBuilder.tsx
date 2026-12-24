@@ -1,10 +1,3 @@
-// Interactive CLI command builder, rendered inside the New release modal. App
-// and deployment come from the caller; the user picks the options. Bare form
-// only — the modal supplies title and chrome. One component serves both CLIs:
-// everything but the command itself and one field is shared, and the two
-// frameworks differ in what the release IS — a platform's JS bundle for React
-// Native, a directory of built web assets for Capacitor.
-
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { buildCapacitorReleaseCommand } from "../../cli/buildCapacitorReleaseCommand";
@@ -95,6 +88,7 @@ function requiredInputState(value: string): string {
 }
 
 export interface CliCommandBuilderProps {
+  phasedStart?: number;
   framework: CliBuilderFramework;
   serverUrl: string;
   appName: string;
@@ -107,6 +101,7 @@ export interface CliCommandBuilderProps {
 }
 
 export function CliCommandBuilder({
+  phasedStart,
   framework,
   serverUrl,
   appName,
@@ -122,7 +117,7 @@ export function CliCommandBuilder({
     suggestedTargetBinaryVersion,
   );
   const [releaseNotes, setReleaseNotes] = useState("");
-  const [rolloutPercentage, setRolloutPercentage] = useState("100");
+  const [rolloutPercentage, setRolloutPercentage] = useState(String(phasedStart ?? 100));
   const [mandatory, setMandatory] = useState(false);
   const [disabled, setDisabled] = useState(false);
   const [dryRun, setDryRun] = useState(false);
@@ -140,11 +135,11 @@ export function CliCommandBuilder({
     setTargetBinaryVersion(suggestedTargetBinaryVersion);
   }
 
-  const parsedRollout = Number.parseInt(rolloutPercentage, 10);
+  const parsedRollout = Number(rolloutPercentage);
   const rollout =
-    Number.isFinite(parsedRollout) && parsedRollout >= 1 && parsedRollout <= 100
+    Number.isInteger(parsedRollout) && parsedRollout >= 1 && parsedRollout <= 100
       ? parsedRollout
-      : 100;
+      : phasedStart ?? 100;
 
   const command = useMemo(() => {
     const shared = {
@@ -153,7 +148,7 @@ export function CliCommandBuilder({
       deploymentName,
       targetBinaryVersion,
       releaseNotes,
-      rolloutPercentage: rollout,
+      rolloutPercentage: rollout === 100 && !phasedStart ? undefined : rollout,
       mandatory,
       disabled,
       dryRun,
@@ -173,6 +168,7 @@ export function CliCommandBuilder({
     targetBinaryVersion,
     releaseNotes,
     rollout,
+    phasedStart,
     mandatory,
     disabled,
     dryRun,
@@ -269,6 +265,9 @@ export function CliCommandBuilder({
             />
           </div>
         </label>
+        {phasedStart && rollout < 100 ? (
+          <span className="max-w-44 text-xs text-fg-3">Phased rollout increases this percentage automatically while healthy.</span>
+        ) : null}
 
         <label className={`${BUILDER_FIELD} w-[7.5rem] shrink-0`}>
           <span className={BUILDER_LABEL}>Target version</span>

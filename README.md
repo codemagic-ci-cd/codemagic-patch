@@ -2,7 +2,7 @@
 
 [![Discord](https://img.shields.io/discord/1131597315707261018?logo=discord&label=Discord)](https://codemagic.io/discord/) &nbsp; [![react-native-patch on npm](https://img.shields.io/npm/v/@codemagic/react-native-patch?label=react-native-patch)](https://www.npmjs.com/package/@codemagic/react-native-patch) &nbsp; [![capacitor-patch on npm](https://img.shields.io/npm/v/@codemagic/capacitor-patch?label=capacitor-patch)](https://www.npmjs.com/package/@codemagic/capacitor-patch) &nbsp; [![npm downloads](https://img.shields.io/npm/dm/@codemagic/react-native-patch)](https://www.npmjs.com/package/@codemagic/react-native-patch) &nbsp; [![GitHub Stars](https://img.shields.io/github/stars/codemagic-ci-cd/codemagic-patch)](https://github.com/codemagic-ci-cd/codemagic-patch) &nbsp; [![Follow @codemagicio](https://img.shields.io/twitter/follow/codemagicio?style=social)](https://x.com/codemagicio) &nbsp; [![LinkedIn](https://img.shields.io/badge/Follow%20on%20LinkedIn-0A66C2?logo=linkedin&logoColor=white)](https://www.linkedin.com/company/16170400)
 
-Codemagic Patch is a **self-hosted over-the-air (OTA) update service for React Native and Capacitor apps**. Ship JavaScript and web-asset changes straight to installed apps, with no app-store review for changes that live outside the native binary. It is a self-hosted alternative to CodePush, Expo Updates, and Appflow Live Updates.
+Codemagic Patch is an **over-the-air (OTA) update service for React Native and Capacitor apps**. Ship JavaScript and web-asset changes straight to installed apps, with no app-store review for changes that live outside the native binary. Use Codemagic-hosted Patch, or run the server yourself. It is an alternative to CodePush, Expo Updates, and Appflow Live Updates.
 
 ## Key features
 
@@ -27,6 +27,11 @@ Install the patch-capacitor-setup skill from codemagic-ci-cd/codemagic-skills
 
 ---
 
+## Use hosted Patch
+
+Codemagic-hosted Patch is free up to 100,000 monthly active users, then $99/month per further 100,000. Start with the [Hosted quickstart](https://patch.codemagic.io/docs/hosted-quickstart).
+
+---
 
 ## Try Patch on your machine
 
@@ -105,7 +110,7 @@ The full documentation is at **[patch.codemagic.io/docs](https://patch.codemagic
 
 | Topic             | Pages |
 | ----------------- | ----- |
-| Learn             | [How it works](https://patch.codemagic.io/docs/introduction/how-it-works) · [Core concepts](https://patch.codemagic.io/docs/introduction/core-concepts) · [How delivery works](https://patch.codemagic.io/docs/using-patch/delivery) · How Patch compares: [React Native](https://patch.codemagic.io/docs/introduction/comparison) / [Capacitor](https://patch.codemagic.io/docs/introduction/comparison-capacitor) |
+| Learn             | [Hosted quickstart](https://patch.codemagic.io/docs/hosted-quickstart) · [How it works](https://patch.codemagic.io/docs/introduction/how-it-works) · [Core concepts](https://patch.codemagic.io/docs/introduction/core-concepts) · [How delivery works](https://patch.codemagic.io/docs/using-patch/delivery) · How Patch compares: [React Native](https://patch.codemagic.io/docs/introduction/comparison) / [Capacitor](https://patch.codemagic.io/docs/introduction/comparison-capacitor) |
 | Run the server    | [Install](https://patch.codemagic.io/docs/install) · [Infrastructure](https://patch.codemagic.io/docs/setup/infrastructure) · [CDN settings](https://patch.codemagic.io/docs/reference/cdn) · [Ongoing maintenance](https://patch.codemagic.io/docs/setup/ongoing-maintenance) |
 | Integrate the SDK | <a id="part-4--connect-your-react-native-app"></a>Native setup: [React Native](https://patch.codemagic.io/docs/setup/native-setup) / [Capacitor](https://patch.codemagic.io/docs/setup/native-setup-capacitor) · [Checking for updates](https://patch.codemagic.io/docs/setup/checking-for-updates) · [Applying updates](https://patch.codemagic.io/docs/setup/applying-updates) · [Manual control](https://patch.codemagic.io/docs/setup/manual-control) |
 | Ship releases     | [Dashboard](https://patch.codemagic.io/docs/using-patch/dashboard) · [Releasing updates](https://patch.codemagic.io/docs/using-patch/releasing-updates) · [Fingerprinting](https://patch.codemagic.io/docs/using-patch/fingerprinting) (React Native) · [Binary versions](https://patch.codemagic.io/docs/using-patch/binary-version-capacitor) (Capacitor) · [Verify a test release](https://patch.codemagic.io/docs/using-patch/verify-test-release) · [Preparing for production](https://patch.codemagic.io/docs/using-patch/preparing-for-production) · [Production control](https://patch.codemagic.io/docs/using-patch/production-control) · <a id="code-signing-optional"></a>[Security and code signing](https://patch.codemagic.io/docs/using-patch/security) · [CI integration](https://patch.codemagic.io/docs/using-patch/ci-integration) |

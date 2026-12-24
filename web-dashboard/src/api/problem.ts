@@ -1,8 +1,3 @@
-// RFC 9457 application/problem+json parsing + the shared UI-behavior
-// classification from the "Error catalog -> UI behavior" mapping.
-// Parsing ported from cli/src/problem-details.ts (browser-safe); the CLI-only
-// exitCodeForProblemDetails mapping is intentionally not ported.
-
 import type {
   ProblemDetails,
   ProblemFieldError,

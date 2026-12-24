@@ -1,7 +1,3 @@
-// TanStack Query bindings for the apps endpoints.
-// Conventions as established in teams.ts. Request bodies keep the server's
-// snake_case wire casing (`team_id`, `require_code_signing`) — see api/types.
-
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { authenticatedRequest, createIdempotencyKey } from "../client";
@@ -19,14 +15,12 @@ import {
 } from "../wire";
 import { deploymentKeys } from "./deployments";
 
-/** Query keys for the apps domain, scoped by team (lists) and app id (details). */
 export const appKeys = {
   all: ["apps"] as const,
   list: (teamId: string) => [...appKeys.all, "list", teamId] as const,
   detail: (appId: string) => [...appKeys.all, "detail", appId] as const,
 };
 
-/** `GET /v1/teams/:teamId/apps` (`app.read`). */
 export function useApps(teamId: string) {
   return useQuery({
     queryKey: appKeys.list(teamId),
@@ -41,7 +35,6 @@ export function useApps(teamId: string) {
   });
 }
 
-/** `GET /v1/apps/:appId` (`app.read`). */
 export function useApp(appId: string) {
   return useQuery({
     queryKey: appKeys.detail(appId),
@@ -85,11 +78,6 @@ export interface AppUpdateVariables {
   body: AppUpdateBody;
 }
 
-/**
- * `PATCH /v1/apps/:appId` (`app.manage`) — plain rename/settings patch.
- * The optimistic code-signing toggle is layered on top by the UI;
- * this hook only invalidates on success.
- */
 export function useUpdateApp() {
   const queryClient = useQueryClient();
   return useMutation({
@@ -116,7 +104,6 @@ export interface AppDeleteVariables {
   teamId: string;
 }
 
-/** `DELETE /v1/apps/:appId` (`app.manage`) — 409 `active-release-job` propagates. */
 export function useDeleteApp() {
   const queryClient = useQueryClient();
   return useMutation({
@@ -141,10 +128,7 @@ export interface AppTransferVariables {
   body: AppTransferBody;
 }
 
-/**
- * `POST /v1/apps/:appId/transfer` (`app.manage` + destination
- * `app.create`) — the server REQUIRES the Idempotency-Key on this endpoint.
- */
+/** Transfers require an idempotency key and create access on the destination team. */
 export function useTransferApp() {
   const queryClient = useQueryClient();
   return useMutation({

@@ -1,18 +1,4 @@
-/**
- * Local evaluation auth adapters — a fake identity provider for the
- * zero-prerequisite local stack (docker-compose.dev.yml). Only the identity
- * provider is faked: sessions, tokens, and registration flow through the
- * unchanged OAuth session machinery.
- *
- * Reachable only via the dedicated entrypoint (localDev/entry.ts); the stock
- * dist/main.js cannot enable these adapters. Never use them on a deployment —
- * and the factory enforces that itself: construction asserts the
- * CODEMAGIC_PATCH_LOCAL_AUTH=1 / non-production opt-ins (assertLocalAuthOptIn),
- * so no caller of the ServerRuntimeOptions seam can wire it by accident.
- *
- * The identity-level provider is "local-dev": stored on oauth_session /
- * user_account rows so evaluation sign-ins remain auditable.
- */
+/** Substitute only the identity provider so evaluation still exercises the session flow. */
 
 import type {
   AuthNAdapter,
@@ -51,14 +37,8 @@ export function localDevIdentity(email: string): OAuthProviderIdentity {
 }
 
 /**
- * Web OAuth (authorization-code) adapter: accepts codes of the form
- * `local:<email>` from the dashboard's local consent page. The PKCE verifier
- * is accepted but not checked — there is no secret to protect; the stack is
- * loopback-only and authentication is disabled by design.
- *
- * Construction throws unless the environment has explicitly opted in
- * (assertLocalAuthOptIn); tests pass an opted-in `env` instead of mutating
- * process.env.
+ * The loopback-only consent flow accepts local:<email> codes without checking PKCE.
+ * Construction requires explicit local authentication opt-in.
  */
 export function createLocalAuthNAdapter(
   env: LocalDevEntryEnv = process.env,

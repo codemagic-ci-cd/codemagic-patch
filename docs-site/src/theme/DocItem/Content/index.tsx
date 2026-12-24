@@ -24,11 +24,7 @@ export default function DocItemContent({children}: Props): ReactNode {
 
   return (
     <div
-      className={clsx(
-        ThemeClassNames.docs.docMarkdown,
-        'markdown',
-        showTitleRow && styles.hasPageTitle,
-      )}>
+      className={clsx(ThemeClassNames.docs.docMarkdown, 'markdown')}>
       {showTitleRow && (
         <header className={styles.titleRow}>
           <Heading as="h1" className={styles.title}>

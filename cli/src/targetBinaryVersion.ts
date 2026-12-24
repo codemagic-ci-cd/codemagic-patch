@@ -28,11 +28,8 @@ type PlistModel = {
   CFBundleShortVersionString?: unknown;
 };
 
-// Mirrors the server-side rule in server/src/plugins/api/binaryVersion.ts:
-// binary_version is embedded in delivery object keys and fetch URL path
-// segments, so the server restricts it to path-safe characters. The CLI does
-// not enforce any format on release; this mirror exists only for doctor
-// preflight diagnostics.
+// Binary versions become URL path segments. Check path safety in doctor and leave release
+// validation to the server.
 const BINARY_VERSION_MAX_LENGTH = 128;
 const PATH_SAFE_BINARY_VERSION_PATTERN = /^[0-9A-Za-z][0-9A-Za-z._+-]*$/;
 
@@ -625,13 +622,8 @@ export function isPathSafeBinaryVersion(value: string): boolean {
 const WILDCARD_VERSION_SEGMENTS = new Set(["x", "X", "*", "+"]);
 
 /**
- * Reject range/wildcard target-binary-version tokens at release time. The
- * server matches binary versions exactly, so a value like `1.2.x`, `1.1.*`,
- * `1.2.+`, `>=1.2.0`, or a tag like `latest` matches no installed app version
- * and the update silently reaches 0 devices. `isPathSafeBinaryVersion` already
- * rejects `*`, comparison operators, and whitespace (they fall outside the
- * path-safe charset), but `1.2.x`/`1.2.+` (path-safe) and digit-less tags need
- * extra guards.
+ * The server matches versions exactly. Even path-safe patterns like `1.2.x` and tags like
+ * `latest` would silently reach no devices.
  */
 export function assertExplicitBinaryVersion(value: string): void {
   if (!isExplicitBinaryVersion(value)) {
